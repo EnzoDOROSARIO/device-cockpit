@@ -1,0 +1,209 @@
+import { Story } from '@effect/ui/testing'
+import type { Html } from '@effect/ui/html'
+import { describe, expect, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import { defaultDeviceCockpitSettings } from '../../domain/device-settings.ts'
+import { initialDeviceCockpitState } from '../../domain/device-state.ts'
+import type { DeviceToolPlan } from '../../domain/device-tools.ts'
+import { missingDeviceToolProgresses } from '../../domain/device-tools.ts'
+import { asDeviceId } from '../../domain/device-values.ts'
+import { DeviceSetupDialog, CancelSetupTool, InstallSetupTool, ReadSetupPlan, ReadSetupSettings, RefreshSetupState, SaveSetupSettings } from './device-setup.ts'
+import { DeviceSetup } from './device-setup-slot.ts'
+import { DeviceSetupMessage } from './device-setup-message.ts'
+
+type HostMessage = { readonly _tag: 'Noop' }
+const hostView = (h: Html.H<HostMessage>) => DeviceSetup(h, { threadId: 'thread-1', state: initialDeviceCockpitState() })
+void hostView
+
+const props = { threadId: 'thread-1', state: initialDeviceCockpitState() }
+
+const plan: DeviceToolPlan = {
+  tools: [
+    {
+      name: 'hub',
+      version: '0.26.1',
+      source: 'https://example.test/expo-device-hub-0.26.1.tgz',
+      sizeBytes: 39_185_346,
+      destination: '/tmp/fake-data/tools/expo-device-hub-0.26.1',
+      installed: false,
+    },
+    {
+      name: 'agent',
+      version: '0.22.0',
+      source: 'https://example.test/agent-device-0.22.0.tgz',
+      sizeBytes: 5_428_822,
+      destination: '/tmp/fake-data/tools/agent-device-0.22.0',
+      installed: false,
+    },
+    {
+      name: 'androidPhoneHelper',
+      version: '4.0',
+      source: 'https://example.test/scrcpy-server-v4.0',
+      sizeBytes: 732_226,
+      destination: '/tmp/fake-data/tools/hub/vendor',
+      installed: false,
+    },
+  ],
+}
+
+const readyState = {
+  ...initialDeviceCockpitState(),
+  revision: 2,
+  service: { state: 'ready' as const, detail: null },
+  platforms: {
+    ios: { available: true, reason: null, listIncomplete: false },
+    android: { available: true, reason: null, listIncomplete: false },
+  },
+  devices: [
+    { id: asDeviceId('fake-ios-phone'), platform: 'ios' as const, name: 'Fake iPhone 17', version: 'Fake iOS 1.0', booted: true, physical: false },
+    {
+      id: asDeviceId('FAKE-ANDROID-PHONE-01'),
+      platform: 'android' as const,
+      name: 'Fake Android Phone',
+      version: 'Fake Android 1.0',
+      booted: true,
+      physical: true,
+    },
+  ],
+  tools: { ...missingDeviceToolProgresses, hub: { _tag: 'installed' as const } },
+}
+
+const opened = () =>
+  Effect.gen(function* () {
+    const s = yield* Story.make(DeviceSetupDialog, props)
+    s.resolve(ReadSetupSettings, DeviceSetupMessage.SucceededReadSettings({ settings: defaultDeviceCockpitSettings })).resolve(
+      ReadSetupPlan,
+      DeviceSetupMessage.SucceededReadPlan({ plan }),
+    )
+    return s
+  })
+
+describe('DeviceSetup story', () => {
+  it.effect('waits for a yes before installing, saves devices on after the hub, refreshes, and finishes after agent consent', () =>
+    Effect.gen(function* () {
+      const s = yield* opened()
+      expect(s.model).toMatchObject({ hidden: false, step: 0, hubRequested: false })
+      expect(s.subscriptions).toContain('device-setup-state')
+
+      s.send(DeviceSetupMessage.PressedToggleHub())
+      expect(s.model.hubRequested).toBe(true)
+      expect(s.pending).toEqual([])
+
+      s.send(DeviceSetupMessage.PressedInstallTool({ tool: 'hub' })).expectExact(InstallSetupTool.make({ tool: 'hub' }))
+      expect(s.model.awaitingInstall).toBe('hub')
+      s.resolve(InstallSetupTool, DeviceSetupMessage.ToolInstalled({ tool: 'hub', alreadyInstalled: false }))
+      expect(s.model.plan).toMatchObject({
+        _tag: 'Success',
+        value: {
+          tools: [
+            { name: 'hub', installed: true },
+            { name: 'agent', installed: false },
+            { name: 'androidPhoneHelper', installed: false },
+          ],
+        },
+      })
+      expect(s.pending).toHaveLength(1)
+      expect(s.pending[0]?.command.args).toEqual({ patch: { useDevices: true }, intent: 'useDevices' })
+      s.resolve(
+        SaveSetupSettings,
+        DeviceSetupMessage.SucceededSavedSettings({
+          settings: { ...defaultDeviceCockpitSettings, useDevices: true, onboardingCompleted: true },
+          intent: 'useDevices',
+        }),
+      )
+      expect(s.pending[0]?.command.name).toContain('RefreshSetupState')
+      s.resolve(RefreshSetupState, DeviceSetupMessage.RefreshedState({ state: readyState }))
+      expect(s.model.state.service.state).toBe('ready')
+
+      s.send(DeviceSetupMessage.PressedContinue())
+      expect(s.model.step).toBe(1)
+      s.send(DeviceSetupMessage.PressedCheckAgain()).expectExact(RefreshSetupState.make())
+      s.resolve(RefreshSetupState, DeviceSetupMessage.RefreshedState({ state: readyState }))
+      s.send(DeviceSetupMessage.PressedContinue())
+      expect(s.model.step).toBe(2)
+
+      s.send(DeviceSetupMessage.PressedToggleAgent()).expectExact(SaveSetupSettings.make({ patch: { agentAccess: true }, intent: 'agentAccess' }))
+      s.resolve(
+        SaveSetupSettings,
+        DeviceSetupMessage.SucceededSavedSettings({
+          settings: { ...defaultDeviceCockpitSettings, useDevices: true, onboardingCompleted: true, agentAccess: true },
+          intent: 'agentAccess',
+        }),
+      )
+      s.send(DeviceSetupMessage.PressedInstallTool({ tool: 'agent' })).expectExact(InstallSetupTool.make({ tool: 'agent' }))
+      s.resolve(InstallSetupTool, DeviceSetupMessage.ToolInstalled({ tool: 'agent', alreadyInstalled: false }))
+      expect(s.model.awaitingInstall).toBeNull()
+
+      s.send(DeviceSetupMessage.PressedDone()).expectExact(SaveSetupSettings.make({ patch: { onboardingCompleted: true }, intent: 'done' }))
+      s.resolve(
+        SaveSetupSettings,
+        DeviceSetupMessage.SucceededSavedSettings({
+          settings: { ...defaultDeviceCockpitSettings, useDevices: true, onboardingCompleted: true, agentAccess: true },
+          intent: 'done',
+        }),
+      )
+      expect(s.model.hidden).toBe(true)
+      expect(s.subscriptions).toEqual([])
+    }),
+  )
+
+  it.effect('keeps the failure and its hint, retries only on a new press, and cancels an install', () =>
+    Effect.gen(function* () {
+      const s = yield* opened()
+      s.send(DeviceSetupMessage.PressedToggleHub())
+      s.send(DeviceSetupMessage.PressedInstallTool({ tool: 'hub' })).expectExact(InstallSetupTool.make({ tool: 'hub' }))
+      s.resolve(
+        InstallSetupTool,
+        DeviceSetupMessage.ToolInstallFailed({
+          tool: 'hub',
+          code: 'no-network',
+          message: 'No network: the device hub could not be downloaded.',
+          hint: 'Check this computer’s network connection, then press Install again. Nothing was installed.',
+        }),
+      )
+      expect(s.model.actionFailure).toMatchObject({ tool: 'hub', code: 'no-network' })
+      expect(s.pending).toEqual([])
+
+      s.send(DeviceSetupMessage.PressedInstallTool({ tool: 'hub' })).expectExact(InstallSetupTool.make({ tool: 'hub' }))
+      s.subscription(
+        'device-setup-state',
+        DeviceSetupMessage.ReceivedState({
+          state: {
+            ...initialDeviceCockpitState(),
+            tools: { ...missingDeviceToolProgresses, hub: { _tag: 'installing', step: 'Downloading packages', percent: 65 } },
+          },
+        }),
+      )
+      s.send(DeviceSetupMessage.PressedCancelTool({ tool: 'hub' }))
+      expect(s.pending.map(entry => entry.command.args)).toContainEqual({ tool: 'hub' })
+      expect(s.pending.map(entry => entry.command.name)).toContain('device-cockpit/CancelSetupTool')
+      s.resolve(CancelSetupTool, DeviceSetupMessage.ToolCancelFinished({ tool: 'hub', cancelled: true }))
+      expect(s.model.actionFailure).toMatchObject({ tool: 'hub', code: 'cancelled' })
+      s.resolve(
+        InstallSetupTool,
+        DeviceSetupMessage.ToolInstallFailed({
+          tool: 'hub',
+          code: 'cancelled',
+          message: 'Installing the device hub was cancelled.',
+          hint: 'Press Install again when you are ready.',
+        }),
+      )
+      expect(s.model.awaitingInstall).toBeNull()
+      expect(s.model.actionFailure).toMatchObject({ tool: 'hub', code: 'cancelled' })
+    }),
+  )
+
+  it.effect('stays hidden when setup is already complete', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DeviceSetupDialog, props)
+      s.resolve(
+        ReadSetupSettings,
+        DeviceSetupMessage.SucceededReadSettings({
+          settings: { ...defaultDeviceCockpitSettings, useDevices: true, onboardingCompleted: true },
+        }),
+      ).resolve(ReadSetupPlan, DeviceSetupMessage.SucceededReadPlan({ plan }))
+      expect(s.model.hidden).toBe(true)
+      expect(s.subscriptions).toEqual([])
+    }),
+  )
+})

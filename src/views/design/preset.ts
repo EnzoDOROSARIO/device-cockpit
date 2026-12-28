@@ -54,7 +54,7 @@ const tokens = /* @__PURE__ */ define.tokens({
     6: '48px',
     14: '56px',
   },
-  radii: { px: '1px', xs: '2px', sm: '3px', md: '4px', lg: '6px', xl: '6px', full: '999px', round: '50%' },
+  radii: { px: '1px', xs: '2px', sm: '3px', md: '4px', lg: '6px', xl: '6px', card: '8px', step: '12px', dialog: '16px', full: '999px', round: '50%' },
   fonts: {
     sans: "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
     mono: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace",
@@ -71,6 +71,8 @@ const tokens = /* @__PURE__ */ define.tokens({
     xl: '22px',
     code: '0.9em',
     heading: '1.2em',
+    section: '16px',
+    dialog: '20px',
   },
   fontWeights: { normal: '400', medium: '500', semibold: '600' },
   lineHeights: { none: '1', snug: '1.35', tight: '1.5', code: '1.55', base: '1.6' },

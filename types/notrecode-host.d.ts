@@ -807,6 +807,25 @@ declare module '@notrecode/web-plugin/errors' {
   export const describeError: (error: unknown) => string
 }
 
+declare module '@notrecode/web-plugin/switch' {
+  import type { Html } from '@effect/ui/html'
+
+  export const switchControl: <M>(
+    h: Html.Tags<M>,
+    input: {
+      readonly id: string
+      readonly label: string
+      readonly checked: boolean
+      readonly onToggle: M
+      readonly disabled?: boolean
+      readonly showLabel: boolean
+      readonly labelAfter?: boolean
+      readonly text?: string
+      readonly size?: 'small'
+    },
+  ) => ReturnType<Html.Tags<M>['button']['children']>
+}
+
 declare module '@notrecode/web-plugin/select-field' {
   import type { Component, UiSchema } from '@effect/ui'
   import type { Schema } from 'effect'

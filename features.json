@@ -71,6 +71,53 @@
       ]
     },
     {
+      "id": "device-setup",
+      "title": "First-use device setup with consent before every download",
+      "summary": "The setup dialog shown in the Device panel the first time: enable the device hub, check iOS and Android support with messages a person can act on, and choose whether agents may control devices. Each outside tool (device hub, agent tools, and the Android phone helper when a phone is present) is described with its package, source, size and destination and waits for a yes before downloading; installs show progress, can be cancelled, and show each failure with its hint and a retry. The agent switch says plainly that it stops normal agent use but is not a security lock.",
+      "surfaces": ["web"],
+      "operations": [
+        "deviceCockpit.settings.read",
+        "deviceCockpit.settings.save",
+        "deviceCockpit.tools.plan",
+        "deviceCockpit.tools.install",
+        "deviceCockpit.tools.cancel",
+        "deviceCockpit.state.watch",
+        "deviceCockpit.state.refresh"
+      ],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/domain/device-setup.test.ts",
+          "test": "needs setup until onboarding is complete and devices are on"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-setup.test.ts",
+          "test": "gives each simulator platform a ready message a person can act on"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/queries/device-setup.test.ts",
+          "test": "installs with confirm true, maps a typed tool failure with its hint, and cancels a tool"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-setup.scene.test.ts",
+          "test": "shows the wizard, waits for the yes, shows progress, cancel, failure hint, retry, then checks simulators and agent access"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-setup.scene.test.ts",
+          "test": "shows an actionable simulator message, a wrong-checksum failure with its hint, and Check again"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/device-setup.story.test.ts",
+          "test": "waits for a yes before installing, saves devices on after the hub, refreshes, and finishes after agent consent"
+        }
+      ]
+    },
+    {
       "id": "device-service",
       "title": "Shared contracts, pure domain rules, page handlers and the fake device service",
       "summary": "All deviceCockpit.* operations over one DeviceService interface, a person-only guard on every page operation, typed actions and live framing rules, settings and tool progress, the real H.264 test fixture and a fake service for every screen.",

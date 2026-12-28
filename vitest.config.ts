@@ -31,6 +31,7 @@ const HOST_MODULE_STAND_INS: Readonly<Record<string, string>> = {
   '@notrecode/web-plugin/icons': `${root}test/notrecode-host/web-plugin-icons.ts`,
   '@notrecode/web-plugin/panel': `${root}test/notrecode-host/web-plugin-panel.ts`,
   '@notrecode/web-plugin/select-field': `${root}test/notrecode-host/web-plugin-select-field.ts`,
+  '@notrecode/web-plugin/switch': `${root}test/notrecode-host/web-plugin-switch.ts`,
 }
 
 /**
