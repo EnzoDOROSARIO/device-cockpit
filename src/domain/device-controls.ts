@@ -1,57 +1,6 @@
-import { permissionSupportedOn } from './device-actions.ts'
+import { permissionLabel, permissionSupportedOn } from './device-actions.ts'
 import type { DeviceDetail } from './device-detail.ts'
 import type { Appearance, DeviceOrientation, DevicePlatform, FoldPosture, FoldShape, FoldStance, PermissionName, TextSize } from './device-values.ts'
-
-export type RailControlId = 'home' | 'back' | 'recents' | 'rotate' | 'appearance' | 'textSize' | 'tools' | 'screenshot' | 'more' | 'view3d' | 'flat'
-
-export type RailEntry = { readonly kind: 'control'; readonly id: RailControlId } | { readonly kind: 'divider' }
-
-const control = (id: RailControlId): RailEntry => ({ kind: 'control', id })
-const divider: RailEntry = { kind: 'divider' }
-
-export const railEntries = (platform: DevicePlatform): ReadonlyArray<RailEntry> =>
-  platform === 'ios'
-    ? [
-        control('home'),
-        control('rotate'),
-        divider,
-        control('appearance'),
-        control('textSize'),
-        control('tools'),
-        control('screenshot'),
-        control('more'),
-        divider,
-        control('view3d'),
-        control('flat'),
-      ]
-    : [
-        control('home'),
-        control('back'),
-        control('recents'),
-        control('rotate'),
-        divider,
-        control('appearance'),
-        control('textSize'),
-        control('tools'),
-        control('screenshot'),
-        control('more'),
-        divider,
-        control('view3d'),
-        control('flat'),
-      ]
-
-export const nextIosOrientation = (current: DeviceOrientation | null): DeviceOrientation => {
-  switch (current ?? 'portrait') {
-    case 'portrait':
-      return 'landscape_left'
-    case 'landscape_left':
-      return 'portrait_upside_down'
-    case 'portrait_upside_down':
-      return 'landscape_right'
-    case 'landscape_right':
-      return 'portrait'
-  }
-}
 
 export const androidRotateOptions: ReadonlyArray<{ readonly value: DeviceOrientation; readonly label: string }> = [
   { value: 'portrait', label: 'Portrait' },
@@ -89,20 +38,6 @@ export const androidOrientationOptions: ReadonlyArray<Choice<DeviceOrientation>>
   { value: 'landscape_right', label: 'Landscape right' },
 ]
 
-export const permissionLabels: Readonly<Record<PermissionName, string>> = {
-  camera: 'Camera',
-  microphone: 'Microphone',
-  photos: 'Photos',
-  contacts: 'Contacts',
-  calendar: 'Calendar',
-  reminders: 'Reminders',
-  location: 'Location',
-  notifications: 'Notifications',
-  motion: 'Motion',
-  'media-library': 'Media library',
-  faceid: 'Face ID',
-}
-
 const permissionOrder: ReadonlyArray<PermissionName> = [
   'camera',
   'microphone',
@@ -118,7 +53,7 @@ const permissionOrder: ReadonlyArray<PermissionName> = [
 ]
 
 export const permissionOptions = (platform: DevicePlatform): ReadonlyArray<Choice<PermissionName>> =>
-  permissionOrder.flatMap(value => (permissionSupportedOn(platform, value) ? [{ value, label: permissionLabels[value] }] : []))
+  permissionOrder.flatMap(value => (permissionSupportedOn(platform, value) ? [{ value, label: permissionLabel(platform, value) }] : []))
 
 export const toggleOptions = (
   platform: DevicePlatform,
@@ -186,8 +121,6 @@ export const androidFoldOptions: ReadonlyArray<Choice<FoldPosture>> = [
   { value: 'open', label: 'Unfold device' },
 ]
 
-const pad2 = (value: number): string => String(value).padStart(2, '0')
-
 export const sanitizeScreenshotName = (name: string): string => {
   const cleaned = name
     .normalize('NFKD')
@@ -209,12 +142,5 @@ export const screenshotFileName = (deviceName: string, timestampMs: number): str
 
 export const formatEventTime = (at: number): string => {
   const date = new Date(at)
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+  return `${padWith(date.getHours())}:${padWith(date.getMinutes())}:${padWith(date.getSeconds())}`
 }
-
-export type ToolsSectionId = 'app' | 'platform' | 'accessibility' | 'location' | 'permissions' | 'push' | 'eventLog'
-
-export const toolsSectionOrder = (platform: DevicePlatform): ReadonlyArray<ToolsSectionId> =>
-  platform === 'ios'
-    ? ['app', 'platform', 'accessibility', 'location', 'permissions', 'push', 'eventLog']
-    : ['app', 'platform', 'accessibility', 'location', 'permissions']

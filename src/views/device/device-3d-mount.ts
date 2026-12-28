@@ -1,20 +1,17 @@
 import { Mount } from '@effect/ui'
 import { Effect, Queue, Schema, Stream } from 'effect'
 import { createDevice3DRenderer } from './device-3d-renderer.ts'
-import { InputControlSchema, PictureRefSchema, PictureSourceSchema } from './device-workspace-types.ts'
+import { InputControlSchema, PictureSourceSchema } from './device-workspace-types.ts'
 
-export type ThreeDMountEvent =
-  | { readonly _tag: 'ContextLost' }
-  | { readonly _tag: 'Hinge'; readonly shape: 'closed' | 'open' }
-  | { readonly _tag: 'Point'; readonly action: 'begin' | 'move' | 'end'; readonly x: number; readonly y: number }
+type ThreeDMountEvent = { readonly _tag: 'ContextLost' } | { readonly _tag: 'Hinge'; readonly shape: 'closed' | 'open' }
 
 const ThreeDArgs = {
   deviceName: Schema.String,
   platform: Schema.Literals(['ios', 'android']),
   orientation: Schema.Literals(['portrait', 'landscape_left', 'portrait_upside_down', 'landscape_right']),
   restoreSeq: Schema.Finite,
+  visible: Schema.Boolean,
   pictureSource: Schema.optionalKey(Schema.NullOr(PictureSourceSchema)),
-  pictureRef: Schema.optionalKey(Schema.NullOr(PictureRefSchema)),
   control: Schema.optionalKey(InputControlSchema),
 }
 
@@ -28,9 +25,6 @@ export const ThreeDCanvasMount = Mount.makeStream('ThreeDCanvasMount', { args: T
           },
           onHinge: shape => {
             Queue.offerUnsafe(queue, { _tag: 'Hinge', shape })
-          },
-          onPoint: (action, x, y) => {
-            Queue.offerUnsafe(queue, { _tag: 'Point', action, x, y })
           },
         })
         created?.update(initialArgs)

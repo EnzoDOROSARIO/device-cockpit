@@ -1,21 +1,22 @@
 import { Schema } from 'effect'
 import { DeviceDetail } from '../../domain/device-detail.ts'
 import { AccessibilitySnapshot, DeviceEventLogEntry } from '../../domain/device-info.ts'
-import { LiveInputEvent } from '../../domain/device-input.ts'
 import { PermissionName } from '../../domain/device-values.ts'
 import { DeviceWorkspaceMenu } from './device-workspace-message.ts'
+import { initialLiveScreenState, LiveScreenState as LiveScreenStateSchema } from './live-screen-state.ts'
 import type { DeviceWorkspaceProps } from './device-workspace-types.ts'
 
-export const ScreenshotModel = Schema.Struct({
+const ScreenshotModel = Schema.Struct({
   bytes: Schema.Uint8Array,
   fileName: Schema.String,
 })
-export type ScreenshotModel = typeof ScreenshotModel.Type
 
 export const DeviceWorkspaceModel = Schema.Struct({
   detail: Schema.NullOr(DeviceDetail),
   detailReading: Schema.Boolean,
   detailFailed: Schema.NullOr(Schema.String),
+  wasVisible: Schema.Boolean,
+  retryRequested: Schema.Boolean,
   pendingAction: Schema.NullOr(Schema.String),
   actionError: Schema.NullOr(Schema.String),
   workspaceError: Schema.NullOr(Schema.String),
@@ -41,19 +42,19 @@ export const DeviceWorkspaceModel = Schema.Struct({
   permissionAppId: Schema.String,
   permission: PermissionName,
   pushText: Schema.String,
-  inputQueue: Schema.Array(LiveInputEvent),
-  inputSending: Schema.Boolean,
-  inputBatchSeq: Schema.Finite,
   viewMode: Schema.Literals(['flat', '3d']),
   restoreSeq: Schema.Finite,
   webglLost: Schema.Boolean,
+  live: LiveScreenStateSchema,
 })
 export type DeviceWorkspaceModel = typeof DeviceWorkspaceModel.Type
 
-export const initialDeviceWorkspaceModel = (viewMode: 'flat' | '3d' = 'flat'): DeviceWorkspaceModel => ({
+export const initialDeviceWorkspaceModel = (viewMode: 'flat' | '3d' = 'flat', wasVisible = true): DeviceWorkspaceModel => ({
   detail: null,
   detailReading: true,
   detailFailed: null,
+  wasVisible,
+  retryRequested: false,
   pendingAction: null,
   actionError: null,
   workspaceError: null,
@@ -79,19 +80,14 @@ export const initialDeviceWorkspaceModel = (viewMode: 'flat' | '3d' = 'flat'): D
   permissionAppId: '',
   permission: 'camera',
   pushText: '',
-  inputQueue: [],
-  inputSending: false,
-  inputBatchSeq: 0,
   viewMode,
   restoreSeq: 0,
   webglLost: false,
+  live: initialLiveScreenState,
 })
 
 export const visibleOf = (props: DeviceWorkspaceProps): boolean => props.visible !== false
 export const streamingOf = (props: DeviceWorkspaceProps): boolean => props.streaming !== false
-export const inputConnectedOf = (props: DeviceWorkspaceProps): boolean => props.inputConnected !== false
-export const streamH264Of = (props: DeviceWorkspaceProps): boolean => props.streamH264 !== false
-export const webglAvailableOf = (props: DeviceWorkspaceProps): boolean => props.webglAvailable !== false
 
 export const canAct = (model: DeviceWorkspaceModel, props: DeviceWorkspaceProps): boolean =>
   model.detail !== null && model.pendingAction === null && visibleOf(props)

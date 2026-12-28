@@ -30,10 +30,6 @@ export interface PictureSource {
   readonly orientation: DeviceOrientation
 }
 
-export interface PictureRef {
-  current: PictureSource | null
-}
-
 const orientations = new Set<string>(['portrait', 'landscape_left', 'portrait_upside_down', 'landscape_right'])
 
 const isPictureSource = (value: unknown): value is PictureSource =>
@@ -50,36 +46,20 @@ const isPictureSource = (value: unknown): value is PictureSource =>
 
 export const PictureSourceSchema = Schema.declare(isPictureSource)
 
-export const PictureRefSchema = Schema.declare(
-  (value: unknown): value is PictureRef =>
-    typeof value === 'object' && value !== null && 'current' in value && (value.current === null || isPictureSource(value.current)),
-)
-export interface DeviceWorkspaceCallbacks {
-  readonly onSendInput?: (event: LiveInputEvent) => void
-  readonly onFloat?: () => void
-  readonly onClosePanel?: () => void
-  readonly onPictureSource?: (source: PictureSource | null) => void
-}
-
 export const DeviceWorkspacePropsSchema = Schema.Struct({
   threadId: Schema.String,
   deviceId: Schema.String,
   platform: Schema.Literals(['ios', 'android']),
   deviceName: Schema.String,
+  deviceDescription: Schema.optionalKey(Schema.String),
   visible: Schema.optionalKey(Schema.Boolean),
   streaming: Schema.optionalKey(Schema.Boolean),
-  inputConnected: Schema.optionalKey(Schema.Boolean),
   streamH264: Schema.optionalKey(Schema.Boolean),
   webglAvailable: Schema.optionalKey(Schema.Boolean),
   accessibilityAvailable: Schema.optionalKey(Schema.Boolean),
-  viewerId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   control: Schema.optionalKey(InputControlSchema),
   pictureSource: Schema.optionalKey(Schema.NullOr(PictureSourceSchema)),
-  pictureRef: Schema.optionalKey(Schema.NullOr(PictureRefSchema)),
-  onSendInput: Schema.optionalKey(FunctionSchema<(event: LiveInputEvent) => void>()),
   onFloat: Schema.optionalKey(FunctionSchema<() => void>()),
   onClosePanel: Schema.optionalKey(FunctionSchema<() => void>()),
-  onPictureSource: Schema.optionalKey(FunctionSchema<(source: PictureSource | null) => void>()),
-  renderScreen: Schema.optionalKey(Schema.Unknown),
 })
 export type DeviceWorkspaceProps = typeof DeviceWorkspacePropsSchema.Type

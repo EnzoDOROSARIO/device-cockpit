@@ -12,56 +12,17 @@ import {
   locationFixFromInput,
   locationPresets,
   nextAppearance,
-  nextIosOrientation,
   parseLatitude,
   parseLongitude,
   permissionOptions,
-  railEntries,
   sanitizeScreenshotName,
   screenshotFileName,
   textSizeOptions,
   toggleOptions,
-  toolsSectionOrder,
 } from './device-controls.ts'
 
 describe('device controls rules', () => {
-  it('orders the rail controls for iOS and Android', () => {
-    expect(railEntries('ios').map(entry => (entry.kind === 'divider' ? '|' : entry.id))).toEqual([
-      'home',
-      'rotate',
-      '|',
-      'appearance',
-      'textSize',
-      'tools',
-      'screenshot',
-      'more',
-      '|',
-      'view3d',
-      'flat',
-    ])
-    expect(railEntries('android').map(entry => (entry.kind === 'divider' ? '|' : entry.id))).toEqual([
-      'home',
-      'back',
-      'recents',
-      'rotate',
-      '|',
-      'appearance',
-      'textSize',
-      'tools',
-      'screenshot',
-      'more',
-      '|',
-      'view3d',
-      'flat',
-    ])
-  })
-
-  it('cycles iOS orientation and flips appearance', () => {
-    expect(nextIosOrientation(null)).toBe('landscape_left')
-    expect(nextIosOrientation('portrait')).toBe('landscape_left')
-    expect(nextIosOrientation('landscape_left')).toBe('portrait_upside_down')
-    expect(nextIosOrientation('portrait_upside_down')).toBe('landscape_right')
-    expect(nextIosOrientation('landscape_right')).toBe('portrait')
+  it('flips appearance and offers the Android rotate choices', () => {
     expect(appearanceTooltip(null)).toBe('Switch device to dark mode')
     expect(appearanceTooltip('light')).toBe('Switch device to dark mode')
     expect(appearanceTooltip('dark')).toBe('Switch device to light mode')
@@ -104,6 +65,7 @@ describe('device controls rules', () => {
       'Calendar',
       'Location',
       'Notifications',
+      'Physical activity',
     ])
     expect(toggleOptions('ios').map(option => [option.value, option.label])).toEqual([
       ['reduceMotion', 'Reduce Motion'],
@@ -116,8 +78,6 @@ describe('device controls rules', () => {
       ['reduceMotion', 'Reduce Motion'],
       ['networkEnabled', 'Network'],
     ])
-    expect(toolsSectionOrder('ios')).toEqual(['app', 'platform', 'accessibility', 'location', 'permissions', 'push', 'eventLog'])
-    expect(toolsSectionOrder('android')).toEqual(['app', 'platform', 'accessibility', 'location', 'permissions'])
   })
 
   it('validates location input and keeps the five fixed presets', () => {

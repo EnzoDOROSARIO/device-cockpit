@@ -17,7 +17,7 @@ import {
 } from './device-panel.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
 import { DeviceSetupDialog } from './device-setup.ts'
-import { LiveScreen } from './live-screen.ts'
+import { DeviceWorkspace } from './device-workspace.ts'
 
 const scene = (params: Readonly<Record<string, string>> = pickerParams('thread-1'), instance = 'p17') =>
   Effect.gen(function* () {
@@ -234,20 +234,20 @@ describe('DevicePanel scene', () => {
       s.expect(HtmlLocator.role('complementary', { name: 'Device controls' })).toBeAbsent()
       s.expect(Locator.attr('data-device-footer')).toBeAbsent()
       s.expect(HtmlLocator.role('heading', { level: 1 })).toHaveText('Fake iPhone 17')
-      const live = Scene.children(s.view, LiveScreen)
-      expect(live).toHaveLength(1)
-      expect(live[0]?.props).toMatchObject({
+      const workspace = Scene.children(s.view, DeviceWorkspace)
+      expect(workspace).toHaveLength(1)
+      expect(workspace[0]?.key).toBe('fake-ios-phone')
+      expect(workspace[0]?.props).toMatchObject({
         threadId: 'thread-1',
         deviceId: 'fake-ios-phone',
         platform: 'ios',
         deviceName: 'Fake iPhone 17',
         deviceDescription: 'Device host · Fake iOS 1.0',
-        reserveRail: false,
       })
 
       s.subscription('device-panel-state', pushed({ ...open, revision: 2, sessions: [] }))
       s.expect(Locator.attr('data-device-screen')).toBeAbsent()
-      expect(Scene.children(s.view, LiveScreen)).toHaveLength(0)
+      expect(Scene.children(s.view, DeviceWorkspace)).toHaveLength(0)
       s.expect(Locator.attr('data-device-list')).toExist()
       s.expect(Locator.attr('data-device-footer')).toExist()
     }),

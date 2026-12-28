@@ -51,7 +51,7 @@ const bodySpecs: Readonly<Record<DeviceBodyShape, DeviceBodySpec>> = {
   },
 }
 
-export const isTabletDevice = (deviceName: string): boolean => /ipad|tablet/iu.test(deviceName)
+const isTabletDevice = (deviceName: string): boolean => /ipad|tablet/iu.test(deviceName)
 
 export const deviceBodySpec = (platform: DevicePlatform, deviceName: string): DeviceBodySpec => {
   const tablet = isTabletDevice(deviceName)
@@ -216,7 +216,7 @@ export const projectScreenPoint = (point: ScreenPoint, input: ScreenRaycastInput
 
 export type ThreeDViewMode = 'flat' | '3d'
 
-export const initialViewMode = (deviceName: string, isDuo: boolean): ThreeDViewMode => (isDuo ? '3d' : 'flat')
+export const initialViewMode = (isDuo: boolean): ThreeDViewMode => (isDuo ? '3d' : 'flat')
 
 export interface ThreeDAvailabilityInput {
   readonly streaming: boolean

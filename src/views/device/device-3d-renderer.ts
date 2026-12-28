@@ -13,22 +13,21 @@ import {
 import type { DeviceBodySpec, ScreenGeometry } from '../../domain/device-3d.ts'
 import { isDuoDevice } from '../../domain/device-controls.ts'
 import type { LiveInputEvent } from '../../domain/device-input.ts'
-import type { DeviceInputControl, PictureRef, PictureSource } from './device-workspace-types.ts'
+import type { DeviceInputControl, PictureSource } from './device-workspace-types.ts'
 
 export interface ThreeDRendererArgs {
   readonly deviceName: string
   readonly platform: 'ios' | 'android'
   readonly orientation: 'portrait' | 'landscape_left' | 'portrait_upside_down' | 'landscape_right'
   readonly restoreSeq: number
+  readonly visible: boolean
   readonly pictureSource?: PictureSource | null | undefined
-  readonly pictureRef?: PictureRef | null | undefined
   readonly control?: DeviceInputControl | null | undefined
 }
 
 export interface ThreeDRendererEvents {
   readonly onContextLost: () => void
   readonly onHinge: (shape: 'closed' | 'open') => void
-  readonly onPoint: (action: 'begin' | 'move' | 'end', x: number, y: number) => void
 }
 
 export interface Device3DRenderer {
@@ -382,8 +381,8 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
     platform: 'ios',
     orientation: 'portrait',
     restoreSeq: 0,
+    visible: false,
     pictureSource: null,
-    pictureRef: null,
     control: null,
   }
   let spec = deviceBodySpec('ios', '')
@@ -403,7 +402,7 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
   let orbitHoldUntil = 0
   let restoreSeen = -1
   let disposed = false
-  let raf = 0
+  let raf: number | null = null
   let textureReady = false
   const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
 
@@ -418,13 +417,7 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
     meshes = { frame: null, front: null, back: null, cameraRing: null, cameraLens: null, glass: null, screen: null }
   }
 
-  const currentPicture = (): PictureSource | null => {
-    const ref = args.pictureRef
-    if (ref !== null && ref !== undefined) {
-      return ref.current
-    }
-    return args.pictureSource ?? null
-  }
+  const currentPicture = (): PictureSource | null => args.pictureSource ?? null
 
   const rebuildGeometry = (orientation: ThreeDRendererArgs['orientation']) => {
     renderedOrientation = orientation
@@ -443,11 +436,12 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
   }
 
   const sendTouch = (event: Extract<LiveInputEvent, { readonly _tag: 'pointer' }>): void => {
+    if (!args.visible) {
+      return
+    }
     const control = args.control
     if (control !== null && control !== undefined) {
       control.sendTouch([event])
-    } else {
-      events.onPoint(event.action, event.x, event.y)
     }
   }
 
@@ -650,8 +644,24 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
 
   let previousTime = performance.now()
 
+  const stopLoop = (): void => {
+    if (raf !== null) {
+      cancelAnimationFrame(raf)
+      raf = null
+    }
+  }
+
+  const startLoop = (): void => {
+    if (disposed || raf !== null || !args.visible) {
+      return
+    }
+    previousTime = performance.now()
+    raf = requestAnimationFrame(frame)
+  }
+
   const frame = (time: number) => {
-    if (disposed) {
+    raf = null
+    if (disposed || !args.visible) {
       return
     }
     raf = requestAnimationFrame(frame)
@@ -717,12 +727,12 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
 
   rebuildGeometry(args.orientation)
   currentDistance = distance
-  raf = requestAnimationFrame(frame)
 
   return {
     update: (next: ThreeDRendererArgs) => {
       const deviceChanged = next.deviceName !== args.deviceName || next.platform !== args.platform
       const restored = next.restoreSeq !== restoreSeen && next.restoreSeq !== 0
+      const becameVisible = next.visible && !args.visible
       args = next
       if (restoreSeen === -1) {
         restoreSeen = next.restoreSeq
@@ -738,13 +748,18 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
       if (deviceChanged) {
         rebuildGeometry(next.orientation)
       }
+      if (!next.visible) {
+        stopLoop()
+      } else if (becameVisible) {
+        startLoop()
+      }
     },
     dispose: () => {
       if (disposed) {
         return
       }
       disposed = true
-      cancelAnimationFrame(raf)
+      stopLoop()
       canvas.removeEventListener('pointerdown', onPointerDown)
       canvas.removeEventListener('pointermove', onPointerMove)
       canvas.removeEventListener('pointerup', onPointerUp)

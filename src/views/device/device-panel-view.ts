@@ -24,7 +24,7 @@ import {
 import type { DeviceTarget } from './device-list.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
 import { DeviceSetup } from './device-setup-slot.ts'
-import { LiveScreen } from './live-screen.ts'
+import { DeviceWorkspace } from './device-workspace.ts'
 
 export interface DevicePanelViewState {
   readonly restored: boolean
@@ -592,15 +592,14 @@ export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanel
             .class(styles.slotWrap)
             .children(
               h.div.class(styles.screenColumn).children(
-                LiveScreen(h, {
-                  key: `live:${snapshot.device.platform}:${snapshot.device.id}`,
+                DeviceWorkspace(h, {
+                  key: snapshot.device.id,
                   props: {
                     threadId: view.threadId,
                     deviceId: snapshot.device.id,
                     platform: snapshot.device.platform,
                     deviceName: snapshot.device.name,
                     deviceDescription: deviceDescription(snapshot.device),
-                    reserveRail: false,
                   },
                 }),
               ),

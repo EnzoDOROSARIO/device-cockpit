@@ -1,9 +1,9 @@
-import type { View } from '@effect/ui'
-import type { Html } from '@effect/ui/html'
+import type { Renderer, View } from '@effect/ui'
+import { Html } from '@effect/ui/html'
 import { classes } from '@notrecode/web-plugin/design'
 import { flatEnabled, threeDEnabled, threeDUnavailableReason } from '../../domain/device-3d.ts'
 import type { DeviceDetail } from '../../domain/device-detail.ts'
-import type { AccessibilitySnapshot, DeviceEventLogEntry } from '../../domain/device-info.ts'
+import type { AccessibilitySnapshot } from '../../domain/device-info.ts'
 import {
   androidFoldOptions,
   androidOrientationOptions,
@@ -23,18 +23,18 @@ import {
   textSizeOptions,
   toggleOptions,
 } from '../../domain/device-controls.ts'
-import { platformLabel } from '../../domain/device-values.ts'
-import type { DeviceOrientation, PermissionDecision } from '../../domain/device-values.ts'
 import { controlIcons } from './device-controls-icons.ts'
 import { DeviceWorkspaceMessage } from './device-workspace-message.ts'
 import type { DeviceWorkspaceModel } from './device-workspace-model.ts'
-import { inputConnectedOf, visibleOf } from './device-workspace-model.ts'
+import { visibleOf } from './device-workspace-model.ts'
 import { styles } from './device-workspace-styles.ts'
-import type { DeviceWorkspaceProps } from './device-workspace-types.ts'
+import type { DeviceInputControl, DeviceWorkspaceProps } from './device-workspace-types.ts'
 
 type H = Html.H<DeviceWorkspaceMessage>
 
 const Icon = (h: H, icon: string, extra?: string | false) => h.span.class(classes(icon, extra ?? false)).attr('aria-hidden', 'true')
+
+export const menuTriggerRef = (menu: 'rotate' | 'textSize' | 'more') => Html.ref(`DeviceMenuTrigger-${menu}`, 'button')
 
 const RailButton = (
   h: H,
@@ -46,9 +46,10 @@ const RailButton = (
     readonly disabled?: boolean
     readonly onPress: DeviceWorkspaceMessage
     readonly testId?: string
+    readonly ref?: Renderer.Ref<HTMLButtonElement>
   },
-) =>
-  h.button
+) => {
+  const button = h.button
     .attr('type', 'button')
     .attr('aria-label', input.label)
     .attr('title', input.tip ?? input.label)
@@ -59,6 +60,8 @@ const RailButton = (
     .class(classes(styles.railButton, input.pressed === true && styles.railButtonPressed))
     .on('click', input.onPress)
     .children(Icon(h, input.icon))
+  return input.ref === undefined ? button : button.ref(input.ref)
+}
 
 const MenuItemButton = (
   h: H,
@@ -103,12 +106,12 @@ export const DeviceRailView = (
     readonly model: DeviceWorkspaceModel
     readonly props: DeviceWorkspaceProps
     readonly detail: DeviceDetail | null
+    readonly control: DeviceInputControl | null
   },
 ) => {
-  const { model, props, detail } = input
+  const { model, props, detail, control } = input
   const visible = visibleOf(props)
-  const controlGiven = props.control !== undefined
-  const inputReady = controlGiven ? props.control !== null && visible : inputConnectedOf(props) && visible
+  const inputReady = control !== null && visible
   const busy = model.pendingAction !== null
   const canAct = detail !== null && !busy && visible
   const streaming = props.streaming !== false
@@ -131,6 +134,7 @@ export const DeviceRailView = (
             disabled: !canAct,
             onPress: DeviceWorkspaceMessage.ToggledMenu({ menu: 'rotate' }),
             testId: 'rotate',
+            ref: menuTriggerRef('rotate'),
           }),
           openMenu === 'rotate' &&
             Menu(h, {
@@ -166,6 +170,7 @@ export const DeviceRailView = (
       disabled: !canAct || detail?.textSize === null || detail?.textSize === undefined,
       onPress: DeviceWorkspaceMessage.ToggledMenu({ menu: 'textSize' }),
       testId: 'textSize',
+      ref: menuTriggerRef('textSize'),
     }),
     openMenu === 'textSize' &&
       Menu(h, {
@@ -205,12 +210,15 @@ export const DeviceRailView = (
       icon: controlIcons.more,
       onPress: DeviceWorkspaceMessage.ToggledMenu({ menu: 'more' }),
       testId: 'more',
+      ref: menuTriggerRef('more'),
     }),
     openMenu === 'more' &&
       Menu(h, {
         label: 'More device actions',
         items: [
-          MenuItemButton(h, { label: 'Float device over chat', icon: controlIcons.float, onPress: DeviceWorkspaceMessage.ClickedFloat() }),
+          ...(props.onFloat === undefined
+            ? []
+            : [MenuItemButton(h, { label: 'Float device over chat', icon: controlIcons.float, onPress: DeviceWorkspaceMessage.ClickedFloat() })]),
           MenuItemButton(h, { label: 'Close device panel', icon: controlIcons.close, onPress: DeviceWorkspaceMessage.ClickedClosePanel() }),
           h.div.key('separator').class(styles.menuSeparator),
           MenuItemButton(h, {
@@ -224,7 +232,6 @@ export const DeviceRailView = (
       }),
   )
 
-  const showRotateDivider = true
   const availability = {
     streaming,
     hasH264: props.streamH264 !== false,
@@ -262,7 +269,7 @@ export const DeviceRailView = (
 
   return h.aside
     .attr('aria-label', 'Device controls')
-    .class(styles.rail)
+    .class(model.openMenu === 'none' ? styles.rail : styles.railMenuOpen)
     .children(
       h.div.class(styles.railPill).children(
         RailButton(h, {
@@ -289,7 +296,7 @@ export const DeviceRailView = (
             testId: 'recents',
           }),
         rotateButton,
-        showRotateDivider && h.div.class(styles.railDivider).attr('aria-hidden', 'true'),
+        h.div.class(styles.railDivider).attr('aria-hidden', 'true'),
         appearanceButton,
         textSizeButton,
         toolsButton,
@@ -316,12 +323,13 @@ export const DeviceFoldControlsView = (
     readonly model: DeviceWorkspaceModel
     readonly props: DeviceWorkspaceProps
     readonly detail: DeviceDetail | null
+    readonly control: DeviceInputControl | null
   },
 ) => {
-  const { model, props, detail } = input
+  const { model, props, detail, control } = input
   const visible = visibleOf(props)
   const busy = model.pendingAction !== null
-  const inputReady = props.control !== undefined ? props.control !== null && visible : inputConnectedOf(props) && visible
+  const inputReady = control !== null && visible
   const streaming = props.streaming !== false
   const fold = detail?.fold
 
@@ -940,37 +948,4 @@ export const AccessibilityOverlayView = (h: H, snapshot: AccessibilitySnapshot |
           ),
       ),
     )
-}
-
-export const DeviceScreenStandIn = (
-  h: H,
-  input: {
-    readonly deviceName: string
-    readonly platform: 'ios' | 'android'
-    readonly orientation: DeviceOrientation | null
-    readonly overlay?: View.Content<DeviceWorkspaceMessage> | null
-  },
-) => {
-  const landscape = input.orientation === 'landscape_left' || input.orientation === 'landscape_right'
-  return h.div
-    .class(landscape ? styles.frameLandscape : styles.frame)
-    .attr('role', 'img')
-    .attr('aria-label', `${input.deviceName} screen`)
-    .attr('data-screen-stand-in', '')
-    .children(
-      h.div
-        .class(styles.standInScreen)
-        .children(h.span.children(input.deviceName), h.span.class(styles.standInNote).children(`${platformLabel(input.platform)} screen`)),
-      input.overlay ?? [],
-    )
-}
-
-export const EventLogEmptyText = 'No events yet.'
-
-export const eventLogEntryKey = (entry: DeviceEventLogEntry, index: number): string => `${entry.at}-${index}`
-
-export const permissionDecisionButtonLabel: Readonly<Record<PermissionDecision, string>> = {
-  grant: 'Grant',
-  revoke: 'Revoke',
-  reset: 'Reset',
 }

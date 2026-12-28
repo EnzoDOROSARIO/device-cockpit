@@ -1,5 +1,6 @@
 import { Command, Component, Mount, Subscription } from '@effect/ui'
-import { Html } from '@effect/ui/html'
+import { Html, HtmlCommand, HtmlSubscription } from '@effect/ui/html'
+import { classes } from '@notrecode/web-plugin/design'
 import { KernelClient } from '@notrecode/web-plugin/client'
 import { explainError } from '@notrecode/web-plugin/errors'
 import { Duration, Effect, Option, Queue, Schema, Stream } from 'effect'
@@ -9,23 +10,78 @@ import { deviceCockpitActionRun } from '../../contracts/operations/action.ts'
 import { deviceCockpitDetailRead } from '../../contracts/operations/detail.ts'
 import { deviceCockpitEventLogWatch } from '../../contracts/operations/event-log.ts'
 import { deviceCockpitForegroundWatch } from '../../contracts/operations/foreground.ts'
-import { deviceCockpitLiveInput } from '../../contracts/operations/live-input.ts'
 import { deviceCockpitScreenshot } from '../../contracts/operations/screenshot.ts'
 import { deviceCockpitClose } from '../../contracts/operations/sessions.ts'
 import { deviceCockpitPluginId } from '../../domain/device-cockpit-identity.ts'
 import { flatEnabled, initialViewMode, rotationsToPortrait, threeDEnabled } from '../../domain/device-3d.ts'
 import { isDuoDevice, locationFixFromInput, locationPresets, screenshotFileName } from '../../domain/device-controls.ts'
-import { LiveInputEvent } from '../../domain/device-input.ts'
 import { DeviceId, asDeviceId } from '../../domain/device-values.ts'
+import type { DeviceOrientation } from '../../domain/device-values.ts'
 import { ThreeDCanvasMount } from './device-3d-mount.ts'
 import { SaveScreenshot } from './device-screenshot-download.ts'
 import { DeviceWorkspaceMessage } from './device-workspace-message.ts'
-import { DeviceWorkspaceModel, canAct, initialDeviceWorkspaceModel, inputConnectedOf, streamingOf, visibleOf } from './device-workspace-model.ts'
+import { DeviceWorkspaceModel, canAct, initialDeviceWorkspaceModel, streamingOf, visibleOf } from './device-workspace-model.ts'
 import { styles } from './device-workspace-styles.ts'
+import type { DeviceInputControl, DeviceWorkspaceProps, PictureSource } from './device-workspace-types.ts'
 import { DeviceWorkspacePropsSchema } from './device-workspace-types.ts'
-import { AccessibilityOverlayView, DeviceFoldControlsView, DeviceRailView, DeviceScreenStandIn, DeviceToolsPanelView } from './device-workspace-view.ts'
+import { AccessibilityOverlayView, DeviceFoldControlsView, DeviceRailView, DeviceToolsPanelView, menuTriggerRef } from './device-workspace-view.ts'
+import { LiveScreen } from './live-screen.ts'
 
 const commandId = (name: string) => `${deviceCockpitPluginId}/ui/${name}`
+
+interface LiveBridge {
+  control: DeviceInputControl | null
+  pictureSource: PictureSource | null
+  readonly setControl: (control: DeviceInputControl | null) => void
+  readonly setPictureSource: (source: PictureSource | null) => void
+}
+
+const liveBridges = new Map<string, LiveBridge>()
+
+const liveBridgeFor = (props: Pick<DeviceWorkspaceProps, 'threadId' | 'deviceId'>): LiveBridge => {
+  const key = `${props.threadId}\u0000${props.deviceId}`
+  const existing = liveBridges.get(key)
+  if (existing !== undefined) {
+    return existing
+  }
+  const bridge: LiveBridge = {
+    control: null,
+    pictureSource: null,
+    setControl(control) {
+      bridge.control = control
+    },
+    setPictureSource(source) {
+      bridge.pictureSource = source
+    },
+  }
+  liveBridges.set(key, bridge)
+  return bridge
+}
+
+const controlOf = (model: DeviceWorkspaceModel, props: DeviceWorkspaceProps): DeviceInputControl | null => {
+  if (props.control !== undefined) {
+    return props.control
+  }
+  return model.live.inputConnected ? liveBridgeFor(props).control : null
+}
+
+const pictureSourceOf = (model: DeviceWorkspaceModel, props: DeviceWorkspaceProps): PictureSource | null => {
+  if (props.pictureSource !== undefined) {
+    return props.pictureSource
+  }
+  return model.live.hasPicture ? liveBridgeFor(props).pictureSource : null
+}
+
+const orientationOf = (model: DeviceWorkspaceModel, props: DeviceWorkspaceProps): DeviceOrientation | null => {
+  const source = pictureSourceOf(model, props)
+  if (source !== null) {
+    return source.orientation
+  }
+  if (props.pictureSource === undefined && model.live.hasPicture && model.live.orientation !== null) {
+    return model.live.orientation
+  }
+  return model.detail?.orientation ?? null
+}
 
 export class ReadDeviceDetail extends Command.Service<ReadDeviceDetail>()(commandId('ReadDeviceDetail'), {
   args: { threadId: Schema.String, deviceId: DeviceId },
@@ -74,25 +130,6 @@ export class RunAction extends Command.Service<RunAction>()(commandId('RunAction
   )
 }
 
-export class SendLiveInput extends Command.Service<SendLiveInput>()(commandId('SendLiveInput'), {
-  args: { viewerId: Schema.String, batchSeq: Schema.Int, events: Schema.Array(LiveInputEvent) },
-  success: DeviceWorkspaceMessage,
-  mode: 'switch',
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const client = yield* KernelClient
-      return ({ viewerId, batchSeq, events }) =>
-        client.invoke(deviceCockpitLiveInput, { viewerId, batchSeq, events }).pipe(
-          Effect.match({
-            onSuccess: answer => DeviceWorkspaceMessage.InputCompleted({ batchSeq: answer.batchSeq }),
-            onFailure: error => DeviceWorkspaceMessage.InputFailed({ message: explainError(error).text }),
-          }),
-        )
-    }),
-  )
-}
-
 export class CaptureScreenshot extends Command.Service<CaptureScreenshot>()(commandId('CaptureScreenshot'), {
   args: { threadId: Schema.String, deviceId: DeviceId, deviceName: Schema.String },
   success: DeviceWorkspaceMessage,
@@ -102,9 +139,13 @@ export class CaptureScreenshot extends Command.Service<CaptureScreenshot>()(comm
     Effect.gen(function* () {
       const client = yield* KernelClient
       return ({ threadId, deviceId, deviceName }) =>
-        client.invoke(deviceCockpitScreenshot, { threadId, deviceId }).pipe(
+        Effect.gen(function* () {
+          const bytes = yield* client.invoke(deviceCockpitScreenshot, { threadId, deviceId })
+          const timestamp = yield* Effect.clockWith(clock => clock.currentTimeMillis)
+          return DeviceWorkspaceMessage.CapturedScreenshot({ bytes, fileName: screenshotFileName(deviceName, timestamp) })
+        }).pipe(
           Effect.match({
-            onSuccess: bytes => DeviceWorkspaceMessage.CapturedScreenshot({ bytes, fileName: screenshotFileName(deviceName, Date.now()) }),
+            onSuccess: message => message,
             onFailure: error => DeviceWorkspaceMessage.FailedScreenshot({ message: explainError(error).text }),
           }),
         )
@@ -158,24 +199,22 @@ const accessibilitySubscription = (threadId: string, deviceId: DeviceId) =>
     Effect.gen(function* () {
       const client = yield* KernelClient
       return Stream.callback<DeviceWorkspaceMessage>(queue =>
-        Effect.gen(function* () {
-          yield* Effect.forkScoped(
-            Effect.gen(function* () {
-              while (true) {
-                const message = yield* client.invoke(deviceCockpitAccessibilityRead, { threadId, deviceId }).pipe(
-                  Effect.match({
-                    onSuccess: snapshot => DeviceWorkspaceMessage.AccessibilityRead({ snapshot }),
-                    onFailure: error => DeviceWorkspaceMessage.AccessibilityFailed({ message: explainError(error).text }),
-                  }),
-                )
-                yield* Effect.sync(() => {
-                  Queue.offerUnsafe(queue, message)
-                })
-                yield* Effect.sleep(Duration.millis(2000))
-              }
-            }),
-          )
-        }),
+        Effect.forkScoped(
+          Effect.gen(function* () {
+            while (true) {
+              const message = yield* client.invoke(deviceCockpitAccessibilityRead, { threadId, deviceId }).pipe(
+                Effect.match({
+                  onSuccess: snapshot => DeviceWorkspaceMessage.AccessibilityRead({ snapshot }),
+                  onFailure: error => DeviceWorkspaceMessage.AccessibilityFailed({ message: explainError(error).text }),
+                }),
+              )
+              yield* Effect.sync(() => {
+                Queue.offerUnsafe(queue, message)
+              })
+              yield* Effect.sleep(Duration.millis(2000))
+            }
+          }),
+        ),
       )
     }),
   )
@@ -206,7 +245,7 @@ const DeviceWorkspaceDef = Html.component({
 
 export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
   init: $ =>
-    $.set(initialDeviceWorkspaceModel(initialViewMode($.props.deviceName, isDuoDevice($.props.deviceName)))).run(
+    $.set(initialDeviceWorkspaceModel(initialViewMode(isDuoDevice($.props.deviceName)), visibleOf($.props))).run(
       ReadDeviceDetail.make({
         threadId: $.props.threadId,
         deviceId: asDeviceId($.props.deviceId),
@@ -226,6 +265,11 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         props.platform === 'ios' &&
         model.eventLogOpen &&
         Subscription.make('event-log', [threadId, props.deviceId] as const, ([thread, device]) => eventLogSubscription(thread, asDeviceId(device))),
+      model.detailFailed !== null &&
+        Subscription.make('detail-visibility', [visible] as const, ([isVisible]) => Stream.make(DeviceWorkspaceMessage.VisibilityRead({ visible: isVisible }))),
+      model.retryRequested && visible && Subscription.make('detail-retry', Stream.make(DeviceWorkspaceMessage.RequestedRetryDetail())),
+      model.openMenu !== 'none' && HtmlSubscription.onDocument('keydown', ({ key }) => (key === 'Escape' ? DeviceWorkspaceMessage.ClosedMenu() : undefined)),
+      model.openMenu !== 'none' && HtmlSubscription.onDocument('click', () => DeviceWorkspaceMessage.ClosedMenu()),
     ]
   },
   update: {
@@ -234,16 +278,29 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         detail,
         detailReading: false,
         detailFailed: null,
+        retryRequested: false,
+        wasVisible: visibleOf($.props),
         foregroundApp: detail.foregroundApp !== null ? detail.foregroundApp : $.model.foregroundApp,
       }),
-    FailedReadDetail: ($, { message }) => $.evolve({ detailReading: false, detailFailed: message }),
+    FailedReadDetail: ($, { message }) => $.evolve({ detailReading: false, detailFailed: message, retryRequested: false }),
     RequestedRetryDetail: $ =>
-      $.evolve({ detailReading: true, detailFailed: null }).run(
-        ReadDeviceDetail.make({
-          threadId: $.props.threadId,
-          deviceId: asDeviceId($.props.deviceId),
-        }),
-      ),
+      $.model.detailReading && $.model.detailFailed === null
+        ? $.model
+        : $.evolve({ detailReading: true, detailFailed: null, retryRequested: false, wasVisible: visibleOf($.props) }).run(
+            ReadDeviceDetail.make({
+              threadId: $.props.threadId,
+              deviceId: asDeviceId($.props.deviceId),
+            }),
+          ),
+    VisibilityRead: ($, { visible }) => {
+      if (visible === $.model.wasVisible) {
+        return $.model
+      }
+      if (visible && $.model.detailFailed !== null && $.model.detail === null) {
+        return $.evolve({ wasVisible: true, retryRequested: true })
+      }
+      return $.evolve({ wasVisible: visible })
+    },
     RequestedAction: ($, { action }) => {
       if (!canAct($.model, $.props)) {
         return $.model
@@ -267,7 +324,13 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         foldError: action._tag === 'setDuoFoldShape' || action._tag === 'setDuoStance' || action._tag === 'setFoldPosture' ? message : $.model.foldError,
       }),
     ForegroundRead: ($, { appId }) => $.evolve({ foregroundApp: appId }),
-    ToggledTools: $ => $.evolve({ toolsOpen: !$.model.toolsOpen, openMenu: 'none' }),
+    ToggledTools: $ => {
+      const toolsOpen = !$.model.toolsOpen
+      if (toolsOpen && $.model.detail === null && !$.model.detailReading) {
+        return $.evolve({ toolsOpen, openMenu: 'none', retryRequested: true })
+      }
+      return $.evolve({ toolsOpen, openMenu: 'none' })
+    },
     ToggledOverlay: $ => {
       const overlayOn = !$.model.overlayOn
       return $.evolve({
@@ -372,55 +435,22 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
       )
     },
     RequestedInput: ($, { event }) => {
-      if ($.props.control !== undefined) {
-        const control = $.props.control
-        if (control === null) {
-          return $.model
-        }
-        if (event._tag === 'button') {
-          control.sendButton(event.button)
-        } else if (event._tag === 'rotate') {
-          control.rotate()
-        } else {
-          control.sendTouch([event])
-        }
+      if (!visibleOf($.props)) {
         return $.model
       }
-      if ($.props.onSendInput !== undefined) {
-        $.props.onSendInput(event)
+      const control = controlOf($.model, $.props)
+      if (control === null) {
         return $.model
       }
-      if (!inputConnectedOf($.props) || !visibleOf($.props)) {
-        return $.model
+      if (event._tag === 'button') {
+        control.sendButton(event.button)
+      } else if (event._tag === 'rotate') {
+        control.rotate()
+      } else {
+        control.sendTouch([event])
       }
-      const viewerId = $.props.viewerId ?? null
-      if (viewerId === null || viewerId === '') {
-        return $.model
-      }
-      const queue = [...$.model.inputQueue, event]
-      if ($.model.inputSending) {
-        return $.evolve({ inputQueue: queue })
-      }
-      const batch = queue.slice(0, 64)
-      const batchSeq = $.model.inputBatchSeq + 1
-      return $.evolve({ inputQueue: queue.slice(batch.length), inputSending: true, inputBatchSeq: batchSeq }).run(
-        SendLiveInput.make({ viewerId, batchSeq, events: batch }),
-      )
+      return $.model
     },
-    InputCompleted: ($, { batchSeq }) => {
-      const viewerId = $.props.viewerId ?? null
-      if ($.model.inputQueue.length === 0 || viewerId === null || viewerId === '') {
-        return $.evolve({ inputSending: false })
-      }
-      const batch = $.model.inputQueue.slice(0, 64)
-      const nextSeq = Math.max($.model.inputBatchSeq, batchSeq) + 1
-      return $.evolve({
-        inputQueue: $.model.inputQueue.slice(batch.length),
-        inputSending: true,
-        inputBatchSeq: nextSeq,
-      }).run(SendLiveInput.make({ viewerId, batchSeq: nextSeq, events: batch }))
-    },
-    InputFailed: ($, { message }) => $.evolve({ inputSending: false, inputQueue: [], workspaceError: message }),
     RequestedScreenshot: $ => {
       if ($.model.screenshotPending || !streamingOf($.props) || !visibleOf($.props)) {
         return $.model
@@ -441,7 +471,14 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
       }),
     FailedScreenshot: ($, { message }) => $.evolve({ screenshotPending: false, workspaceError: message }),
     ToggledMenu: ($, { menu }) => $.evolve({ openMenu: $.model.openMenu === menu ? 'none' : menu }),
-    ClosedMenu: $ => $.evolve({ openMenu: 'none' }),
+    ClosedMenu: $ => {
+      const previous = $.model.openMenu
+      if (previous === 'none') {
+        return $.model
+      }
+      return $.evolve({ openMenu: 'none' }).run(HtmlCommand.focus(menuTriggerRef(previous), () => DeviceWorkspaceMessage.MenuFocusRestored()))
+    },
+    MenuFocusRestored: $ => $.model,
     PickedRotateOption: ($, { value }) => {
       if (!canAct($.model, $.props)) {
         return $.model
@@ -500,7 +537,7 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
     },
     Restored3DView: $ => {
       const nextSeq = $.model.restoreSeq + 1
-      const orientation = $.model.detail?.orientation ?? null
+      const orientation = orientationOf($.model, $.props)
       if ($.props.platform === 'android' && orientation !== null && orientation !== 'portrait' && canAct($.model, $.props)) {
         return $.evolve({ restoreSeq: nextSeq, pendingAction: 'setOrientation', actionError: null, foldError: null }).run(
           actionFor($.props.threadId, asDeviceId($.props.deviceId), { _tag: 'setOrientation', value: 'portrait' }),
@@ -509,34 +546,13 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
       if ($.props.platform === 'ios' && orientation !== null) {
         const count = rotationsToPortrait(orientation)
         if (count > 0) {
-          if ($.props.control !== undefined) {
-            const control = $.props.control
-            if (control !== null) {
-              for (let index = 0; index < count; index += 1) {
-                control.rotate()
-              }
-            }
-            return $.evolve({ restoreSeq: nextSeq })
-          }
-          if ($.props.onSendInput !== undefined) {
+          const control = controlOf($.model, $.props)
+          if (control !== null) {
             for (let index = 0; index < count; index += 1) {
-              $.props.onSendInput({ _tag: 'rotate' })
+              control.rotate()
             }
-            return $.evolve({ restoreSeq: nextSeq })
           }
-          const viewerId = $.props.viewerId ?? null
-          if (viewerId !== null && viewerId !== '') {
-            const events = Array.from({ length: count }, () => ({ _tag: 'rotate' as const }))
-            const queue = [...$.model.inputQueue, ...events]
-            if ($.model.inputSending) {
-              return $.evolve({ restoreSeq: nextSeq, inputQueue: queue })
-            }
-            const batch = queue.slice(0, 64)
-            const batchSeq = $.model.inputBatchSeq + 1
-            return $.evolve({ restoreSeq: nextSeq, inputQueue: queue.slice(batch.length), inputSending: true, inputBatchSeq: batchSeq }).run(
-              SendLiveInput.make({ viewerId, batchSeq, events: batch }),
-            )
-          }
+          return $.evolve({ restoreSeq: nextSeq })
         }
       }
       return $.evolve({ restoreSeq: nextSeq })
@@ -551,41 +567,14 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         actionFor($.props.threadId, asDeviceId($.props.deviceId), action),
       )
     },
-    ThreeDPoint: ($, { action, x, y }) => {
-      const event = { _tag: 'pointer', action, x, y } as const
-      if ($.props.control === null) {
-        return $.model
-      }
-      if ($.props.control !== undefined) {
-        $.props.control.sendTouch([event])
-        return $.model
-      }
-      if ($.props.onSendInput !== undefined) {
-        $.props.onSendInput(event)
-        return $.model
-      }
-      if (!inputConnectedOf($.props) || !visibleOf($.props)) {
-        return $.model
-      }
-      const viewerId = $.props.viewerId ?? null
-      if (viewerId === null || viewerId === '') {
-        return $.model
-      }
-      const queue = [...$.model.inputQueue, event]
-      if ($.model.inputSending) {
-        return $.evolve({ inputQueue: queue })
-      }
-      const batch = queue.slice(0, 64)
-      const batchSeq = $.model.inputBatchSeq + 1
-      return $.evolve({ inputQueue: queue.slice(batch.length), inputSending: true, inputBatchSeq: batchSeq }).run(
-        SendLiveInput.make({ viewerId, batchSeq, events: batch }),
-      )
-    },
+    LiveStateChanged: ($, { state }) => $.evolve({ live: state }),
   },
   view: (h, model) => {
     const props = h.props
     const detail = model.detail
-    const orientation = props.pictureSource?.orientation ?? props.pictureRef?.current?.orientation ?? detail?.orientation ?? null
+    const source = pictureSourceOf(model, props)
+    const control = controlOf(model, props)
+    const orientation = orientationOf(model, props)
     const availability = {
       streaming: streamingOf(props),
       hasH264: props.streamH264 !== false,
@@ -593,11 +582,13 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
       accessibilityOverlay: model.overlayOn,
     }
     const show3d = model.viewMode === '3d' && threeDEnabled(availability)
+    const visible = visibleOf(props)
     const duo = isDuoDevice(props.deviceName)
     const threeDLabel = duo
       ? 'Interactive 3D iPhone Duo. Drag the screen to interact. Drag outside it or swipe with two fingers to turn. Pinch over the device to open or close its hinge.'
       : 'Interactive 3D device. Drag the screen to interact. Drag outside it or swipe with two fingers to turn.'
-    const pictureRef = props.pictureRef ?? null
+    const bridge = liveBridgeFor(props)
+    const overlay = AccessibilityOverlayView(h, model.accessibility)
     return h.div
       .class(styles.workspace)
       .attr('data-device-workspace', '')
@@ -605,10 +596,37 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
       .attr('data-platform', props.platform)
       .children(
         model.workspaceError !== null && h.div.class(styles.errorStrip).attr('role', 'alert').children(model.workspaceError),
-        h.div.class(styles.main).children(
-          h.div.class(styles.screenHost).children(
-            show3d
-              ? h.div.class(styles.threeDStage).children(
+        h.div.class(styles.screenArea).children(
+          h.div.class(classes(styles.main, !show3d && styles.mainFlat)).children(
+            h.div.class(styles.screenHost).children(
+              h.div
+                .attr('data-live-layer', '')
+                .attr('data-live-hidden', show3d ? '' : undefined)
+                .class(classes(styles.liveLayer, show3d && styles.liveHidden))
+                .attr('aria-hidden', show3d ? 'true' : undefined)
+                .attr('inert', show3d ? '' : undefined)
+                .children(
+                  LiveScreen(h, {
+                    key: 'live-screen',
+                    props: {
+                      threadId: props.threadId,
+                      deviceId: props.deviceId,
+                      platform: props.platform,
+                      deviceName: props.deviceName,
+                      ...(props.deviceDescription === undefined ? null : { deviceDescription: props.deviceDescription }),
+                      reserveRail: false,
+                      reportState: true,
+                      onPictureSource: bridge.setPictureSource,
+                      onInputControl: bridge.setControl,
+                    },
+                    slots: { overlay },
+                    onEmit: {
+                      Changed: ({ state }) => DeviceWorkspaceMessage.LiveStateChanged({ state }),
+                    },
+                  }),
+                ),
+              show3d &&
+                h.div.class(styles.threeDStage).children(
                   h.canvas
                     .attr('role', 'application')
                     .attr('aria-label', threeDLabel)
@@ -620,32 +638,27 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
                         platform: props.platform,
                         orientation: orientation ?? 'portrait',
                         restoreSeq: model.restoreSeq,
-                        pictureSource: props.pictureSource ?? null,
-                        pictureRef,
-                        control: props.control ?? null,
+                        visible,
+                        pictureSource: source,
+                        control,
                       }).pipe(
                         Mount.map(event =>
                           event._tag === 'ContextLost'
                             ? DeviceWorkspaceMessage.ThreeDContextLost()
-                            : event._tag === 'Hinge'
-                              ? DeviceWorkspaceMessage.ThreeDHinge({ shape: event.shape })
-                              : DeviceWorkspaceMessage.ThreeDPoint({ action: event.action, x: event.x, y: event.y }),
+                            : DeviceWorkspaceMessage.ThreeDHinge({ shape: event.shape }),
                         ),
                       ),
                     ),
                   h.div.class(styles.threeDShadow).attr('aria-hidden', 'true'),
-                )
-              : DeviceScreenStandIn(h, {
-                  deviceName: props.deviceName,
-                  platform: props.platform,
-                  orientation,
-                  overlay: AccessibilityOverlayView(h, model.accessibility),
-                }),
-            DeviceRailView(h, { model, props, detail }),
-            DeviceFoldControlsView(h, { model, props, detail }),
+                ),
+            ),
+            DeviceFoldControlsView(h, { model, props, detail, control }),
           ),
+          DeviceRailView(h, { model, props, detail, control }),
         ),
         model.toolsOpen && DeviceToolsPanelView(h, { model, props, detail }),
+        model.openMenu !== 'none' &&
+          h.div.attr('data-menu-backdrop', '').attr('aria-hidden', 'true').class(styles.menuBackdrop).on('click', DeviceWorkspaceMessage.ClosedMenu()),
         model.screenshot !== null &&
           h.span
             .key(String(model.screenshotSeq))
@@ -657,5 +670,5 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
 })
 
 export const DeviceWorkspace = DeviceWorkspaceNoDeps.pipe(
-  Component.provide([ReadDeviceDetail.layer, RunAction.layer, SendLiveInput.layer, CaptureScreenshot.layer, PowerOffDevice.layer], { local: true }),
+  Component.provide([ReadDeviceDetail.layer, RunAction.layer, CaptureScreenshot.layer, PowerOffDevice.layer], { local: true }),
 )

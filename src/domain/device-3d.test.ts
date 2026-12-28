@@ -100,8 +100,8 @@ describe('3D device rules', () => {
   })
 
   it('decides the 3D switch, its exact reasons and the default for the Duo', () => {
-    expect(initialViewMode('Fake iPhone 17', false)).toBe('flat')
-    expect(initialViewMode('Fake iPhone Duo', true)).toBe('3d')
+    expect(initialViewMode(false)).toBe('flat')
+    expect(initialViewMode(true)).toBe('3d')
     expect(threeDUnavailableReason({ streaming: true, hasH264: true, webglAvailable: true, accessibilityOverlay: false })).toBeNull()
     expect(threeDUnavailableReason({ streaming: true, hasH264: true, webglAvailable: true, accessibilityOverlay: true })).toBe(
       'Turn off accessibility frames to use 3D',

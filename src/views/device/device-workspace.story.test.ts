@@ -4,9 +4,9 @@ import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import type { DeviceDetail } from '../../domain/device-detail.ts'
 import { asDeviceId } from '../../domain/device-values.ts'
-import { ReadDeviceDetail, RunAction, SendLiveInput, CaptureScreenshot, PowerOffDevice, DeviceWorkspace } from './device-workspace.ts'
+import { CaptureScreenshot, DeviceWorkspace, PowerOffDevice, ReadDeviceDetail, RunAction } from './device-workspace.ts'
 import { DeviceWorkspaceMessage } from './device-workspace-message.ts'
-import type { DeviceWorkspaceProps } from './device-workspace-types.ts'
+import type { DeviceInputControl, DeviceWorkspaceProps } from './device-workspace-types.ts'
 
 const deviceId = asDeviceId('fake-ios-phone')
 const props: DeviceWorkspaceProps = {
@@ -44,6 +44,35 @@ const started = (overrides: Partial<DeviceWorkspaceProps> = {}) =>
     story.expectExact(ReadDeviceDetail.make({ threadId: 'thread-1', deviceId }))
     return story
   })
+
+const isCanvas = (value: unknown): value is HTMLCanvasElement => typeof value === 'object' && value !== null
+
+const fakeCanvas = (): HTMLCanvasElement => {
+  const value: unknown = {}
+  if (!isCanvas(value)) {
+    throw new Error('Expected a canvas')
+  }
+  return value
+}
+
+const controlOf = () => {
+  const buttons: Array<string> = []
+  const touches: Array<unknown> = []
+  let rotations = 0
+  const control: DeviceInputControl = {
+    sendTouch: events => {
+      touches.push(...events)
+    },
+    sendButton: button => {
+      buttons.push(button)
+    },
+    rotate: () => {
+      rotations += 1
+    },
+    reconnect: () => {},
+  }
+  return { control, buttons, touches, rotations: () => rotations }
+}
 
 describe('DeviceWorkspace story', () => {
   it.effect('keeps the confirmed setting until the answer, ignores a second action while pending, and keeps it on failure', () =>
@@ -178,31 +207,23 @@ describe('DeviceWorkspace story', () => {
     }),
   )
 
-  it.effect('queues fallback live input one batch at a time, or hands each event to the callback after the fact prop', () =>
+  it.effect('hands input events to the live control and keeps input off while control is null', () =>
     Effect.gen(function* () {
-      const story = yield* started({ viewerId: 'viewer-1' })
+      const fake = controlOf()
+      const story = yield* started({ control: fake.control })
       story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
       story.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'button', button: 'home' } }))
-      story.expectExact(SendLiveInput.make({ viewerId: 'viewer-1', batchSeq: 1, events: [{ _tag: 'button', button: 'home' }] }))
-      expect(story.model.inputSending).toBe(true)
-      story.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'button', button: 'back' } }))
-      expect(story.current.pending).toHaveLength(1)
-      story.resolve(SendLiveInput, DeviceWorkspaceMessage.InputCompleted({ batchSeq: 1 }))
-      story.expectExact(SendLiveInput.make({ viewerId: 'viewer-1', batchSeq: 2, events: [{ _tag: 'button', button: 'back' }] }))
-      story.resolve(SendLiveInput, DeviceWorkspaceMessage.InputFailed({ message: 'Input refused.' }))
-      expect(story.model.inputSending).toBe(false)
-      expect(story.model.workspaceError).toBe('Input refused.')
+      story.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'rotate' } }))
+      story.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'pointer', action: 'begin', x: 0.25, y: 0.75 } }))
+      expect(fake.buttons).toEqual(['home'])
+      expect(fake.rotations()).toBe(1)
+      expect(fake.touches).toEqual([{ _tag: 'pointer', action: 'begin', x: 0.25, y: 0.75 }])
+      expect(story.current.pending).toEqual([])
 
-      const sent: Array<unknown> = []
-      const withCallback = yield* started({
-        onSendInput: event => {
-          sent.push(event)
-        },
-      })
-      withCallback.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
-      withCallback.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'rotate' } }))
-      expect(sent).toEqual([{ _tag: 'rotate' }])
-      expect(withCallback.current.pending).toEqual([])
+      const off = yield* started({ control: null })
+      off.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      off.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'button', button: 'home' } }))
+      expect(off.current.pending).toEqual([])
     }),
   )
 
@@ -252,50 +273,20 @@ describe('DeviceWorkspace story', () => {
     }),
   )
 
-  it.effect('uses U1 input control when given, and keeps live input off when control is null', () =>
+  it.effect('switches to 3D, restores from the live picture orientation first, and falls back to flat on a lost WebGL context', () =>
     Effect.gen(function* () {
-      const buttons: Array<string> = []
-      let rotations = 0
-      const control = {
-        sendTouch: () => {},
-        sendButton: (button: 'home' | 'back' | 'recents' | 'power') => {
-          buttons.push(button)
-        },
-        rotate: () => {
-          rotations += 1
-        },
-        reconnect: () => {},
-      }
-      const story = yield* started({ control })
-      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
-      story.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'button', button: 'home' } }))
-      story.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'rotate' } }))
-      expect(buttons).toEqual(['home'])
-      expect(rotations).toBe(1)
-      expect(story.current.pending).toEqual([])
-
-      const off = yield* started({ control: null })
-      off.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
-      off.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'button', button: 'home' } }))
-      expect(off.current.pending).toEqual([])
-    }),
-  )
-
-  it.effect('switches to 3D, resets the pose and orientation, and falls back to flat on a lost WebGL context', () =>
-    Effect.gen(function* () {
-      const sent: Array<unknown> = []
+      const fake = controlOf()
       const story = yield* started({
-        onSendInput: event => {
-          sent.push(event)
-        },
+        control: fake.control,
+        pictureSource: { canvas: fakeCanvas(), stream: 'h264', orientation: 'landscape_left' },
       })
-      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf({ orientation: 'landscape_left' }) }))
+      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf({ orientation: 'portrait' }) }))
       expect(story.model.viewMode).toBe('flat')
       story.send(DeviceWorkspaceMessage.SelectedViewMode({ mode: '3d' }))
       expect(story.model.viewMode).toBe('3d')
       story.send(DeviceWorkspaceMessage.Restored3DView())
       expect(story.model.restoreSeq).toBe(1)
-      expect(sent).toEqual([{ _tag: 'rotate' }, { _tag: 'rotate' }, { _tag: 'rotate' }])
+      expect(fake.rotations()).toBe(3)
 
       story.send(DeviceWorkspaceMessage.ToggledOverlay())
       expect(story.model.overlayOn).toBe(true)
@@ -314,7 +305,7 @@ describe('DeviceWorkspace story', () => {
     }),
   )
 
-  it.effect('opens the Duo in 3D by default, ignores hinge changes elsewhere, and queues 3D touches through the same input path', () =>
+  it.effect('opens the Duo in 3D by default and ignores hinge changes on ordinary devices', () =>
     Effect.gen(function* () {
       const duo = yield* Story.make(DeviceWorkspace, { ...props, deviceName: 'Fake iPhone Duo' })
       duo.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf({ orientation: 'portrait' }) }))
@@ -327,13 +318,48 @@ describe('DeviceWorkspace story', () => {
         DeviceWorkspaceMessage.CompletedAction({ action: hinge, detail: detailOf({ fold: { shape: 'closed', stance: 'laptop', posture: null } }) }),
       )
 
-      const other = yield* started({ viewerId: 'viewer-1' })
+      const other = yield* started()
       other.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
       other.send(DeviceWorkspaceMessage.ThreeDHinge({ shape: 'open' }))
       expect(other.current.pending).toEqual([])
-      other.send(DeviceWorkspaceMessage.ThreeDPoint({ action: 'begin', x: 0.25, y: 0.75 }))
-      other.expectExact(SendLiveInput.make({ viewerId: 'viewer-1', batchSeq: 1, events: [{ _tag: 'pointer', action: 'begin', x: 0.25, y: 0.75 }] }))
-      other.resolve(SendLiveInput, DeviceWorkspaceMessage.InputCompleted({ batchSeq: 1 }))
+    }),
+  )
+
+  it.effect('reads the detail again when a hidden panel becomes visible and when Tools opens without a detail', () =>
+    Effect.gen(function* () {
+      const hidden = yield* started({ visible: false })
+      hidden.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.FailedReadDetail({ message: 'The detail failed.' }))
+      expect(hidden.model.detailFailed).toBe('The detail failed.')
+      expect(hidden.subscriptions).toContain(Subscription.keyOf('detail-visibility', false))
+      hidden.props({ ...props, visible: true })
+      expect(hidden.subscriptions).toContain(Subscription.keyOf('detail-visibility', true))
+      hidden.subscription(Subscription.keyOf('detail-visibility', true), DeviceWorkspaceMessage.VisibilityRead({ visible: true }))
+      expect(hidden.subscriptions).toContain(Subscription.keyOf('detail-retry'))
+      hidden.subscription(Subscription.keyOf('detail-retry'), DeviceWorkspaceMessage.RequestedRetryDetail())
+      hidden.expectExact(ReadDeviceDetail.make({ threadId: 'thread-1', deviceId }))
+      hidden.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      expect(hidden.model.detailFailed).toBeNull()
+
+      const toggled = yield* started()
+      toggled.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.FailedReadDetail({ message: 'The detail failed.' }))
+      toggled.props({ ...props, visible: false })
+      toggled.subscription(Subscription.keyOf('detail-visibility', false), DeviceWorkspaceMessage.VisibilityRead({ visible: false }))
+      toggled.props({ ...props, visible: true })
+      toggled.subscription(Subscription.keyOf('detail-visibility', true), DeviceWorkspaceMessage.VisibilityRead({ visible: true }))
+      toggled.subscription(Subscription.keyOf('detail-retry'), DeviceWorkspaceMessage.RequestedRetryDetail())
+      toggled.expectExact(ReadDeviceDetail.make({ threadId: 'thread-1', deviceId }))
+      toggled.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+
+      const tools = yield* started()
+      tools.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.FailedReadDetail({ message: 'The detail failed.' }))
+      tools.send(DeviceWorkspaceMessage.ToggledTools())
+      expect(tools.model.toolsOpen).toBe(true)
+      expect(tools.subscriptions).toContain(Subscription.keyOf('detail-retry'))
+      tools.subscription(Subscription.keyOf('detail-retry'), DeviceWorkspaceMessage.RequestedRetryDetail())
+      tools.expectExact(ReadDeviceDetail.make({ threadId: 'thread-1', deviceId }))
+      expect(tools.model.detailReading).toBe(true)
+      tools.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      expect(tools.model.detailFailed).toBeNull()
     }),
   )
 })

@@ -1,19 +1,28 @@
 import { Subscription } from '@effect/ui'
+import { HtmlCommand } from '@effect/ui/html'
 import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
-import { Locator } from '@effect/ui/testing'
-import { describe, it } from '@effect/vitest'
+import { Locator, Scene } from '@effect/ui/testing'
+import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import type { DeviceDetail } from '../../domain/device-detail.ts'
 import { asDeviceId } from '../../domain/device-values.ts'
 import { ThreeDCanvasMount } from './device-3d-mount.ts'
 import { DeviceWorkspace, ReadDeviceDetail, RunAction } from './device-workspace.ts'
 import { DeviceWorkspaceMessage } from './device-workspace-message.ts'
-import type { DeviceWorkspaceProps } from './device-workspace-types.ts'
+import type { DeviceInputControl, DeviceWorkspaceProps } from './device-workspace-types.ts'
+import { LiveScreen } from './live-screen.ts'
 
 const iosId = asDeviceId('fake-ios-phone')
 const androidId = asDeviceId('emulator-5554')
 const iosProps: DeviceWorkspaceProps = { threadId: 'thread-1', deviceId: iosId, platform: 'ios', deviceName: 'Fake iPhone 17' }
 const androidProps: DeviceWorkspaceProps = { threadId: 'thread-1', deviceId: androidId, platform: 'android', deviceName: 'Fake Pixel AVD' }
+
+const testControl = (): DeviceInputControl => ({
+  sendTouch: () => {},
+  sendButton: () => {},
+  rotate: () => {},
+  reconnect: () => {},
+})
 
 const detailOf = (platform: 'ios' | 'android', overrides: Partial<DeviceDetail> = {}): DeviceDetail => ({
   deviceId: platform === 'ios' ? iosId : androidId,
@@ -38,11 +47,11 @@ const detailOf = (platform: 'ios' | 'android', overrides: Partial<DeviceDetail> 
 const threeDArgs = (props: DeviceWorkspaceProps, detail: DeviceDetail, restoreSeq = 0) => ({
   deviceName: props.deviceName,
   platform: props.platform,
-  orientation: detail.orientation ?? 'portrait',
+  orientation: props.pictureSource?.orientation ?? detail.orientation ?? 'portrait',
   restoreSeq,
-  pictureSource: null,
-  pictureRef: null,
-  control: null,
+  visible: props.visible !== false,
+  pictureSource: props.pictureSource ?? null,
+  control: props.control ?? null,
 })
 
 const loaded = (props: DeviceWorkspaceProps, detail: DeviceDetail) =>
@@ -84,7 +93,7 @@ describe('DeviceWorkspace scene', () => {
         .expect(HtmlLocator.role('menu', { name: 'More device actions' }))
         .toExist()
         .expect(HtmlLocator.role('menuitem', { name: 'Float device over chat' }))
-        .toExist()
+        .toBeAbsent()
         .expect(HtmlLocator.role('menuitem', { name: 'Close device panel' }))
         .toExist()
         .expect(HtmlLocator.role('menuitem', { name: 'Power off device' }))
@@ -252,18 +261,15 @@ describe('DeviceWorkspace scene', () => {
             },
           }),
         )
-        .expect(Locator.attr('data-accessibility-overlay', ''))
-        .toExist()
-        .expect(Locator.text('Fake iOS title'))
-        .toExist()
-        .expect(Locator.text('Fake button'))
-        .toExist()
+      const live = Scene.children(s.view, LiveScreen)
+      expect(live).toHaveLength(1)
+      expect(live[0]?.slots?.overlay).toBeDefined()
     }),
   )
 
   it.effect('shows Duo fold controls and Android fold controls, keeps the old value on a failed fold, and opens the event log', () =>
     Effect.gen(function* () {
-      const duoProps: DeviceWorkspaceProps = { ...iosProps, deviceId: asDeviceId('fake-ios-duo'), deviceName: 'Fake iPhone Duo' }
+      const duoProps: DeviceWorkspaceProps = { ...iosProps, deviceId: asDeviceId('fake-ios-duo'), deviceName: 'Fake iPhone Duo', control: testControl() }
       const duoDetail = detailOf('ios', { deviceId: asDeviceId('fake-ios-duo'), fold: { shape: 'open', stance: 'laptop', posture: null } })
       const s = yield* loaded(duoProps, duoDetail)
       s.expect(HtmlLocator.role('group', { name: 'iPhone Duo stands' }))
@@ -304,7 +310,7 @@ describe('DeviceWorkspace scene', () => {
         .expect(Locator.text('No events yet.'))
         .toBeAbsent()
 
-      const android = yield* loaded(androidProps, detailOf('android'))
+      const android = yield* loaded({ ...androidProps, control: testControl() }, detailOf('android'))
       android
         .expect(HtmlLocator.role('group', { name: 'Android fold controls' }))
         .toExist()
@@ -325,7 +331,11 @@ describe('DeviceWorkspace scene', () => {
   it.effect('switches between the flat screen and the 3D view and shows each unavailable reason', () =>
     Effect.gen(function* () {
       const s = yield* loaded(iosProps, detailOf('ios'))
-      s.expect(HtmlLocator.role('button', { name: '3D view' }))
+      expect(Scene.children(s.view, LiveScreen)).toHaveLength(1)
+      expect(Scene.children(s.view, LiveScreen)[0]?.key).toBe('live-screen')
+      s.expect(Locator.attr('data-live-hidden'))
+        .toBeAbsent()
+        .expect(HtmlLocator.role('button', { name: '3D view' }))
         .toHaveAttribute('aria-pressed', 'false')
         .expect(HtmlLocator.role('button', { name: 'Flat view' }))
         .toHaveAttribute('aria-pressed', 'true')
@@ -345,11 +355,17 @@ describe('DeviceWorkspace scene', () => {
         .expect(HtmlLocator.role('button', { name: 'Restore 3D view' }))
         .toExist()
         .expectMount(ThreeDCanvasMount(threeDArgs(iosProps, detailOf('ios'))))
-        .click(HtmlLocator.role('button', { name: 'Flat view' }))
-        .expect(HtmlLocator.role('img', { name: 'Fake iPhone 17 screen' }))
+        .expect(Locator.attr('data-live-hidden'))
         .toExist()
+      expect(Scene.children(s.view, LiveScreen)).toHaveLength(1)
+      expect(Scene.children(s.view, LiveScreen)[0]?.key).toBe('live-screen')
+      s.click(HtmlLocator.role('button', { name: 'Flat view' }))
+        .expect(Locator.attr('data-live-hidden'))
+        .toBeAbsent()
         .expect(HtmlLocator.role('button', { name: 'Restore 3D view' }))
         .toBeAbsent()
+      expect(Scene.children(s.view, LiveScreen)).toHaveLength(1)
+      expect(Scene.children(s.view, LiveScreen)[0]?.key).toBe('live-screen')
 
       const noH264 = yield* loaded({ ...iosProps, streamH264: false }, detailOf('ios'))
       noH264
@@ -371,8 +387,8 @@ describe('DeviceWorkspace scene', () => {
         .expectMount(ThreeDCanvasMount(threeDArgs(iosProps, detailOf('ios'))))
         .click(HtmlLocator.role('button', { name: 'Device tools' }))
         .click(HtmlLocator.role('switch', { name: 'Overlay element frames' }))
-        .expect(HtmlLocator.role('img', { name: 'Fake iPhone 17 screen' }))
-        .toExist()
+        .expect(Locator.attr('data-live-hidden'))
+        .toBeAbsent()
         .expect(HtmlLocator.role('group', { name: 'Turn off accessibility frames to use 3D' }))
         .toExist()
         .expect(HtmlLocator.role('button', { name: '3D view' }))
@@ -394,6 +410,86 @@ describe('DeviceWorkspace scene', () => {
         .toExist()
         .expect(HtmlLocator.role('button', { name: 'Restore 3D view' }))
         .toExist()
+    }),
+  )
+  it.effect('uses the live control as the only input path and disables input when it is null', () =>
+    Effect.gen(function* () {
+      const fake = testControl()
+      const sent: Array<string> = []
+      const control: DeviceInputControl = {
+        ...fake,
+        sendButton: button => {
+          sent.push(button)
+        },
+      }
+      const on = yield* loaded({ ...iosProps, control }, detailOf('ios'))
+      on.expect(HtmlLocator.role('button', { name: 'Home' }))
+        .toExist()
+        .click(HtmlLocator.role('button', { name: 'Home' }))
+      expect(sent).toEqual(['home'])
+
+      const off = yield* loaded({ ...iosProps, control: null }, detailOf('ios'))
+      off.expect(HtmlLocator.role('button', { name: 'Home' })).toBeDisabled()
+      off.expect(HtmlLocator.role('button', { name: 'Rotate device' })).toBeDisabled()
+    }),
+  )
+
+  it.effect('closes a menu with Escape or an outside press and returns focus to its trigger', () =>
+    Effect.gen(function* () {
+      const s = yield* loaded(androidProps, detailOf('android'))
+      s.click(HtmlLocator.role('button', { name: 'Rotate device' }))
+        .expect(HtmlLocator.role('menu', { name: 'Rotate device' }))
+        .toExist()
+        .expect(Locator.attr('data-menu-backdrop'))
+        .toExist()
+        .fireDocument('keydown', { key: 'Escape' })
+        .expect(HtmlLocator.role('menu', { name: 'Rotate device' }))
+        .toBeAbsent()
+        .expect(Locator.attr('data-menu-backdrop'))
+        .toBeAbsent()
+        .expectHas(HtmlCommand.Focus)
+        .resolve(HtmlCommand.Focus, { found: true })
+
+      s.click(HtmlLocator.role('button', { name: 'Device text size' }))
+        .expect(HtmlLocator.role('menu', { name: 'Device text size' }))
+        .toExist()
+        .fireDocument('click')
+        .expect(HtmlLocator.role('menu', { name: 'Device text size' }))
+        .toBeAbsent()
+        .expectHas(HtmlCommand.Focus)
+        .resolve(HtmlCommand.Focus, { found: true })
+
+      s.click(HtmlLocator.role('button', { name: 'More device actions' }))
+        .expect(HtmlLocator.role('menu', { name: 'More device actions' }))
+        .toExist()
+        .click(Locator.attr('data-menu-backdrop'))
+        .expect(HtmlLocator.role('menu', { name: 'More device actions' }))
+        .toBeAbsent()
+        .expectHas(HtmlCommand.Focus)
+        .resolve(HtmlCommand.Focus, { found: true })
+    }),
+  )
+
+  it.effect('shows Float device over chat only when the workspace has a float action', () =>
+    Effect.gen(function* () {
+      const floating = yield* loaded({ ...iosProps, onFloat: () => {} }, detailOf('ios'))
+      floating
+        .click(HtmlLocator.role('button', { name: 'More device actions' }))
+        .expect(HtmlLocator.role('menuitem', { name: 'Float device over chat' }))
+        .toExist()
+    }),
+  )
+
+  it.effect('keeps the 3D mount stopped while the panel is not visible', () =>
+    Effect.gen(function* () {
+      const duoProps: DeviceWorkspaceProps = {
+        ...iosProps,
+        deviceId: asDeviceId('fake-ios-duo'),
+        deviceName: 'Fake iPhone Duo',
+        visible: false,
+      }
+      const s = yield* loaded(duoProps, detailOf('ios', { deviceId: asDeviceId('fake-ios-duo'), fold: { shape: 'open', stance: 'laptop', posture: null } }))
+      s.expectMount(ThreeDCanvasMount(threeDArgs(duoProps, detailOf('ios', { deviceId: asDeviceId('fake-ios-duo') }))))
     }),
   )
 })

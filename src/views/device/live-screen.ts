@@ -290,6 +290,7 @@ export const LiveScreenPropsSchema = Schema.Struct({
   deviceName: Schema.optionalKey(Schema.String),
   deviceDescription: Schema.optionalKey(Schema.String),
   reserveRail: Schema.optionalKey(Schema.Boolean),
+  reportState: Schema.optionalKey(Schema.Boolean),
   onPictureSource: Schema.optionalKey(pictureSourceCallback),
   onInputControl: Schema.optionalKey(inputControlCallback),
 })
@@ -416,6 +417,11 @@ export const LiveScreenMessage = UiSchema.TaggedEnum({
 })
 export type LiveScreenMessage = typeof LiveScreenMessage.Type
 
+export const LiveScreenEvents = UiSchema.TaggedEnum({
+  Changed: { state: LiveScreenStateSchema },
+})
+export type LiveScreenEvents = typeof LiveScreenEvents.Type
+
 export const LiveScreenModel = Schema.Struct({
   state: LiveScreenStateSchema,
   generation: nonNegativeInteger,
@@ -427,12 +433,17 @@ const LiveScreenDef = Html.component({
   props: LiveScreenPropsSchema,
   model: LiveScreenModel,
   message: LiveScreenMessage,
+  events: LiveScreenEvents,
+  slots: ['overlay'],
 })
 
 export const LiveScreen = LiveScreenDef.make({
   init: () => ({ state: initialLiveScreenState, generation: 0 }),
   update: {
-    ChangedState: ($, { state }) => $.evolve({ state }),
+    ChangedState: ($, { state }) => {
+      const next = $.evolve({ state })
+      return $.props.reportState === true ? next.emit(LiveScreenEvents.Changed({ state })) : next
+    },
     ClickedReconnect: $ => $.evolve({ state: initialLiveScreenState, generation: $.model.generation + 1 }),
   },
   view: (h, model) => {
@@ -472,6 +483,7 @@ export const LiveScreen = LiveScreenDef.make({
               .attr('tabindex', '0')
               .class(styles.canvas, !showCanvas && styles.canvasHidden)
               .onMount(mount),
+            h.slots.overlay,
           ),
         showLoading &&
           h.div

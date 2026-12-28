@@ -140,6 +140,15 @@ describe('LiveScreen scene', () => {
         .expectMount(LiveScreenMount(mountArgs(0, { platform: 'android' })))
     }),
   )
+  it.effect('renders overlay slot content inside the picture frame', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(LiveScreen, props, {
+        slots: h => ({ overlay: h.div.attr('data-test-overlay', '') }),
+      })
+      s.expect(Locator.inside(Locator.attr('data-live-frame'), Locator.attr('data-test-overlay'))).toExist()
+      s.expectMount(LiveScreenMount(mountArgs()))
+    }),
+  )
 })
 
 describe('LiveScreen story', () => {

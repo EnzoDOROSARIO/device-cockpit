@@ -18,14 +18,14 @@ describe('descriptions declared to NOTREcode', () => {
       ...[...deviceCockpitOperations, ...deviceAgentOperations].flatMap(operation =>
         operation.description === undefined ? [] : [[`${operation.id} description`, operation.description] as const],
       ),
-      ...deviceCockpitUiContributions.flatMap(entry =>
-        entry._tag !== 'PanelKind'
-          ? []
-          : [
-              ...(entry.description === undefined ? [] : [[`${entry.id} description`, entry.description] as const]),
-              ...(entry.keywords === undefined ? [] : [[`${entry.id} keywords`, entry.keywords] as const]),
-            ],
-      ),
+      ...deviceCockpitUiContributions.flatMap(entry => {
+        const description = 'description' in entry && typeof entry.description === 'string' ? entry.description : undefined
+        const keywords = 'keywords' in entry && typeof entry.keywords === 'string' ? entry.keywords : undefined
+        return [
+          ...(description === undefined ? [] : [[`${entry.id} description`, description] as const]),
+          ...(keywords === undefined ? [] : [[`${entry.id} keywords`, keywords] as const]),
+        ]
+      }),
     ]
     expect(declared.filter(([, text]) => text.length > 160)).toEqual([])
   })

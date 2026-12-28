@@ -414,7 +414,7 @@
         {
           "kind": "unit",
           "file": "src/domain/device-controls.test.ts",
-          "test": "orders the rail controls for iOS and Android"
+          "test": "lists the exact labels of the Tools panel choices"
         },
         {
           "kind": "unit",
@@ -448,7 +448,7 @@
         {
           "kind": "story",
           "file": "src/views/device/device-workspace.story.test.ts",
-          "test": "switches to 3D, resets the pose and orientation, and falls back to flat on a lost WebGL context"
+          "test": "switches to 3D, restores from the live picture orientation first, and falls back to flat on a lost WebGL context"
         },
         {
           "kind": "scene",
