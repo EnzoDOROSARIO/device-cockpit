@@ -639,22 +639,49 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
         }
       })
 
-    const readDefaultsValue = (deviceId: DeviceId, key: string): Effect.Effect<string | null> =>
-      runXcrun(['spawn', String(deviceId), 'defaults', 'read', '-g', key], { timeoutMs: LAYOUT_READ_TIMEOUT_MS }).pipe(Effect.orElseSucceed(() => null))
+    type DefaultsReadOutcome = { readonly _tag: 'value'; readonly raw: string } | { readonly _tag: 'absent' } | { readonly _tag: 'error' }
+
+    const readDefaultsOnce = (deviceId: DeviceId, key: string): Effect.Effect<DefaultsReadOutcome> =>
+      runXcrun(['spawn', String(deviceId), 'defaults', 'read', '-g', key], { timeoutMs: LAYOUT_READ_TIMEOUT_MS }).pipe(
+        Effect.map((raw): DefaultsReadOutcome => ({ _tag: 'value', raw })),
+        Effect.catch((error: DeviceCockpitOperationError): Effect.Effect<DefaultsReadOutcome> =>
+          Effect.succeed(/does not exist/iu.test(error.message) ? { _tag: 'absent' } : { _tag: 'error' }),
+        ),
+      )
+
+    const readDefaultsWithRetry = (deviceId: DeviceId, key: string): Effect.Effect<DefaultsReadOutcome> =>
+      Effect.gen(function* () {
+        const first = yield* readDefaultsOnce(deviceId, key)
+        if (first._tag !== 'error') {
+          return first
+        }
+        return yield* readDefaultsOnce(deviceId, key)
+      })
 
     const startLayoutRead = (deviceId: DeviceId): Effect.Effect<void> =>
       Effect.gen(function* () {
         const runtime = yield* ensureRuntime(deviceId)
         const generation = yield* Ref.updateAndGet(runtime.layoutGeneration, value => value + 1)
-        yield* Ref.set(runtime.layout, 'positions')
         const previous = yield* Ref.getAndSet(runtime.layoutRead, null)
         if (previous !== null) {
           yield* Fiber.interrupt(previous).pipe(Effect.ignore)
         }
         const read = Effect.gen(function* () {
-          const keyboardsRaw = yield* readDefaultsValue(deviceId, 'AppleKeyboards')
-          const hasKeyboardList = keyboardsRaw !== null && parseIosDefaultsStringList(keyboardsRaw).length > 0
-          const languagesRaw = hasKeyboardList ? null : yield* readDefaultsValue(deviceId, 'AppleLanguages')
+          const keyboardsOutcome = yield* readDefaultsWithRetry(deviceId, 'AppleKeyboards')
+          if (keyboardsOutcome._tag === 'error') {
+            return
+          }
+          const keyboardsRaw = keyboardsOutcome._tag === 'value' && parseIosDefaultsStringList(keyboardsOutcome.raw).length > 0 ? keyboardsOutcome.raw : null
+          let languagesRaw: string | null = null
+          if (keyboardsRaw === null) {
+            const languagesOutcome = yield* readDefaultsWithRetry(deviceId, 'AppleLanguages')
+            if (languagesOutcome._tag === 'error') {
+              return
+            }
+            if (languagesOutcome._tag === 'value') {
+              languagesRaw = languagesOutcome.raw
+            }
+          }
           const layout = iosKeyboardLayoutFromDefaults(keyboardsRaw, languagesRaw)
           if ((yield* Ref.get(runtime.layoutGeneration)) === generation) {
             yield* Ref.set(runtime.layout, layout)

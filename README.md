@@ -16,9 +16,11 @@ header, drawn with [Effect UI](https://github.com/Effect-TS/ui) and [YumCSS](htt
   Simulator's hardware keyboard layout is French AZERTY (read once when the device opens), each typed character is sent
   as that character with the French key and modifiers, so US and AZERTY Mac keyboards both type what was typed; on any
   other layout, physical key positions are sent and the Simulator's own layout applies. Only US and French layouts are
-  mapped; after changing the keyboard layout inside iOS the device must be opened again, and dead keys such as `^` then
-  `e` are not composed. Two panels can watch the same device; closing one leaves the other running. The stream renews
-  before its 60-second lifetime while a held drag keeps its finger.
+  mapped; after changing the keyboard layout inside iOS the device must be opened again. Characters such as `^`, `~`,
+  `´`, `¨` and backquote that the French layout gives only by a dead key then Space are sent as that dead key then Space;
+  dead-key composition with a letter (such as `^` then `e`) is not composed. Two panels can watch the same device;
+  closing one leaves the other running. The stream renews before its 60-second lifetime while a held drag keeps its
+  finger.
 - **What is not there yet**: Android emulators and phones are only a stand-in and the list says Android support comes
   later; agent access has a setup step and saves the choice, but agents cannot drive devices yet; the controls rail and
   settings page are not built in this slice, so there are no Home/Rotate buttons or device settings UI.

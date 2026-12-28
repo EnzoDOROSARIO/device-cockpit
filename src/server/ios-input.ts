@@ -1,36 +1,62 @@
 import type { LiveInputEvent } from '../domain/device-input.ts'
 import type { DeviceOrientation } from '../domain/device-values.ts'
-import { frenchLayout } from './ios-french-layout.ts'
+import { frenchDeadKeyLayout, frenchLayout } from './ios-french-layout.ts'
 import type { FrenchLayoutKey } from './ios-french-layout.ts'
 import { taggedMessage } from './ios-protocol.ts'
 
 export type IosKeyboardLayout = 'positions' | 'french'
 
 export const parseIosDefaultsStringList = (raw: string): ReadonlyArray<string> => {
-  const quoted: Array<string> = []
-  for (const match of raw.matchAll(/"((?:[^"\\]|\\.)*)"/gu)) {
-    quoted.push((match[1] ?? '').replaceAll(/\\(["\\])/gu, '$1'))
+  const values: Array<string> = []
+  let index = 0
+  while (index < raw.length) {
+    const character = raw[index] ?? ''
+    if (character === '"') {
+      let value = ''
+      index += 1
+      while (index < raw.length) {
+        const inner = raw[index] ?? ''
+        if (inner === '\\' && index + 1 < raw.length) {
+          value += raw[index + 1] ?? ''
+          index += 2
+          continue
+        }
+        index += 1
+        if (inner === '"') {
+          break
+        }
+        value += inner
+      }
+      values.push(value)
+      continue
+    }
+    if (character === ',' || character === '(' || character === ')' || /\s/u.test(character)) {
+      index += 1
+      continue
+    }
+    const start = index
+    while (index < raw.length) {
+      const next = raw[index] ?? ''
+      if (next === ',' || next === '(' || next === ')' || /\s/u.test(next)) {
+        break
+      }
+      index += 1
+    }
+    const value = raw.slice(start, index)
+    if (value !== '') {
+      values.push(value)
+    }
   }
-  if (quoted.length > 0) {
-    return quoted
-  }
-  const trimmed = raw.trim()
-  if (trimmed === '') {
-    return []
-  }
-  const body = trimmed.replace(/^\(/u, '').replace(/\)$/u, '')
-  return body
-    .split(/[,\n]/u)
-    .map(part => part.trim())
-    .filter(part => part !== '')
+  return values
 }
 
 const firstKeyboardIsFrench = (entry: string): boolean => {
   const atIndex = entry.indexOf('@')
-  const locale = atIndex < 0 ? '' : entry.slice(0, atIndex).trim()
-  const attributes = atIndex < 0 ? entry : entry.slice(atIndex + 1)
-  let hardware = ''
-  let software = ''
+  const hasAttributes = atIndex >= 0
+  const locale = hasAttributes ? entry.slice(0, atIndex).trim() : entry.includes('=') ? '' : entry.trim()
+  const attributes = hasAttributes ? entry.slice(atIndex + 1) : entry.includes('=') ? entry : ''
+  let hardware: string | null = null
+  let software: string | null = null
   for (const part of attributes.split(';')) {
     const equals = part.indexOf('=')
     if (equals < 0) {
@@ -45,13 +71,17 @@ const firstKeyboardIsFrench = (entry: string): boolean => {
       software = value
     }
   }
-  if (hardware === 'French') {
+  const effectiveHardware = hardware ?? 'Automatic'
+  if (effectiveHardware === 'French') {
     return true
   }
-  if (hardware !== 'Automatic') {
+  if (effectiveHardware !== 'Automatic') {
     return false
   }
-  return software === 'AZERTY-French' || locale === 'fr_FR' || locale === 'fr-FR'
+  if (software !== null) {
+    return software === 'AZERTY-French'
+  }
+  return locale === 'fr_FR' || locale === 'fr-FR'
 }
 
 export const iosKeyboardLayoutFromDefaults = (keyboardsRaw: string | null, languagesRaw: string | null): IosKeyboardLayout => {
@@ -177,6 +207,14 @@ const FRENCH_CHARACTER_CODES: ReadonlySet<string> = new Set([
 const isFrenchCharacterCode = (code: string): boolean => /^Key[A-Z]$/u.test(code) || /^Digit[0-9]$/u.test(code) || FRENCH_CHARACTER_CODES.has(code)
 
 const isFrenchPrintableUsage = (usage: number): boolean => (usage >= 0x04 && usage <= 0x38) || usage === 0x64
+
+const isFrenchTableEvent = (event: Extract<LiveInputEvent, { readonly _tag: 'key' }>): boolean =>
+  isFrenchCharacterCode(event.code) || (event.code === 'Space' && event.key.length === 1 && event.key !== ' ')
+
+const heldUsageOf = (pressedUsages: ReadonlySet<number>, usages: ReadonlyArray<number>): boolean => usages.some(usage => pressedUsages.has(usage))
+
+const modifiersNeedChange = (pressedUsages: ReadonlySet<number>, required: { readonly shift: boolean; readonly option: boolean }): boolean =>
+  required.shift !== heldUsageOf(pressedUsages, SHIFT_USAGES) || required.option !== heldUsageOf(pressedUsages, OPTION_USAGES)
 
 const applyRequiredModifiers = (
   pressedUsages: Set<number>,
@@ -413,17 +451,95 @@ export const translateIosInputEvents = (
         break
       }
       case 'key': {
-        const frenchKey = layout === 'french' && isFrenchCharacterCode(event.code) ? frenchLayout[event.key] : undefined
+        const frenchTableEvent = layout === 'french' && isFrenchTableEvent(event)
+        const directKey = frenchTableEvent ? frenchLayout[event.key] : undefined
+        const deadKey = frenchTableEvent && directKey === undefined ? frenchDeadKeyLayout[event.key] : undefined
+        const frenchKey = directKey ?? deadKey
         const positionalUsage = hidUsageOf(event.code, event.key)
+        if (frenchTableEvent && frenchKey === undefined) {
+          break
+        }
         if (frenchKey === undefined && positionalUsage === null) {
           break
         }
         if (event.action === 'down') {
-          if (event.modifiers.meta) {
-            const usage = frenchKey?.usage ?? positionalUsage
-            if (usage === null) {
+          if (frenchKey !== undefined) {
+            const usage = frenchKey.usage
+            if (event.modifiers.meta) {
+              const commandUsage = 0xe3
+              const commandHeld = pressedUsages.has(commandUsage)
+              if (!commandHeld) {
+                messages.push(taggedMessage(6, { type: 'down', usage: commandUsage }))
+              }
+              if (pressedUsages.has(usage)) {
+                messages.push(taggedMessage(6, { type: 'up', usage }))
+              }
+              messages.push(
+                taggedMessage(6, event.modifiers.shift ? { type: 'down', usage, shifted: true } : { type: 'down', usage }),
+                taggedMessage(6, { type: 'up', usage }),
+              )
+              if (!commandHeld) {
+                messages.push(taggedMessage(6, { type: 'up', usage: commandUsage }))
+              }
+              pressedUsages.delete(usage)
+              pressedKeyUsages.delete(event.code)
               break
             }
+            const previous = pressedKeyUsages.get(event.code)
+            if (previous !== undefined) {
+              if (pressedUsages.has(previous)) {
+                messages.push(taggedMessage(6, { type: 'up', usage: previous }))
+                pressedUsages.delete(previous)
+              }
+              pressedKeyUsages.delete(event.code)
+            } else if (pressedUsages.has(usage)) {
+              messages.push(taggedMessage(6, { type: 'up', usage }))
+              pressedUsages.delete(usage)
+            }
+            if (event.modifiers.ctrl) {
+              const printable = isFrenchPrintableUsage(usage)
+              const payload =
+                printable && event.key.length === 1
+                  ? event.modifiers.shift
+                    ? { type: 'down' as const, usage, key: event.key, shifted: true }
+                    : { type: 'down' as const, usage, key: event.key }
+                  : event.modifiers.shift
+                    ? { type: 'down' as const, usage, shifted: true }
+                    : { type: 'down' as const, usage }
+              messages.push(taggedMessage(6, payload))
+              pressedUsages.add(usage)
+              pressedKeyUsages.set(event.code, usage)
+              break
+            }
+            if (deadKey !== undefined) {
+              const deadRestore = applyRequiredModifiers(pressedUsages, messages, { shift: deadKey.shift, option: deadKey.option })
+              messages.push(taggedMessage(6, frenchKeyDownPayload(event, deadKey)), taggedMessage(6, { type: 'up', usage }))
+              deadRestore()
+              const shiftHeld = heldUsageOf(pressedUsages, SHIFT_USAGES)
+              const spaceRestore = applyRequiredModifiers(pressedUsages, messages, { shift: shiftHeld, option: false })
+              messages.push(
+                taggedMessage(6, shiftHeld ? { type: 'down', usage: 0x2c, key: ' ', shifted: true } : { type: 'down', usage: 0x2c, key: ' ' }),
+                taggedMessage(6, { type: 'up', usage: 0x2c }),
+              )
+              spaceRestore()
+              break
+            }
+            if (modifiersNeedChange(pressedUsages, { shift: frenchKey.shift, option: frenchKey.option })) {
+              const restore = applyRequiredModifiers(pressedUsages, messages, { shift: frenchKey.shift, option: frenchKey.option })
+              messages.push(taggedMessage(6, frenchKeyDownPayload(event, frenchKey)), taggedMessage(6, { type: 'up', usage }))
+              restore()
+            } else {
+              messages.push(taggedMessage(6, frenchKeyDownPayload(event, frenchKey)))
+              pressedUsages.add(usage)
+              pressedKeyUsages.set(event.code, usage)
+            }
+            break
+          }
+          if (positionalUsage === null) {
+            break
+          }
+          const usage = positionalUsage
+          if (event.modifiers.meta) {
             const commandUsage = 0xe3
             const commandHeld = pressedUsages.has(commandUsage)
             if (!commandHeld) {
@@ -432,14 +548,10 @@ export const translateIosInputEvents = (
             if (pressedUsages.has(usage)) {
               messages.push(taggedMessage(6, { type: 'up', usage }))
             }
-            if (frenchKey === undefined) {
-              messages.push(taggedMessage(6, event.modifiers.shift ? { type: 'down', usage, shifted: true } : { type: 'down', usage }))
-            } else {
-              const restore = applyRequiredModifiers(pressedUsages, messages, { shift: frenchKey.shift, option: frenchKey.option })
-              messages.push(taggedMessage(6, frenchKey.shift ? { type: 'down', usage, shifted: true } : { type: 'down', usage }))
-              restore()
-            }
-            messages.push(taggedMessage(6, { type: 'up', usage }))
+            messages.push(
+              taggedMessage(6, event.modifiers.shift ? { type: 'down', usage, shifted: true } : { type: 'down', usage }),
+              taggedMessage(6, { type: 'up', usage }),
+            )
             if (!commandHeld) {
               messages.push(taggedMessage(6, { type: 'up', usage: commandUsage }))
             }
@@ -447,29 +559,6 @@ export const translateIosInputEvents = (
             pressedKeyUsages.delete(event.code)
             break
           }
-          if (frenchKey !== undefined) {
-            const previous = pressedKeyUsages.get(event.code)
-            if (previous !== undefined) {
-              if (pressedUsages.has(previous)) {
-                messages.push(taggedMessage(6, { type: 'up', usage: previous }))
-                pressedUsages.delete(previous)
-              }
-              pressedKeyUsages.delete(event.code)
-            } else if (pressedUsages.has(frenchKey.usage)) {
-              messages.push(taggedMessage(6, { type: 'up', usage: frenchKey.usage }))
-              pressedUsages.delete(frenchKey.usage)
-            }
-            const restore = applyRequiredModifiers(pressedUsages, messages, { shift: frenchKey.shift, option: frenchKey.option })
-            messages.push(taggedMessage(6, frenchKeyDownPayload(event, frenchKey)))
-            restore()
-            pressedUsages.add(frenchKey.usage)
-            pressedKeyUsages.set(event.code, frenchKey.usage)
-            break
-          }
-          if (positionalUsage === null) {
-            break
-          }
-          const usage = positionalUsage
           const previous = pressedKeyUsages.get(event.code)
           if (previous !== undefined) {
             if (pressedUsages.has(previous)) {
@@ -503,7 +592,7 @@ export const translateIosInputEvents = (
             pressedUsages.delete(sentUsage)
             break
           }
-          if (positionalUsage === null || !pressedUsages.has(positionalUsage)) {
+          if (frenchTableEvent || positionalUsage === null || !pressedUsages.has(positionalUsage)) {
             break
           }
           messages.push(taggedMessage(6, { type: 'up', usage: positionalUsage }))

@@ -94,6 +94,12 @@ interface DefaultsBehavior {
   readonly failure?: string
   readonly started?: Deferred.Deferred<void>
   readonly gate?: Deferred.Deferred<void>
+  readonly retry?: DefaultsBehavior
+}
+
+interface LayoutBehavior {
+  keyboards?: DefaultsBehavior
+  languages?: DefaultsBehavior
 }
 
 interface LayoutCommand {
@@ -103,23 +109,27 @@ interface LayoutCommand {
 
 const okResult = (stdout: string): CommandResult => ({ stdout, stderr: '', exitCode: 0, signal: null })
 
-const layoutRunner = (behavior: { readonly keyboards?: DefaultsBehavior; readonly languages?: DefaultsBehavior }) => {
+const layoutRunner = (behavior: LayoutBehavior) => {
   const calls: Array<LayoutCommand> = []
-  const defaults = (spec: DefaultsBehavior | undefined): Effect.Effect<CommandResult, DeviceOperationFailed> =>
+  const attempts = new Map<string, number>()
+  const defaults = (key: string, spec: DefaultsBehavior | undefined): Effect.Effect<CommandResult, DeviceOperationFailed> =>
     Effect.gen(function* () {
-      if (spec === undefined) {
+      const attempt = attempts.get(key) ?? 0
+      attempts.set(key, attempt + 1)
+      const active = attempt === 0 ? spec : (spec?.retry ?? spec)
+      if (active === undefined) {
         return yield* new DeviceOperationFailed({ message: 'defaults key is missing' })
       }
-      if (spec.started !== undefined) {
-        yield* Deferred.succeed(spec.started, undefined).pipe(Effect.ignore)
+      if (active.started !== undefined) {
+        yield* Deferred.succeed(active.started, undefined).pipe(Effect.ignore)
       }
-      if (spec.gate !== undefined) {
-        yield* Deferred.await(spec.gate)
+      if (active.gate !== undefined) {
+        yield* Deferred.await(active.gate)
       }
-      if (spec.failure !== undefined) {
-        return yield* new DeviceOperationFailed({ message: spec.failure })
+      if (active.failure !== undefined) {
+        return yield* new DeviceOperationFailed({ message: active.failure })
       }
-      return okResult(spec.stdout ?? '')
+      return okResult(active.stdout ?? '')
     })
   const runner: CommandRunner = {
     run: (command, args) =>
@@ -129,7 +139,10 @@ const layoutRunner = (behavior: { readonly keyboards?: DefaultsBehavior; readonl
           return okResult(JSON.stringify(fakeSimctlJson()))
         }
         if (command === 'xcrun' && args[0] === 'simctl' && args[1] === 'spawn' && args[3] === 'defaults' && args[4] === 'read' && args[5] === '-g') {
-          return yield* defaults(args[6] === 'AppleKeyboards' ? behavior.keyboards : args[6] === 'AppleLanguages' ? behavior.languages : undefined)
+          return yield* defaults(
+            args[6] ?? '',
+            args[6] === 'AppleKeyboards' ? behavior.keyboards : args[6] === 'AppleLanguages' ? behavior.languages : undefined,
+          )
         }
         return yield* new DeviceOperationFailed({ message: `unexpected command ${command} ${args.join(' ')}` })
       }),
@@ -1443,7 +1456,7 @@ describe('DevicePlatformIos', () => {
   )
 
   it.effect(
-    'opens the device and keeps positions when reading the keyboard layout fails',
+    'opens the device and keeps positions after retrying a failing keyboard layout read once without reading languages',
     () => {
       const layout = layoutRunner({
         keyboards: { failure: 'no keyboard defaults' },
@@ -1456,7 +1469,7 @@ describe('DevicePlatformIos', () => {
           for (let index = 0; index < 100 && defaultsKeys(layout.calls).length < 2; index += 1) {
             yield* nextTick()
           }
-          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleLanguages'])
+          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleKeyboards'])
           expect(yield* probeKeyA(hub, platform)).toEqual([
             { type: 'down', usage: 0x04, key: 'a' },
             { type: 'up', usage: 0x04 },
@@ -1464,6 +1477,99 @@ describe('DevicePlatformIos', () => {
         }),
       )
     },
+    30_000,
+  )
+
+  it.effect(
+    'retries once after a timeout and uses the second keyboard layout result',
+    () => {
+      const layout = layoutRunner({
+        keyboards: {
+          failure: '`xcrun simctl spawn 11111111-1111-4111-8111-111111111111 defaults read -g AppleKeyboards` timed out after 5 s',
+          retry: { stdout: '(\n    "fr_FR@hw=French;sw=AZERTY"\n)\n' },
+        },
+        languages: { stdout: '(\n    "fr-FR"\n)\n' },
+      })
+      return scenario({ platform: { runner: layout.runner } }, ({ hub, platform }) =>
+        Effect.gen(function* () {
+          hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
+          yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+          expect(yield* waitForFrenchLayout(hub, platform)).not.toBeNull()
+          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleKeyboards'])
+        }),
+      )
+    },
+    30_000,
+  )
+
+  it.effect(
+    'reads AppleLanguages when defaults reports the AppleKeyboards key absent',
+    () => {
+      const layout = layoutRunner({
+        keyboards: {
+          failure:
+            '`xcrun simctl spawn 11111111-1111-4111-8111-111111111111 defaults read -g AppleKeyboards` failed: The domain/default pair of (kCFPreferencesAnyApplication, AppleKeyboards) does not exist',
+        },
+        languages: { stdout: '(\n    "fr-FR"\n)\n' },
+      })
+      return scenario({ platform: { runner: layout.runner } }, ({ hub, platform }) =>
+        Effect.gen(function* () {
+          hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
+          yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+          expect(yield* waitForFrenchLayout(hub, platform)).not.toBeNull()
+          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleLanguages'])
+        }),
+      )
+    },
+    30_000,
+  )
+
+  it.effect(
+    'keeps the known French layout while a second session read is pending or fails',
+    () =>
+      Effect.gen(function* () {
+        const behavior: LayoutBehavior = { keyboards: { stdout: '(\n    "fr_FR@hw=French;sw=AZERTY"\n)\n' } }
+        const layout = layoutRunner(behavior)
+        yield* scenario({ platform: { runner: layout.runner } }, ({ hub, platform }) =>
+          Effect.gen(function* () {
+            hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
+            yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+            expect(yield* waitForFrenchLayout(hub, platform)).not.toBeNull()
+
+            const gate = yield* Deferred.make<void>()
+            const started = yield* Deferred.make<void>()
+            behavior.keyboards = {
+              failure: '`xcrun simctl spawn 11111111-1111-4111-8111-111111111111 defaults read -g AppleKeyboards` timed out after 5 s',
+              gate,
+              started,
+            }
+            yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+            yield* Deferred.await(started)
+            expect(yield* probeKeyA(hub, platform)).toEqual([
+              { type: 'down', usage: 0x14, key: 'a' },
+              { type: 'up', usage: 0x14 },
+            ])
+            yield* Deferred.succeed(gate, undefined)
+            for (let index = 0; index < 10; index += 1) {
+              yield* nextTick()
+            }
+            expect(yield* probeKeyA(hub, platform)).toEqual([
+              { type: 'down', usage: 0x14, key: 'a' },
+              { type: 'up', usage: 0x14 },
+            ])
+
+            behavior.keyboards = { stdout: '(\n    "fr_BE@hw=Belgian;sw=AZERTY"\n)\n' }
+            yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+            let positional = false
+            for (let index = 0; index < 100 && !positional; index += 1) {
+              yield* nextTick()
+              const payloads = yield* probeKeyA(hub, platform)
+              positional = usageOf(payloads[0]) === 0x04
+            }
+            expect(positional).toBe(true)
+          }),
+        )
+      }),
     30_000,
   )
 

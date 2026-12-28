@@ -190,3 +190,12 @@ export const frenchLayout: Readonly<Record<string, FrenchLayoutKey>> = {
   ﬁ: { usage: 0x0a, shift: false, option: true },
   ﬂ: { usage: 0x0a, shift: true, option: true },
 }
+
+// Generated from macOS com.apple.keylayout.French with UCKeyTranslate: a dead key, then Space without modifiers.
+export const frenchDeadKeyLayout: Readonly<Record<string, FrenchLayoutKey>> = {
+  '´': { usage: 0x1e, shift: true, option: true },
+  '^': { usage: 0x2f, shift: false, option: false },
+  '¨': { usage: 0x2f, shift: true, option: false },
+  '`': { usage: 0x31, shift: false, option: false },
+  '~': { usage: 0x11, shift: false, option: true },
+}
