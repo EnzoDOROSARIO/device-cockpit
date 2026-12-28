@@ -717,7 +717,7 @@
     {
       "id": "device-platform-android",
       "title": "The Android emulator and phone platform",
-      "summary": "SDK discovery order and reasons, device listing with hub, adb fallback and stopped AVDs, ffmpeg and phone helper gates, boot waits and clean-up, shutdown, SEMU live frames, input translation with text chunks, detail, typed actions with shell quoting, screenshots, accessibility, foreground app and fold state.",
+      "summary": "SDK discovery order and setup reasons for the SDK, Platform-Tools, emulator program, virtual device and ffmpeg with libx264; device listing with hub, adb fallback and stopped AVDs; phone helper gates; boot waits and clean-up; shutdown; SEMU live frames with overflow recovery; input translation with text chunks and gesture recovery; detail; typed actions with shell quoting; screenshots; accessibility; foreground app; and fold state.",
       "surfaces": ["server"],
       "operations": [
         "deviceCockpit.open",
@@ -765,6 +765,21 @@
           "kind": "unit",
           "file": "src/server/android-sdk.test.ts",
           "test": "searches explicit roots, then the default location, then adb on PATH and prefers roots with both tools"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "answers platform availability with actionable SDK reasons"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "reports ffmpeg availability reasons before opening an emulator"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "ends a slow viewer with stream-failed when its queue is full"
         }
       ]
     }

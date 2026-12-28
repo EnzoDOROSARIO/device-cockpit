@@ -1,28 +1,31 @@
 # Device Cockpit
 
-A [NOTREcode](https://github.com/astahmer/NOTREcode) plugin that shows iOS Simulators live beside a NOTREcode thread
-and lets a person touch them. Each thread gets its own **Device** panel, opened from the **Device** button in the thread
-header, drawn with [Effect UI](https://github.com/Effect-TS/ui) and [YumCSS](https://github.com/astahmer/yumcss).
+A [NOTREcode](https://github.com/astahmer/NOTREcode) plugin that shows iOS Simulators and Android devices live beside a
+NOTREcode thread and lets a person touch them. Each thread gets its own **Device** panel, opened from the **Device**
+button in the thread header, drawn with [Effect UI](https://github.com/Effect-TS/ui) and [YumCSS](https://github.com/astahmer/yumcss).
 
 ## What it does today
 
-- **First-use setup** with consent before every download: enable the device hub, check simulator support, and choose
-  whether agents may control devices. The hub download shows its package, source, size and destination; installing can
-  be cancelled and retried. The progress bar has three steps and finishes with **Done**.
-- **Device list**: iOS Simulators found by the hub and completed with `xcrun simctl`, grouped as iOS Simulators. Each
-  row can be started/opened or stopped; **Refresh devices** and **Stop all devices** are there too.
-- **Live screen**: the started Simulator streams over H.264 on a canvas fitted to the panel. You can tap, long-press,
-  drag and scroll with touch gestures, swipe up from the bottom edge for Home, and type with the Mac keyboard. When the
-  Simulator's hardware keyboard layout is French AZERTY (read once when the device opens), each typed character is sent
-  as that character with the French key and modifiers, so US and AZERTY Mac keyboards both type what was typed; on any
-  other layout, physical key positions are sent and the Simulator's own layout applies. Only US and French layouts are
-  mapped; after changing the keyboard layout inside iOS the device must be opened again, and when several keyboards are
-  configured inside iOS the first keyboard of the list is used. Characters such as `^`, `~`,
-  `´`, `¨` and backquote that the French layout gives only by a dead key then Space are sent as that dead key then Space;
-  a single accented letter built from one base letter and one mark with a dead key on the French layout is sent as that
-  dead key then the base key, while other dead-key combinations are not composed. Two panels can watch the same device;
-  closing one leaves the other running. The stream renews before its 60-second lifetime while a held drag keeps its
-  finger.
+- **First-use setup** with consent before every download: enable the device hub, check iOS Simulator and Android
+  support, and choose whether agents may control devices. The hub and Android phone helper downloads show their
+  package, source, size and destination; installing can be cancelled and retried. The progress bar has three steps and
+  finishes with **Done**.
+- **Device list**: iOS Simulators found by the hub and completed with `xcrun simctl`, and Android emulators and phones
+  found by the hub, `adb` and `emulator -list-avds`, grouped by platform. Each row can be started/opened or stopped;
+  **Refresh devices** and **Stop all devices** are there too.
+- **Live screen**: the started iOS Simulator or Android emulator/phone streams over H.264 on a canvas fitted to the
+  panel. You can tap, long-press, drag and scroll with touch gestures; iOS adds a bottom-edge swipe for Home, while
+  Android has Home, Back and Recents buttons, rotate and text input. On iOS, when the Simulator's hardware keyboard
+  layout is French AZERTY (read once when the device opens), each typed character is sent as that character with the
+  French key and modifiers, so US and AZERTY Mac keyboards both type what was typed; on any other layout, physical key
+  positions are sent and the Simulator's own layout applies. Only US and French layouts are mapped; after changing the
+  keyboard layout inside iOS the device must be opened again, and when several keyboards are configured inside iOS the
+  first keyboard of the list is used. Characters such as `^`, `~`, `´`, `¨` and backquote that the French layout gives
+  only by a dead key then Space are sent as that dead key then Space; a single accented letter built from one base
+  letter and one mark with a dead key on the French layout is sent as that dead key then the base key, while other
+  dead-key combinations are not composed. Android types characters by meaning, including paste chunks split at 300
+  UTF-8 bytes. Two panels can watch the same device; closing one leaves the other running. The stream renews before its
+  60-second lifetime while a held drag keeps its finger.
 - **Controls rail and tools**: Home, Back and Recents, rotate, appearance, text size, save screenshot, 3D/flat view and
   the device menus, plus Duo and Android fold controls. Tools has App, Simulator or Emulator, Accessibility overlay
   frames, Location, Permissions, Push notification and the iOS event log.
@@ -36,15 +39,17 @@ header, drawn with [Effect UI](https://github.com/Effect-TS/ui) and [YumCSS](htt
   and close devices in their thread, then use the bound `agent-device` command for app launches, deep links, taps,
   typing, alerts, settings, snapshots, recordings and screenshots. Screenshots are stored as artifacts and returned as
   a PNG path the agent can open with its image tool or pass to `artifacts.put`.
-- **What is not there yet**: Android emulators and phones are only a stand-in and the list says Android support comes
-  later.
+- **What is not there yet**: Android live view uses H.264 only, and the event log is iOS-only.
 
 ## What you need
 
-- macOS with Xcode and at least one installed iOS Simulator runtime (Xcode Settings → Components).
+- For iOS Simulators: macOS with Xcode and at least one installed iOS Simulator runtime (Xcode Settings → Components).
+- For Android emulators: Android Studio / Android SDK with Platform-Tools and the Emulator program, a virtual device,
+  and `ffmpeg` with libx264 on `PATH` (or in `/opt/homebrew/bin` or `/usr/local/bin`, or set `SERVE_EMU_FFMPEG`).
+- For Android phones: Platform-Tools (`adb`) and USB debugging on; setup offers the checksummed
+  `scrcpy-server` 4.0 helper download after asking.
 - Node.js 24 with npm beside it (used to install the hub package into the plugin's data folder) and network access the
-  first time the device hub is downloaded.
-- Android Studio / Android SDK and a connected Android phone are not needed yet.
+  first time an outside tool is downloaded.
 
 ## Build and load
 
@@ -79,13 +84,15 @@ in the real entry can switch the fake on. The plugin loads with the default `plu
    separate.
 2. On **Device hub**, turn on **Enable the device hub**. Review the download details and press **Download and
    install**. When it says **Device hub is ready.**, press **Continue**.
-3. On **Simulators**, check the iOS card: it says Xcode and iOS Simulator are available; Android says support comes
-   later. **Check again** re-lists. Press **Continue**.
+3. On **Simulators**, check the iOS card (Xcode and iOS Simulator) and the Android card. The Android card says exactly
+   what is missing and how to fix it: the SDK, Platform-Tools, the Emulator program, a virtual device, `ffmpeg`, or
+   `ffmpeg` with libx264. When an Android phone is connected, setup also offers the Android phone helper download.
+   **Check again** re-lists. Press **Continue**.
 4. On **Agent access**, turn on **Agents can use devices** if new agent sessions may control devices; after consent
    this downloads `agent-device` 0.22.0. Leave it off for manual control. Press **Done**.
-5. In the list press **Start** beside a Simulator. The first cold start can take around half a minute while the
-   Simulator boots and capture starts; the panel shows **Starting device…** then **Connecting video…** and then the
-   live picture.
+5. In the list press **Start** beside a Simulator or Android emulator. The first cold start can take around half a
+   minute while the device boots and capture starts; the panel shows **Starting device…** then **Connecting video…**
+   and then the live picture. A connected Android phone opens without starting an emulator.
 
 ## How to switch it off
 
@@ -113,11 +120,14 @@ To attach `device.screenshot` pictures directly to the next model step, set `plu
   first.
 - A hub stream sends decoder and key frames only when it starts, not periodically; if a frame is lost the page waits one
   second for a key and then reconnects (a slow server viewer ends with `stream-failed` and reconnects).
+- Android emulator video needs `ffmpeg` with libx264, and Android phone input needs the checksummed helper.
 - The plugin data folder is readable by the same user and is wiped by `notre plugins remove`; do not store secrets there.
 
 The plugin installs outside tools on this machine after the person agrees: `expo-device-hub` 0.26.1 (MIT,
 <https://github.com/expo/expo-device-hub/tree/main/packages/expo-device-hub>), which discovers, starts, stops and
-streams iOS Simulators and Android Emulators, and `agent-device` 0.22.0 (MIT,
+streams iOS Simulators and Android emulators and phones; `scrcpy-server` 4.0 (Apache-2.0,
+<https://github.com/Genymobile/scrcpy>), downloaded by the plugin only after consent and checked against its fixed
+SHA-256 checksum, for connected Android phones; and `agent-device` 0.22.0 (MIT,
 <https://github.com/callstack/agent-device>), which drives app UI, accessibility snapshots and screenshots and is
 downloaded when agent access is switched on. The first iOS use builds an XCTest runner and can take a few minutes;
 later commands are fast. Their licences and bundled notices are in `THIRD_PARTY_NOTICES.md`.
