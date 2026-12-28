@@ -594,6 +594,16 @@
         },
         {
           "kind": "unit",
+          "file": "src/server/device-agent-flow.test.ts",
+          "test": "opens a device through the kernel, shows the floating window without focus, and delivers the screenshot as an artifact"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-agent-flow.test.ts",
+          "test": "refuses every agent operation after agent access is switched off and stops the command without running the program"
+        },
+        {
+          "kind": "unit",
           "file": "src/server/agent-handlers.test.ts",
           "test": "refuses after a held open when agent access is switched off and leaves no active command"
         },
@@ -681,6 +691,11 @@
           "kind": "scene",
           "file": "src/views/device/device-floating.scene.test.ts",
           "test": "shows and docks a float from the page requests"
+        },
+        {
+          "kind": "scene",
+          "file": "src/server/device-agent-flow.test.ts",
+          "test": "opens a device through the kernel, shows the floating window without focus, and delivers the screenshot as an artifact"
         },
         {
           "kind": "story",

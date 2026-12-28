@@ -7,12 +7,13 @@ import { DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
 import { iosPhone, iosTablet, readyState, sessionOf, targetParams } from '../testing/device-fixtures.ts'
 import { ConfigureListener, DeviceListener, DeviceListenerMessage, ReadListenerSettings, WaitBeforeReconnect } from './device-listener.ts'
 
-const agentSession = (deviceId: ReturnType<typeof sessionOf>['deviceId'], openedAs?: ReturnType<typeof sessionOf>['deviceId']) =>
+const agentSession = (deviceId: ReturnType<typeof sessionOf>['deviceId'], openedAs?: ReturnType<typeof sessionOf>['deviceId'], openedAt = 10) =>
   sessionOf({
     threadId: 'thread-1',
     deviceId,
     platform: 'ios',
     openedBy: 'agent',
+    openedAt,
     ...(openedAs === undefined ? null : { openedAs }),
   })
 
@@ -39,7 +40,7 @@ describe('DevicePanelListener story', () => {
       expect(s.subscriptions).toEqual(['device-listener-state'])
       const existing = agentSession(iosPhone)
       s.subscription('device-listener-state', DeviceListenerMessage.ReceivedState({ state: readyState({ sessions: [existing] }) }))
-      expect(s.model).toMatchObject({ baseline: true, knownSessions: ['ios:fake-ios-phone:'] })
+      expect(s.model.memory).toMatchObject({ baseline: true, known: ['ios:fake-ios-phone:10'] })
       expect(s.pending).toEqual([])
       expect(s.current.emitted).toEqual([])
 
@@ -52,9 +53,9 @@ describe('DevicePanelListener story', () => {
         ReadListenerSettings.make({ sessions: [next] }),
         DeviceListenerMessage.ListenerSettingsRead({ sessions: [next], autoShowFloating: false }),
       ).emitted(panelOpen('thread-1', 'ios', iosTablet))
-      expect(s.model.knownSessions).toEqual(['ios:fake-ios-phone:', 'ios:fake-ios-tablet:'])
+      expect(s.model.memory.known).toEqual(['ios:fake-ios-phone:10', 'ios:fake-ios-tablet:10'])
 
-      const third = agentSession(iosTablet, iosTablet)
+      const third = agentSession(iosTablet, iosTablet, 11)
       s.subscription(
         'device-listener-state',
         DeviceListenerMessage.ReceivedState({ state: readyState({ revision: 3, sessions: [existing, next, third] }) }),
@@ -87,7 +88,7 @@ describe('DevicePanelListener story', () => {
         DeviceListenerMessage.ListenerSettingsRead({ sessions: [first, second], autoShowFloating: false }),
       ).emitted(panelOpen('thread-1', 'ios', iosPhone), panelOpen('thread-1', 'ios', iosTablet))
 
-      const third = agentSession(iosPhone, iosPhone)
+      const third = agentSession(iosPhone, iosPhone, 11)
       s.subscription(
         'device-listener-state',
         DeviceListenerMessage.ReceivedState({ state: readyState({ revision: 3, sessions: [first, second, third] }) }),
@@ -103,8 +104,7 @@ describe('DevicePanelListener story', () => {
       const existing = agentSession(iosPhone)
       s.subscription('device-listener-state', DeviceListenerMessage.ReceivedState({ state: readyState({ sessions: [existing] }) }))
       expect(s.model).toMatchObject({
-        baseline: true,
-        knownSessions: ['ios:fake-ios-phone:'],
+        memory: { baseline: true, known: ['ios:fake-ios-phone:10'] },
         watchEpoch: 0,
         reconnecting: false,
       })
@@ -112,15 +112,13 @@ describe('DevicePanelListener story', () => {
       s.subscription('device-listener-state', DeviceListenerMessage.StateStreamFailed()).expectExact(WaitBeforeReconnect.make())
       expect(s.model).toMatchObject({
         reconnecting: true,
-        baseline: true,
-        knownSessions: ['ios:fake-ios-phone:'],
+        memory: { baseline: true, known: ['ios:fake-ios-phone:10'] },
         watchEpoch: 0,
       })
       s.resolve(WaitBeforeReconnect, DeviceListenerMessage.ReconnectWatch())
       expect(s.model).toMatchObject({
         reconnecting: false,
-        baseline: true,
-        knownSessions: ['ios:fake-ios-phone:'],
+        memory: { baseline: true, known: ['ios:fake-ios-phone:10'] },
         watchEpoch: 1,
       })
       expect(s.subscriptions).toEqual(['device-listener-state-1'])

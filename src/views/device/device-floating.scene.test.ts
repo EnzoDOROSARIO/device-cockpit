@@ -92,7 +92,7 @@ describe('DeviceFloating scene', () => {
           kind: DEVICE_PANEL_KIND,
           params: {
             threadId,
-            panelKey: `${threadId}:ios:fake-ios-phone`,
+            panelKey: `device:${threadId}:ios:fake-ios-phone`,
             platform: 'ios',
             deviceId: 'fake-ios-phone',
           },

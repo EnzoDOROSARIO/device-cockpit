@@ -87,7 +87,7 @@ describe('DeviceFloating story', () => {
         key: 'ios:fake-ios-tablet',
         platform: 'ios',
         deviceId: 'fake-ios-tablet',
-        name: 'Fake iPad mini',
+        name: 'Demo iPad 1',
         version: 'Fake iOS 1.0',
         aspect: floatingAspect('ios'),
       })
@@ -325,18 +325,18 @@ describe('DeviceFloating story', () => {
       const first = yield* fake.state
       const s = yield* configured(threadId)
       s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: first }))
-      yield* fake.open({ threadId, platform: 'android', deviceId: asDeviceId('Fake Pixel AVD'), openedBy: 'agent' })
+      yield* fake.open({ threadId, platform: 'android', deviceId: asDeviceId('Demo Pixel AVD'), openedBy: 'agent' })
       const second = yield* fake.state
       shownFromState(s, second, threadId, 'emulator-5554')
-      expect(s.model.active?.deviceId).toBe('Fake Pixel AVD')
+      expect(s.model.active?.deviceId).toBe('Demo Pixel AVD')
       s.send(DeviceFloatingMessage.ClickedOpenInPanel()).emitted(
         IslandEvents.OpenPanel({
           kind: DEVICE_PANEL_KIND,
           params: {
             threadId,
-            panelKey: `${threadId}:android:Fake%20Pixel%20AVD`,
+            panelKey: `device:${threadId}:android:Demo%20Pixel%20AVD`,
             platform: 'android',
-            deviceId: 'Fake Pixel AVD',
+            deviceId: 'Demo Pixel AVD',
           },
           beside: true,
         }),
@@ -429,7 +429,7 @@ describe('DeviceFloating story', () => {
             threadId,
             platform: 'ios',
             deviceId: 'fake-ios-tablet',
-            name: 'Fake iPad mini',
+            name: 'Demo iPad 1',
             version: 'Fake iOS 1.0',
           }),
         )
@@ -454,7 +454,7 @@ describe('DeviceFloating story', () => {
             threadId,
             platform: 'ios',
             deviceId: 'fake-ios-tablet',
-            name: 'Fake iPad mini',
+            name: 'Demo iPad 1',
             version: 'Fake iOS 1.0',
           }),
         )

@@ -56,6 +56,7 @@ export interface RealDeviceServiceShape extends DeviceServiceShape {
 export const makeNoopAgentCommands = (): AgentCommandsShape => {
   const unavailable = Effect.fail(new DeviceOperationFailed({ message: 'Agent commands are not available yet.' }))
   return {
+    active: Effect.succeed([] as ReadonlyArray<AgentCommandBinding>),
     create: () => unavailable,
     endForThread: () => Effect.succeed([] as ReadonlyArray<AgentCommandBinding>),
     endForDevice: () => Effect.succeed([] as ReadonlyArray<AgentCommandBinding>),

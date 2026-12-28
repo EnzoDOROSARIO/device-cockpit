@@ -5,12 +5,18 @@ import type { IslandModule } from '@notrecode/web-plugin'
 import { KernelClient } from '@notrecode/web-plugin/client'
 import { Duration, Effect, Schema, Stream } from 'effect'
 import { buildDevicePanelParams, DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
+import { emptyDeviceAutoShowMemory, stepDeviceAutoShow } from '../../domain/device-auto-show.ts'
 import { deviceCockpitPluginId } from '../../domain/device-cockpit-identity.ts'
-import type { DeviceSession } from '../../domain/device-state.ts'
 import { DeviceCockpitState as DeviceCockpitStateSchema, DeviceSession as DeviceSessionSchema } from '../../domain/device-state.ts'
 import { readDeviceSettings, deviceStateChanges } from '../queries/device-cockpit.ts'
 
 export const LISTENER_RECONNECT_DELAY_MS = 3000
+
+const DeviceAutoShowMemorySchema = Schema.Struct({
+  baseline: Schema.Boolean,
+  known: Schema.Array(Schema.String),
+  dismissed: Schema.Array(Schema.String),
+})
 
 export const DeviceListenerMessage = UiSchema.TaggedEnum({
   Configured: { threadId: Schema.String },
@@ -24,14 +30,11 @@ export type DeviceListenerMessage = typeof DeviceListenerMessage.Type
 
 export const DeviceListenerModel = Schema.Struct({
   threadId: Schema.String,
-  baseline: Schema.Boolean,
-  knownSessions: Schema.Array(Schema.String),
+  memory: DeviceAutoShowMemorySchema,
   watchEpoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   reconnecting: Schema.Boolean,
 })
 export type DeviceListenerModel = typeof DeviceListenerModel.Type
-
-const sessionKey = (session: DeviceSession): string => `${session.platform}:${session.deviceId}:${session.openedAs ?? ''}`
 
 export class ConfigureListener extends Command.Service<ConfigureListener>()(`${deviceCockpitPluginId}/ConfigureListener`, {
   args: {},
@@ -82,7 +85,7 @@ const DeviceListenerDef = Html.component({
 })
 
 export const DeviceListenerNoDeps = DeviceListenerDef.make({
-  init: $ => $.set({ threadId: '', baseline: false, knownSessions: [], watchEpoch: 0, reconnecting: false }).run(ConfigureListener.make()),
+  init: $ => $.set({ threadId: '', memory: emptyDeviceAutoShowMemory, watchEpoch: 0, reconnecting: false }).run(ConfigureListener.make()),
   subscriptions: ({ model }) => {
     if (model.threadId === '') {
       return []
@@ -99,20 +102,17 @@ export const DeviceListenerNoDeps = DeviceListenerDef.make({
     ]
   },
   update: {
-    Configured: ($, { threadId }) => $.evolve({ threadId }),
+    Configured: ($, { threadId }) => $.evolve({ threadId, memory: emptyDeviceAutoShowMemory }),
     ReceivedState: ($, { state }) => {
       const threadId = $.model.threadId
       if (threadId === '') {
         return $.evolve({})
       }
       const current = state.sessions.filter(session => session.threadId === threadId)
-      const keys = current.map(sessionKey)
-      if (!$.model.baseline) {
-        return $.evolve({ baseline: true, knownSessions: keys })
-      }
-      const known = new Set($.model.knownSessions)
-      const fresh = current.filter(session => !known.has(sessionKey(session)) && session.openedBy === 'agent')
-      return fresh.length === 0 ? $.evolve({ knownSessions: keys }) : $.evolve({ knownSessions: keys }).run(ReadListenerSettings.make({ sessions: fresh }))
+      const step = stepDeviceAutoShow($.model.memory, { _tag: 'State', sessions: current })
+      return step.show.length === 0
+        ? $.evolve({ memory: step.memory })
+        : $.evolve({ memory: step.memory }).run(ReadListenerSettings.make({ sessions: step.show }))
     },
     ListenerSettingsRead: ($, { sessions, autoShowFloating }) => {
       const threadId = $.model.threadId

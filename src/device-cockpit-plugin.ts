@@ -43,7 +43,8 @@ export const buildDeviceCockpitPlugin = <E = never, R = never>(options: DeviceCo
       )
       const agentEntries = yield* deviceAgentHandlerEntries(deviceService)
       return [
-        ...pageContributions([...pageHandlerEntries(deviceService), ...threadCleanupContributions(deviceService), ...agentEntries]),
+        ...pageContributions([...pageHandlerEntries(deviceService), ...agentEntries]),
+        ...threadCleanupContributions(deviceService),
         whenLoaded(exposeTools({ name: deviceCockpitPluginId, entries: deviceCockpitViewExposures })),
         whenLoaded(agentInstructionsContribution(deviceService)),
         whenLoaded(exposeTools({ name: `${deviceCockpitPluginId}-agent`, entries: deviceAgentExposures })),
