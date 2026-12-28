@@ -2,66 +2,293 @@ import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
 import { Locator } from '@effect/ui/testing'
 import { describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
-import { DeviceStatusUnreadable } from '../queries/device-status.ts'
-import { DevicePanel, ReadDevicePanelParams, ReadDeviceStatus } from './device-panel.ts'
+import { IslandEvents } from '@notrecode/web-plugin'
+import { DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
+import type { DeviceId } from '../../domain/device-values.ts'
+import { androidAvd, iosPhone, iosTablet, pickerParams, readyState, sessionOf, targetParams } from '../testing/device-fixtures.ts'
+import { DevicePanel, OpenPanelDevice, ReadPanelConfig, RefreshDeviceState, RestoreFocusBeforeClose, ShutdownPanelDevice } from './device-panel.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
 
-const statusOff = DevicePanelMessage.SucceededReadDeviceStatus({ status: { state: 'off' } })
-
-const openedScene = (params: Readonly<Record<string, string>> = { threadId: 'thread-1' }) =>
+const scene = (params: Readonly<Record<string, string>> = pickerParams('thread-1'), instance = 'p17') =>
   Effect.gen(function* () {
     const s = yield* HtmlScene.make(DevicePanel, {})
-    return s.resolve(ReadDevicePanelParams, DevicePanelMessage.CompletedReadPanelParams({ params }))
+    s.resolve(ReadPanelConfig, DevicePanelMessage.CompletedReadPanelParams({ params, instance }))
+    if (params['panelKey'] === undefined) {
+      const threadId = params['threadId'] ?? ''
+      const pinned =
+        params['platform'] === undefined || params['deviceId'] === undefined
+          ? pickerParams(threadId)
+          : targetParams(threadId, params['platform'] === 'android' ? 'android' : 'ios', params['deviceId'])
+      s.emitted(IslandEvents.ParamsChanged({ params: pinned }))
+    }
+    return s
   })
 
+const pushed = (state: ReturnType<typeof readyState>) => DevicePanelMessage.StateReceived({ state })
+
+const openCommand = (platform: 'ios' | 'android', deviceId: DeviceId, threadId = 'thread-1') => OpenPanelDevice.make({ threadId, platform, deviceId })
+
 describe('DevicePanel scene', () => {
-  it.effect('shows a loading state, then the off service status and the empty state once the status arrives', () =>
+  it.effect('shows the finding state, then the grouped list with running devices first and physical devices never offered Stop', () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(DevicePanel, {})
-      s.expect(HtmlLocator.role('status', { name: 'Loading the Device panel' }))
+      const s = yield* scene({ threadId: 'thread-1' })
+      s.expect(HtmlLocator.role('status'))
         .toExist()
-        .resolve(ReadDevicePanelParams, DevicePanelMessage.CompletedReadPanelParams({ params: { threadId: 'thread-1' } }))
-        .expectExact(ReadDeviceStatus)
-        .expect(HtmlLocator.role('status', { name: 'Loading the device service status' }))
+        .expect(Locator.attr('data-device-loading'))
+        .toHaveText(/Finding devices…/)
+        .expect(Locator.attr('aria-label', 'Step 1 of 2: open device'))
         .toExist()
-        .resolve(ReadDeviceStatus, statusOff)
-        .expect(HtmlLocator.role('status'))
-        .toBeAbsent()
         .expect(HtmlLocator.role('heading', { level: 1 }))
         .toHaveText('Device')
-        .expect(Locator.attr('data-device-service-status', 'off'))
-        .toHaveText('Off')
-        .expect(Locator.attr('data-device-empty'))
-        .toHaveText(/No devices yet.*iOS simulators, Android emulators and Android phones/)
+
+      s.subscription('device-panel-state', pushed(readyState()))
+      s.expect(Locator.attr('data-device-group')).toExist()
+      s.expect(Locator.attr('data-device-group', 'ios')).toHaveText(/iOS Simulators/)
+      s.expect(Locator.attr('data-device-group', 'android')).toHaveText(/Android Devices/)
+      s.expect(HtmlLocator.role('heading', { level: 2, name: 'iOS Simulators' })).toExist()
+      s.expect(HtmlLocator.role('heading', { level: 2, name: 'Android Devices' })).toExist()
+      s.expect(Locator.attr('data-device-row')).toHaveCount(5)
+      s.expect(Locator.attr('data-device-group', 'ios')).toHaveText(
+        /Device host · Fake iOS 1\.0 · Running.*Fake iPad mini.*Device host · Fake iOS 1\.0 · Stopped.*Fake iPhone Duo/,
+      )
+      s.expect(Locator.attr('data-device-group', 'android')).toHaveText(
+        /Fake Android Phone.*Device host · Fake Android 1\.0 · Physical · Running.*Fake Pixel AVD.*Stopped/,
+      )
+      s.expect(HtmlLocator.role('button', { name: 'Stop Fake iPhone 17' })).toExist()
+      s.expect(HtmlLocator.role('button', { name: 'Stop Fake Android Phone' })).toBeAbsent()
+      s.expect(HtmlLocator.role('button', { name: 'Open Fake iPhone 17' })).toExist()
+      s.expect(HtmlLocator.role('button', { name: 'Start Fake iPad mini' })).toExist()
+      s.expect(HtmlLocator.role('button', { name: 'Refresh devices' })).toExist()
+      s.expect(HtmlLocator.role('button', { name: 'Stop all devices' })).toExist()
     }),
   )
 
-  it.effect('asks for nothing and says to open it beside a thread when no thread is named', () =>
+  it.effect('shows the setup stand-in while devices are off and the empty, hub-failed and Android hint states when loaded', () =>
     Effect.gen(function* () {
-      const s = yield* openedScene({})
-      s.expectNone()
-        .expect(Locator.attr('data-device-service-status'))
-        .toBeAbsent()
+      const setup = yield* scene()
+      setup.subscription(
+        'device-panel-state',
+        pushed(
+          readyState({
+            revision: 1,
+            service: { state: 'disabled', detail: null },
+            devices: [],
+            platforms: {
+              ios: { available: false, reason: 'Devices are off.', listIncomplete: false },
+              android: { available: false, reason: 'Devices are off.', listIncomplete: false },
+            },
+          }),
+        ),
+      )
+      setup.expect(Locator.attr('data-device-setup-slot')).toExist()
+      setup.expect(Locator.attr('data-device-list')).toBeAbsent()
+      setup.expect(HtmlLocator.role('heading', { level: 2, name: 'Set up devices' })).toExist()
+
+      const empty = yield* scene()
+      empty.subscription('device-panel-state', pushed(readyState({ devices: [] })))
+      empty.expect(Locator.attr('data-device-empty-view')).toHaveText(/No simulators or emulators were found on this environment\./)
+      empty
+        .expect(Locator.attr('data-device-android-hint'))
+        .toHaveText(/No Android virtual devices found\. Create one in Android Studio's Device Manager, then refresh\./)
+      empty.expect(HtmlLocator.role('button', { name: 'Refresh devices' })).toExist()
+      empty.expect(HtmlLocator.role('button', { name: 'Stop all devices' })).toBeAbsent()
+
+      const failed = yield* scene()
+      failed.subscription(
+        'device-panel-state',
+        pushed(
+          readyState({
+            revision: 1,
+            service: { state: 'failed', detail: null },
+            devices: [],
+            platforms: { ios: { available: false, reason: null, listIncomplete: false }, android: { available: false, reason: null, listIncomplete: false } },
+          }),
+        ),
+      )
+      failed.expect(Locator.attr('data-device-empty-view')).toHaveText(/The device hub failed to start\./)
+      failed.expect(Locator.attr('tabindex', '0')).toHaveText(/The device hub failed to start\./)
+    }),
+  )
+
+  it.effect('shows unavailable platforms and an incomplete warning with Retry, Details and a dismissal that resets when the cause changes', () =>
+    Effect.gen(function* () {
+      const s = yield* scene()
+      const incomplete = readyState({
+        revision: 1,
+        devices: [readyState().devices[0]!],
+        platforms: {
+          ios: { available: true, reason: 'The device hub did not answer within 40 seconds.', listIncomplete: true },
+          android: { available: false, reason: 'Android SDK was not found.', listIncomplete: false },
+        },
+      })
+      s.subscription('device-panel-state', pushed(incomplete))
+      s.expect(Locator.attr('data-device-warning')).toHaveText(/iOS list on this environment may be incomplete\./)
+      s.expect(HtmlLocator.role('button', { name: 'Retry device discovery on this environment' })).toExist()
+      s.expect(Locator.attr('data-device-unavailable', 'android')).toHaveText('Android devices are unavailable on this environment: Android SDK was not found.')
+      s.expect(Locator.attr('data-device-android-hint')).toBeAbsent()
+      s.click(HtmlLocator.role('button', { name: 'Details' }))
+        .expect(Locator.attr('data-device-warning-detail'))
+        .toHaveText('The device hub did not answer within 40 seconds.')
+      s.click(Locator.attr('aria-label', 'Dismiss device warning for this environment')).expect(Locator.attr('data-device-warning')).toBeAbsent()
+      s.subscription(
+        'device-panel-state',
+        pushed({
+          ...incomplete,
+          revision: 2,
+          platforms: { ...incomplete.platforms, ios: { available: true, reason: 'Another cause.', listIncomplete: true } },
+        }),
+      )
+      s.expect(Locator.attr('data-device-warning')).toExist()
+      s.click(HtmlLocator.role('button', { name: 'Retry device discovery on this environment' })).expectExact(RefreshDeviceState.make())
+      s.expect(HtmlLocator.role('button', { name: 'Retry device discovery on this environment' })).toHaveText('Retrying…')
+      s.resolve(RefreshDeviceState, DevicePanelMessage.Refreshed({ state: readyState({ revision: 3, devices: [readyState().devices[0]!] }) }))
+      s.expect(Locator.attr('data-device-warning')).toBeAbsent()
+    }),
+  )
+
+  it.effect('opens a device from the list with a spinner and disabled peers, emits the targeted panel, and shows a dismissible error when opening fails', () =>
+    Effect.gen(function* () {
+      const s = yield* scene()
+      s.subscription('device-panel-state', pushed(readyState()))
+      s.click(HtmlLocator.role('button', { name: 'Open Fake iPhone 17' })).expectExact(openCommand('ios', iosPhone))
+      s.expect(HtmlLocator.role('button', { name: 'Open Fake iPhone 17' })).toBeDisabled()
+      s.expect(HtmlLocator.role('button', { name: 'Stop Fake iPhone 17' })).toBeDisabled()
+      s.expect(HtmlLocator.role('button', { name: 'Start Fake iPad mini' })).toBeDisabled()
+      s.expect(Locator.attr('data-device-spinner')).toExist()
+      s.resolve(
+        openCommand('ios', iosPhone),
+        DevicePanelMessage.Opened({ platform: 'ios', deviceId: iosPhone, session: sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' }) }),
+      ).emitted(
+        IslandEvents.OpenPanel({
+          kind: DEVICE_PANEL_KIND,
+          params: targetParams('thread-1', 'ios', iosPhone),
+          replace: true,
+        }),
+      )
+      s.click(HtmlLocator.role('button', { name: 'Start Fake iPad mini' })).expectExact(openCommand('ios', iosTablet))
+      s.resolve(
+        openCommand('ios', iosTablet),
+        DevicePanelMessage.FailedOpen({ platform: 'ios', deviceId: iosTablet, message: 'Device fake-ios-tablet failed to boot: no space left.' }),
+      )
+      s.expect(Locator.attr('data-device-notice', 'operation')).toHaveText(/Device fake-ios-tablet failed to boot: no space left\./)
+      s.click(Locator.attr('aria-label', 'Dismiss device error')).expect(Locator.attr('data-device-notice', 'operation')).toBeAbsent()
+    }),
+  )
+
+  it.effect('stops one virtual device and all virtual devices, with spinners, disabled peers and a dismissible stop error', () =>
+    Effect.gen(function* () {
+      const s = yield* scene()
+      s.subscription('device-panel-state', pushed(readyState()))
+      s.click(HtmlLocator.role('button', { name: 'Stop Fake iPhone 17' })).expectExact(ShutdownPanelDevice.make({ platform: 'ios', deviceId: iosPhone }))
+      s.expect(HtmlLocator.role('button', { name: 'Stop Fake iPhone 17' })).toBeDisabled()
+      s.resolve(
+        ShutdownPanelDevice.make({ platform: 'ios', deviceId: iosPhone }),
+        DevicePanelMessage.FailedStop({ platform: 'ios', deviceId: iosPhone, message: 'Device shutdown failed: busy.' }),
+      )
+      s.expect(Locator.attr('data-device-notice', 'stop')).toHaveText(/Device shutdown failed: busy\./)
+      s.click(Locator.attr('aria-label', 'Dismiss device error')).expect(Locator.attr('data-device-notice', 'stop')).toBeAbsent()
+      s.click(HtmlLocator.role('button', { name: 'Stop all devices' })).expectExact(ShutdownPanelDevice.make({ platform: 'ios', deviceId: iosPhone }))
+      s.expect(HtmlLocator.role('button', { name: 'Stop all devices' })).toBeDisabled()
+      s.resolve(ShutdownPanelDevice.make({ platform: 'ios', deviceId: iosPhone }), DevicePanelMessage.Stopped({ platform: 'ios', deviceId: iosPhone }))
+      s.expect(HtmlLocator.role('button', { name: 'Stop all devices' })).toBeDisabled(false)
+    }),
+  )
+
+  it.effect('shows the booting banner on the list and a starting view in the targeted panel', () =>
+    Effect.gen(function* () {
+      const starting = { threadId: 'thread-1', deviceId: androidAvd, platform: 'android' as const, name: 'Fake Pixel AVD' }
+      const state = readyState({ starting: [starting] })
+      const list = yield* scene()
+      list.subscription('device-panel-state', pushed(state))
+      list.expect(Locator.attr('data-device-booting')).toHaveText('Starting Fake Pixel AVD… This can take a minute.')
+
+      const target = yield* scene(targetParams('thread-1', 'android', androidAvd))
+      target
+        .subscription('device-panel-state', pushed(state))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake Pixel AVD' }))
+        .expect(Locator.attr('data-device-loading'))
+        .toHaveText(/Fake Pixel AVD.*Starting device…/)
+        .expect(Locator.attr('aria-label', 'Step 1 of 2: open device'))
+        .toExist()
+    }),
+  )
+
+  it.effect('shows the screen and rail slots with the device title while open, and falls back to the list when only its session ends', () =>
+    Effect.gen(function* () {
+      const s = yield* scene(targetParams('thread-1', 'ios', iosPhone))
+      const open = readyState({
+        revision: 1,
+        sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
+      })
+      s.subscription('device-panel-state', pushed(open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.expect(Locator.attr('data-device-screen-slot')).toHaveText(/Fake iPhone 17/)
+      s.expect(Locator.attr('data-device-rail-slot')).toExist()
+      s.expect(HtmlLocator.role('complementary', { name: 'Device controls' })).toExist()
+      s.expect(Locator.attr('data-device-footer')).toBeAbsent()
+      s.expect(HtmlLocator.role('heading', { level: 1 })).toHaveText('Fake iPhone 17')
+
+      s.subscription('device-panel-state', pushed({ ...open, revision: 2, sessions: [] }))
+      s.expect(Locator.attr('data-device-screen-slot')).toBeAbsent()
+      s.expect(Locator.attr('data-device-list')).toExist()
+      s.expect(Locator.attr('data-device-footer')).toExist()
+    }),
+  )
+
+  it.effect('shows Opening device while a running device opens in its targeted panel, without emitting a second panel', () =>
+    Effect.gen(function* () {
+      const s = yield* scene(targetParams('thread-1', 'ios', iosPhone))
+      s.subscription('device-panel-state', pushed(readyState())).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.click(HtmlLocator.role('button', { name: 'Open Fake iPhone 17' })).expectExact(openCommand('ios', iosPhone))
+      s.expect(Locator.attr('data-device-loading')).toHaveText(/Fake iPhone 17.*Opening device…/)
+      s.expect(Locator.attr('aria-label', 'Step 1 of 2: open device')).toExist()
+      s.resolve(
+        openCommand('ios', iosPhone),
+        DevicePanelMessage.Opened({ platform: 'ios', deviceId: iosPhone, session: sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' }) }),
+      )
+      s.expect(Locator.attr('data-device-list')).toExist()
+    }),
+  )
+
+  it.effect('closes its own panel, keeping the message focus, when its device stops', () =>
+    Effect.gen(function* () {
+      const s = yield* scene(targetParams('thread-1', 'ios', iosPhone))
+      const open = readyState({
+        revision: 1,
+        sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
+      })
+      s.subscription('device-panel-state', pushed(open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      const stopped = readyState({
+        revision: 2,
+        devices: readyState().devices.map(device => (device.id === iosPhone ? { ...device, booted: false } : device)),
+        sessions: [],
+      })
+      s.subscription('device-panel-state', pushed(stopped)).expectExact(RestoreFocusBeforeClose.make())
+      s.resolve(RestoreFocusBeforeClose, DevicePanelMessage.PanelCloseReady()).emitted(
+        IslandEvents.RunCommand({ command: 'tab.close', input: { panel: 'p17' } }),
+      )
+    }),
+  )
+
+  it.effect('shows a stream error with Retry and recovers through a fresh watch and refresh', () =>
+    Effect.gen(function* () {
+      const s = yield* scene()
+      s.subscription('device-panel-state', DevicePanelMessage.StateStreamFailed({ message: 'The connection dropped.' }))
+      s.expect(HtmlLocator.role('alert')).toHaveText(/The connection dropped\./)
+      s.expect(HtmlLocator.role('button', { name: 'Retry' })).toExist()
+      s.click(HtmlLocator.role('button', { name: 'Retry' })).expectExact(RefreshDeviceState.make())
+      s.resolve(RefreshDeviceState, DevicePanelMessage.Refreshed({ state: readyState() }))
+      s.expect(HtmlLocator.role('alert')).toBeAbsent()
+      s.expect(Locator.attr('data-device-list')).toExist()
+    }),
+  )
+
+  it.effect('initialises with no thread as an empty panel rather than a device list', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(DevicePanel, {})
+      s.resolve(ReadPanelConfig, DevicePanelMessage.CompletedReadPanelParams({ params: {}, instance: 'p17' }))
         .expect(Locator.attr('data-device-no-thread'))
         .toHaveText(/Open beside a thread.*thread header/)
-    }),
-  )
-
-  it.effect('shows a failed read with Retry, and clears it once the status reads again', () =>
-    Effect.gen(function* () {
-      const s = yield* openedScene()
-      s.resolve(ReadDeviceStatus, DevicePanelMessage.FailedReadDeviceStatus({ failure: new DeviceStatusUnreadable({ message: 'The connection dropped.' }) }))
-        .expect(HtmlLocator.role('alert'))
-        .toHaveText(/The connection dropped/)
-        .click(HtmlLocator.role('button', { name: 'Retry' }))
-        .expectExact(ReadDeviceStatus)
-        .resolve(ReadDeviceStatus, statusOff)
-        .expect(HtmlLocator.role('alert'))
-        .toBeAbsent()
-        .expect(Locator.attr('data-device-service-status', 'off'))
-        .toExist()
-        .expect(Locator.attr('data-device-empty'))
-        .toExist()
+      s.expect(Locator.attr('data-device-list')).toBeAbsent()
     }),
   )
 })

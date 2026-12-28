@@ -1,12 +1,36 @@
 import { UiSchema } from '@effect/ui'
 import { Schema } from 'effect'
-import { DeviceServiceStatus } from '../../domain/device-service.ts'
-import { DeviceStatusUnreadable } from '../queries/device-status.ts'
+import { DeviceCockpitState, DeviceSession as DeviceSessionSchema } from '../../domain/device-state.ts'
+import { DeviceId, DevicePlatform as DevicePlatformSchema } from '../../domain/device-values.ts'
+
+export const DeviceTargetMessage = Schema.Struct({
+  platform: DevicePlatformSchema,
+  deviceId: DeviceId,
+})
+export type DeviceTargetMessage = typeof DeviceTargetMessage.Type
 
 export const DevicePanelMessage = UiSchema.TaggedEnum({
-  CompletedReadPanelParams: { params: Schema.Record(Schema.String, Schema.String) },
-  SucceededReadDeviceStatus: { status: DeviceServiceStatus },
-  FailedReadDeviceStatus: { failure: DeviceStatusUnreadable },
-  ClickedRetry: {},
+  CompletedReadPanelParams: {
+    params: Schema.Record(Schema.String, Schema.String),
+    instance: Schema.String,
+  },
+  StateReceived: { state: DeviceCockpitState },
+  StateStreamFailed: { message: Schema.String },
+  ClickedRetryLoad: {},
+  ClickedRefresh: {},
+  Refreshed: { state: DeviceCockpitState },
+  FailedRefresh: { message: Schema.String },
+  ClickedOpen: { platform: DevicePlatformSchema, deviceId: DeviceId },
+  Opened: { platform: DevicePlatformSchema, deviceId: DeviceId, session: DeviceSessionSchema },
+  FailedOpen: { platform: DevicePlatformSchema, deviceId: DeviceId, message: Schema.String },
+  ClickedStop: { platform: DevicePlatformSchema, deviceId: DeviceId },
+  ClickedStopAll: {},
+  Stopped: { platform: DevicePlatformSchema, deviceId: DeviceId },
+  FailedStop: { platform: DevicePlatformSchema, deviceId: DeviceId, message: Schema.String },
+  DismissedOperationError: {},
+  DismissedStopError: {},
+  DismissedWarning: { signature: Schema.String },
+  ToggledWarningDetails: {},
+  PanelCloseReady: {},
 })
 export type DevicePanelMessage = typeof DevicePanelMessage.Type

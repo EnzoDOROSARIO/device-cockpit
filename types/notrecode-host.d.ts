@@ -397,6 +397,7 @@ declare module '@notrecode/runtime-contracts/ui' {
     readonly before?: ReadonlyArray<string>
     readonly after?: ReadonlyArray<string>
     readonly rank?: number
+    readonly pinned?: boolean
     /** When the item draws, read from the slot's params before its code loads; every clause holds. Default: always. */
     readonly when?: readonly [SlotWhen, ...Array<SlotWhen>]
     /** Operation ids the item reads: the page leaves it out while one is not served by an enabled plugin. */
@@ -472,6 +473,16 @@ declare module '@notrecode/web-plugin' {
   /** The parameters the host supplies to this instance, as text (`packages/web-plugin/src/island.ts`). */
   const IslandParamsBase: Context.ServiceClass<IslandParams, 'notrecode/web/IslandParams', Readonly<Record<string, string>>>
   export class IslandParams extends IslandParamsBase {}
+
+  /** Which drawn instance this is: the layout's panel id, so an island can close its own tab. */
+  export class IslandInstance extends Context.Service<
+    IslandInstance,
+    {
+      readonly id: string
+      readonly live?: (panel: string) => boolean
+      readonly asked?: () => boolean
+    }
+  >()('notrecode/web/IslandInstance') {}
 
   /** What an island asks of the page that hosts it (`IslandEvents` in `packages/web-plugin/src/island.ts`). */
   export const IslandEvents: UiSchema.TaggedEnum<{

@@ -9,6 +9,16 @@ import { Context, Schema } from 'effect'
 /** The parameters the host supplies to this instance, as text. */
 export class IslandParams extends Context.Service<IslandParams, Readonly<Record<string, string>>>()('notrecode/web/IslandParams') {}
 
+/** Which drawn instance this is: the layout's panel id (`p12`). */
+export class IslandInstance extends Context.Service<
+  IslandInstance,
+  {
+    readonly id: string
+    readonly live?: (panel: string) => boolean
+    readonly asked?: () => boolean
+  }
+>()('notrecode/web/IslandInstance') {}
+
 /** What an island asks of the page that hosts it. */
 export const IslandEvents = UiSchema.TaggedEnum({
   OpenPanel: {

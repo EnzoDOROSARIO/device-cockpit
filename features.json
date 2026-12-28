@@ -3,30 +3,55 @@
   "features": [
     {
       "id": "device-panel",
-      "title": "A Device panel beside one thread, showing the device service state",
-      "summary": "The frame of Device Cockpit: one Device panel per thread, contributed as an Effect UI and YumCSS island and opened from the thread header or the palette. It reads deviceCockpit.service.status through the kernel and shows the service is off and an empty state. No simulator, emulator or phone is discovered, started or driven yet.",
+      "title": "The Device panel, its device list and its listener",
+      "summary": "One Device panel per thread and device: devices grouped and ordered as the reference, start, open, stop and stop all with pending states, refresh, setup, loading, empty, incomplete, unavailable and error states, close on device stop, fallback on session end, and a hidden listener that opens panels for agent sessions in the background.",
       "surfaces": ["web"],
-      "operations": ["deviceCockpit.service.status"],
+      "operations": ["deviceCockpit.state.watch", "deviceCockpit.state.refresh", "deviceCockpit.open", "deviceCockpit.shutdown", "deviceCockpit.settings.read"],
       "proof": [
         {
           "kind": "unit",
-          "file": "src/server/device-service.test.ts",
-          "test": "answers the service is off"
+          "file": "src/views/device/device-list.test.ts",
+          "test": "groups iOS then Android, running first then by name, with physical-aware headings"
         },
         {
           "kind": "unit",
-          "file": "src/views/queries/device-status.test.ts",
-          "test": "reads the service status through the kernel"
+          "file": "src/views/device/device-list.test.ts",
+          "test": "tells incomplete discovery, unavailable platforms and the Android empty hint"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/queries/device-cockpit.test.ts",
+          "test": "watches the fake state, refreshes it, opens and shuts a device down through the kernel"
         },
         {
           "kind": "scene",
           "file": "src/views/device/device-panel.scene.test.ts",
-          "test": "shows a loading state, then the off service status and the empty state once the status arrives"
+          "test": "shows the finding state, then the grouped list with running devices first and physical devices never offered Stop"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-panel.scene.test.ts",
+          "test": "shows unavailable platforms and an incomplete warning with Retry, Details and a dismissal that resets when the cause changes"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-panel.scene.test.ts",
+          "test": "opens a device from the list with a spinner and disabled peers, emits the targeted panel, and shows a dismissible error when opening fails"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-panel.scene.test.ts",
+          "test": "stops one virtual device and all virtual devices, with spinners, disabled peers and a dismissible stop error"
         },
         {
           "kind": "story",
           "file": "src/views/device/device-panel.story.test.ts",
-          "test": "reads its thread then the service status, and retries after a failure"
+          "test": "closes its own tab when its device stops and falls back to the list when only the session ends"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/device-listener.story.test.ts",
+          "test": "takes the first state as a baseline and opens background panels for new agent sessions only when floating previews are off"
         }
       ]
     },
