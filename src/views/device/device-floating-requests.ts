@@ -112,7 +112,7 @@ export const listenDeviceFloatingPanelClaims = (
   }
 }
 
-const requestsMount = Mount.makeStream(
+export const DeviceFloatingRequestsMount = Mount.makeStream(
   'DeviceFloatingRequests',
   {
     args: {
@@ -174,13 +174,3 @@ const requestsMount = Mount.makeStream(
       }),
     ),
 )
-
-type DeviceFloatingRequestsArgs = { readonly threadId: string; readonly floating?: boolean }
-
-const floatingRequestsMount = Object.assign(
-  (args: DeviceFloatingRequestsArgs) => requestsMount({ threadId: args.threadId, floating: args.floating === true }),
-  requestsMount,
-)
-Object.defineProperty(floatingRequestsMount, 'name', { value: 'DeviceFloatingRequests' })
-
-export const DeviceFloatingRequestsMount = floatingRequestsMount

@@ -95,7 +95,6 @@ const styles = {
     borderWidth: '1px',
     borderStyle: 'solid',
     borderColor: 'border',
-    borderRadius: 'card',
     boxShadow: '0 4px 12px rgb(0 0 0 / 0.16)',
     backdropFilter: 'blur(8px)',
     color: 'fg-muted',
@@ -118,6 +117,7 @@ const styles = {
   }),
   pill: css.class({
     position: 'absolute',
+    zIndex: 49,
     display: 'flex',
     alignItems: 'center',
     gap: 0.25,
@@ -226,6 +226,7 @@ export const DeviceFloatingModel = Schema.Struct({
   docked: Schema.Array(Schema.String),
   watchEpoch: nonNegativeInt,
   reconnecting: Schema.Boolean,
+  restored: Schema.Boolean,
 })
 export type DeviceFloatingModel = typeof DeviceFloatingModel.Type
 
@@ -247,6 +248,7 @@ const initialModel: DeviceFloatingModel = {
   docked: [],
   watchEpoch: 0,
   reconnecting: false,
+  restored: false,
 }
 
 const persist = (model: DeviceFloatingModel): void => {
@@ -401,6 +403,7 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
         memory: stored.memory,
         active: stored.active,
         choice: stored.choice,
+        restored: stored.active !== null,
       })
     },
     ReceivedState: ($, { state }) => {
@@ -419,11 +422,14 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
       const docked = model.docked.filter(key => sessions.some(session => deviceAutoShowKey(session) === key))
       const step = stepDeviceAutoShow(model.memory, { _tag: 'State', sessions })
       const show = step.show.filter(session => !docked.includes(deviceAutoShowKey(session)))
-      let current: DeviceFloatingModel = { ...model, devices, sessions, memory: step.memory, docked }
+      const wasRestored = model.restored
+      let current: DeviceFloatingModel = { ...model, devices, sessions, memory: step.memory, docked, restored: false }
       const previousActive = model.active
       if (previousActive !== null) {
         const match = sessions.find(session => deviceAutoShowKey(session) === previousActive.key)
         if (match === undefined) {
+          current = clearActive(current)
+        } else if (wasRestored && previousActive.openedAt !== 0 && match.openedAt !== previousActive.openedAt) {
           current = clearActive(current)
         } else {
           const device = devices.find(
@@ -747,7 +753,10 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
                   .attr('tabindex', '0')
                   .attr('aria-label', 'Move floating device')
                   .attr('title', 'Move floating device')
-                  .style({ backgroundColor: 'color-mix(in srgb, var(--notre-color-bg-raised) 92%, transparent)' })
+                  .style({
+                    borderRadius: '8px',
+                    backgroundColor: 'color-mix(in srgb, var(--notre-color-bg-raised) 92%, transparent)',
+                  })
                   .children(h.span.attr('aria-hidden', 'true').class(styles.gripMark)),
               ),
             h.div

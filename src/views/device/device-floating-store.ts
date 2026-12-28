@@ -56,7 +56,7 @@ const storageKey = (threadId: string): string => `${storagePrefix}${threadId}`
 
 const storageNow = (): Storage | null => {
   try {
-    return globalThis.localStorage === undefined ? null : globalThis.localStorage
+    return globalThis.sessionStorage === undefined ? null : globalThis.sessionStorage
   } catch {
     return null
   }

@@ -28,9 +28,9 @@ const fakeStorage = () => {
 describe('device floating store', () => {
   it('keeps the float and its place across a reload and forgets it when the float closes', () => {
     const { storage, data } = fakeStorage()
-    const hadStorage = Object.hasOwn(globalThis, 'localStorage')
-    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
-    Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: storage })
+    const hadStorage = Object.hasOwn(globalThis, 'sessionStorage')
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, writable: true, value: storage })
     try {
       resetDeviceFloatingStores()
       const threadId = 'thread-1'
@@ -79,9 +79,9 @@ describe('device floating store', () => {
     } finally {
       resetDeviceFloatingStores()
       if (hadStorage && previous !== undefined) {
-        Object.defineProperty(globalThis, 'localStorage', previous)
+        Object.defineProperty(globalThis, 'sessionStorage', previous)
       } else {
-        Reflect.deleteProperty(globalThis, 'localStorage')
+        Reflect.deleteProperty(globalThis, 'sessionStorage')
       }
     }
   })

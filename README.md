@@ -82,8 +82,9 @@ in the real entry can switch the fake on. The plugin loads with the default `plu
 
 1. Open a thread and click **Device** in the thread header. It docks the thread's floating preview when one is open,
    showing its device back in the right panel; otherwise one Device list tab opens per thread; device tabs stay separate.
-   A floating preview is dragged by its grab bar above the picture, remembers its place and open state per thread across
-   page reloads while its session lives, and can be docked again from the same header button.
+   A floating preview is dragged by its grab bar above the picture, keeps its place and open device when switching
+   thread and reloading the page in the same browser tab until the device is closed, and can be docked again from the
+   same header button.
 2. On **Device hub**, turn on **Enable the device hub**. Review the download details and press **Download and
    install**. When it says **Device hub is ready.**, press **Continue**.
 3. On **Simulators**, check the iOS card (Xcode and iOS Simulator) and the Android card. The Android card says exactly

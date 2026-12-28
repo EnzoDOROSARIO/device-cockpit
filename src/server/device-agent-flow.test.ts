@@ -325,7 +325,7 @@ describe('agent device flow with a fake hub and a fake agent program', () => {
         const invocation = agentInProject(threadId)
         const s = yield* HtmlScene.make(DeviceFloating, {})
         s.resolve(ReadFloatingParams, DeviceFloatingMessage.Configured({ threadId }))
-        s.expectMount(DeviceFloatingRequestsMount({ threadId }))
+        s.expectMount(DeviceFloatingRequestsMount({ threadId, floating: false }))
         s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: baseline }))
         s.expect(Locator.attr('data-floating-preview')).toBeAbsent()
 

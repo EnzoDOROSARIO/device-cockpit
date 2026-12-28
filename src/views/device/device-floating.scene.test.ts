@@ -65,10 +65,14 @@ class FakeElement extends FakeNode {
   readonly children: Array<FakeElement> = []
   readonly style = { cursor: '' }
   readonly listeners = new Map<string, Set<(event: FakePointerEvent) => void>>()
+  rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }
   constructor(ownerDocument: FakeDocument, tag: string, attrs: Readonly<Record<string, string>> = {}) {
     super(ownerDocument)
     this.tag = tag
     this.attrs = attrs
+  }
+  getBoundingClientRect() {
+    return this.rect
   }
   append(...children: ReadonlyArray<FakeElement>): this {
     for (const child of children) {
@@ -153,6 +157,7 @@ interface FakePointerEvent {
   readonly clientY: number
   readonly pointerType: string
   readonly target: unknown
+  readonly relatedTarget?: unknown
   defaultPrevented: boolean
   propagationStopped: boolean
   preventDefault(): void
@@ -177,6 +182,12 @@ const fakePointer = (target: unknown, clientX: number, clientY: number): FakePoi
   }
   return event
 }
+
+const fakeFocus = (target: unknown, relatedTarget: unknown = null): FakePointerEvent => ({
+  ...fakePointer(target, 0, 0),
+  pointerType: '',
+  relatedTarget,
+})
 
 const fakeDom = () => {
   const keys = ['Element', 'Node', 'addEventListener', 'removeEventListener', 'innerWidth', 'innerHeight'] as const
@@ -338,6 +349,73 @@ describe('DeviceFloating scene', () => {
       expect(pictureDown.propagationStopped).toBe(false)
       expect(picturePresses).toBe(1)
       expect(messages.filter(message => message._tag === 'Moved')).toHaveLength(1)
+    }).pipe(Effect.ensuring(Effect.sync(() => restore?.())))
+  })
+
+  it.effect('treats only the bar and pill as inside for focus and hover, and hides them when a drag is released outside', () => {
+    let restore: (() => void) | null = null
+    return Effect.gen(function* () {
+      const dom = fakeDom()
+      restore = dom.restore
+      const group = dom.make('div', { 'data-floating-handle-group': '' })
+      const bar = dom.make('div', { 'data-floating-drag': '' })
+      const surface = dom.make('div', { 'data-floating-surface': '' })
+      const picture = dom.make('div', { 'data-floating-picture': '' })
+      const pill = dom.make('div', { 'data-floating-pill': '' })
+      const root = dom.make('section')
+      root.rect = { left: 100, top: 100, right: 250, bottom: 425, width: 150, height: 325 }
+      group.append(bar)
+      surface.append(picture)
+      root.append(group, surface, pill)
+      const rect = { left: 100, top: 100, width: 150, height: 325 }
+      const args = { pictureKey: 'thread-focus|ios:fake-ios-phone', aspect: 150 / 325, rect, pillOpen: false }
+      const messages: Array<DeviceFloatingMessage> = []
+      const run = mountRun<typeof args, DeviceFloatingMessage, FakeElement>(DeviceFloatingBehavior(args))
+      yield* Effect.forkScoped(
+        run(root, args, Stream.never, message =>
+          Effect.sync(() => {
+            messages.push(message)
+          }),
+        ),
+      )
+      yield* Effect.yieldNow
+      const pillOpens = (): Array<boolean> => messages.flatMap(message => (message._tag === 'PillOpenChanged' ? [message.open] : []))
+
+      dom.document.activeElement = picture
+      dom.dispatchNode(picture, 'focusin', fakeFocus(picture))
+      dom.dispatchNode(root, 'pointerenter', fakePointer(root, 120, 120))
+      yield* Effect.yieldNow
+      expect(pillOpens()).toEqual([true])
+      dom.dispatchNode(root, 'pointerleave', fakePointer(root, 120, 120))
+      yield* Effect.yieldNow
+      expect(pillOpens()).toEqual([true, false])
+
+      dom.document.activeElement = bar
+      dom.dispatchNode(bar, 'focusin', fakeFocus(bar))
+      yield* Effect.yieldNow
+      expect(pillOpens()).toEqual([true, false, true])
+      dom.dispatchNode(root, 'pointerleave', fakePointer(root, 120, 120))
+      yield* Effect.yieldNow
+      expect(pillOpens()).toEqual([true, false, true])
+
+      dom.document.activeElement = pill
+      dom.dispatchNode(root, 'pointerleave', fakePointer(root, 120, 120))
+      yield* Effect.yieldNow
+      expect(pillOpens()).toEqual([true, false, true])
+      dom.dispatchNode(pill, 'focusout', fakeFocus(pill, picture))
+      yield* Effect.yieldNow
+      expect(pillOpens()).toEqual([true, false, true, false])
+
+      dom.document.activeElement = null
+      dom.dispatchNode(bar, 'pointerdown', fakePointer(bar, 120, 100))
+      dom.dispatchGlobal('pointermove', fakePointer(bar, 130, 110))
+      yield* Effect.yieldNow
+      dom.dispatchNode(root, 'pointerleave', fakePointer(root, 130, 110))
+      yield* Effect.yieldNow
+      expect(pillOpens()).toEqual([true, false, true, false, true])
+      dom.dispatchGlobal('pointerup', fakePointer(root, 900, 900))
+      yield* Effect.yieldNow
+      expect(pillOpens()).toEqual([true, false, true, false, true, false])
     }).pipe(Effect.ensuring(Effect.sync(() => restore?.())))
   })
 

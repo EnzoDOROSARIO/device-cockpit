@@ -4,6 +4,7 @@ import { Duration, Effect, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { IslandEvents } from '@notrecode/web-plugin'
 import { DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
+import { deviceCockpitPluginId } from '../../domain/device-cockpit-identity.ts'
 import { emptyFloatingChoice, floatingAspect } from '../../domain/device-floating-layout.ts'
 import type { DeviceCockpitState, DeviceSession } from '../../domain/device-state.ts'
 import { asDeviceId } from '../../domain/device-values.ts'
@@ -12,7 +13,9 @@ import { mountRun } from '../testing/mount-run.ts'
 import { DeviceFloating, ReadFloatingParams, ReadFloatingSettings, WaitFloatingReconnect } from './device-floating.ts'
 import { DeviceFloatingMessage } from './device-floating-message.ts'
 import { claimFloatingDevicePanel, DeviceFloatingRequestsMount } from './device-floating-requests.ts'
-import { readDeviceFloatingStore, resetDeviceFloatingStores } from './device-floating-store.ts'
+import { readDeviceFloatingStore, resetDeviceFloatingStores, writeDeviceFloatingStore } from './device-floating-store.ts'
+
+const floatingStorageKey = (threadId: string) => `${deviceCockpitPluginId}/floating/${threadId}`
 
 const configured = (threadId: string) =>
   Effect.gen(function* () {
@@ -459,6 +462,95 @@ describe('DeviceFloating story', () => {
       expect(s.current.emitted).toEqual([])
     }),
   )
+
+  it.effect('does not restore a stored float for another session and restores one for the same openedAt', () => {
+    const data = new Map<string, string>()
+    const storage: Storage = {
+      get length() {
+        return data.size
+      },
+      clear: () => {
+        data.clear()
+      },
+      getItem: key => data.get(key) ?? null,
+      key: index => [...data.keys()][index] ?? null,
+      removeItem: key => {
+        data.delete(key)
+      },
+      setItem: (key, value) => {
+        data.set(key, String(value))
+      },
+    }
+    const hadStorage = Object.hasOwn(globalThis, 'sessionStorage')
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, writable: true, value: storage })
+    return Effect.gen(function* () {
+      try {
+        resetDeviceFloatingStores()
+        const fake = yield* makeFakeDeviceService()
+        yield* fake.saveSettings({ useDevices: true })
+        const firstThread = 'thread-restore-other'
+        yield* fake.open({ threadId: firstThread, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+        const state = yield* fake.state
+        const session = threadSession(state, firstThread, 'fake-ios-phone')
+        const active = {
+          key: 'ios:fake-ios-phone',
+          threadId: firstThread,
+          platform: 'ios' as const,
+          deviceId: 'fake-ios-phone',
+          openedAt: 10,
+          name: 'Fake iPhone 17',
+          version: 'Fake iOS 1.0',
+          aspect: floatingAspect('ios'),
+        }
+        const choice = { left: 120, top: 80, width: 200 }
+        writeDeviceFloatingStore(firstThread, { memory: { baseline: true, known: [], dismissed: [] }, active, choice })
+        const rawOther = data.get(floatingStorageKey(firstThread))
+        resetDeviceFloatingStores()
+        if (rawOther !== undefined) {
+          data.set(floatingStorageKey(firstThread), rawOther)
+        }
+        const other = yield* configured(firstThread)
+        expect(other.model.active).toEqual(active)
+        other.subscription(
+          'device-floating-state',
+          DeviceFloatingMessage.ReceivedState({
+            state: { ...state, sessions: state.sessions.map(candidate => (candidate.threadId === firstThread ? { ...candidate, openedAt: 11 } : candidate)) },
+          }),
+        )
+        expect(other.model.active).toBeNull()
+        expect(other.model.choice).toEqual(emptyFloatingChoice)
+        expect(data.has(floatingStorageKey(firstThread))).toBe(false)
+
+        const sameThread = 'thread-restore-same'
+        const sameActive = { ...active, threadId: sameThread }
+        writeDeviceFloatingStore(sameThread, { memory: { baseline: true, known: [], dismissed: [] }, active: sameActive, choice })
+        const rawSame = data.get(floatingStorageKey(sameThread))
+        resetDeviceFloatingStores()
+        if (rawSame !== undefined) {
+          data.set(floatingStorageKey(sameThread), rawSame)
+        }
+        const same = yield* configured(sameThread)
+        same.subscription(
+          'device-floating-state',
+          DeviceFloatingMessage.ReceivedState({
+            state: { ...state, sessions: [{ ...session, threadId: sameThread, openedAt: 10 }] },
+          }),
+        )
+        expect(same.model.active?.key).toBe('ios:fake-ios-phone')
+        expect(same.model.choice).toEqual(choice)
+        same.send(DeviceFloatingMessage.WindowBounds({ bounds: { left: 0, top: 0, width: 1000, height: 800 } }))
+        expect(same.model.rect).toMatchObject({ left: 120, top: 80, width: 200 })
+      } finally {
+        resetDeviceFloatingStores()
+        if (hadStorage && previous !== undefined) {
+          Object.defineProperty(globalThis, 'sessionStorage', previous)
+        } else {
+          Reflect.deleteProperty(globalThis, 'sessionStorage')
+        }
+      }
+    })
+  })
 
   it.effect('docks its float and opens its device in the panel when its thread is claimed', () =>
     Effect.gen(function* () {

@@ -81,6 +81,8 @@ export const DeviceFloatingBehavior = Mount.makeStream(
           Queue.offerUnsafe(queue, DeviceFloatingMessage.WindowBounds({ bounds: measureBounds(element) }))
         }
         const group = element.querySelector<HTMLElement>('[data-floating-handle-group]')
+        const pill = element.querySelector<HTMLElement>('[data-floating-pill]')
+        const inside = (target: EventTarget | null): boolean => isNode(target) && (group?.contains(target) === true || pill?.contains(target) === true)
         const notifyPill = (open: boolean): void => {
           if (group === null) {
             return
@@ -121,17 +123,18 @@ export const DeviceFloatingBehavior = Mount.makeStream(
           if (event.pointerType === 'touch' || dragActive) {
             return
           }
-          if (element.contains(element.ownerDocument.activeElement)) {
+          if (inside(element.ownerDocument.activeElement)) {
             return
           }
           notifyPill(false)
         }
-        const onFocusIn = (): void => {
-          notifyPill(true)
+        const onFocusIn = (event: FocusEvent): void => {
+          if (inside(event.target)) {
+            notifyPill(true)
+          }
         }
         const onFocusOut = (event: FocusEvent): void => {
-          const next = event.relatedTarget
-          if (dragActive || (isNode(next) && element.contains(next))) {
+          if (dragActive || inside(event.relatedTarget)) {
             return
           }
           notifyPill(false)
@@ -143,8 +146,7 @@ export const DeviceFloatingBehavior = Mount.makeStream(
           if (down.pointerType !== 'touch' || !args.pillOpen) {
             return
           }
-          const target = isElement(down.target) ? down.target : null
-          if (target !== null && element.contains(target)) {
+          if (inside(down.target)) {
             return
           }
           notifyPill(false)
@@ -242,18 +244,23 @@ export const DeviceFloatingBehavior = Mount.makeStream(
               Queue.offerUnsafe(queue, DeviceFloatingMessage.Moved({ left: next.left, top: next.top }))
             }
           }
-          const onUp = (): void => {
+          const onUp = (up: PointerEvent): void => {
             cleanup()
             if (dragging) {
               if (gesture === 'move') {
                 gesture = null
               }
               flushPendingShape()
-              return
-            }
-            if (!pillWasOpen) {
+            } else if (!pillWasOpen) {
               armSuppressClick()
               notifyPill(true)
+            }
+            if (inside(element.ownerDocument.activeElement) || inside(up.target)) {
+              return
+            }
+            const rect = element.getBoundingClientRect()
+            if (up.clientX < rect.left || up.clientX > rect.right || up.clientY < rect.top || up.clientY > rect.bottom) {
+              notifyPill(false)
             }
           }
           endGesture = cleanup
