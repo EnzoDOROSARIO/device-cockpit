@@ -1,3 +1,5 @@
+import { readFileSync, rmSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { describe, expect, it } from '@effect/vitest'
 import { withInvocation } from '@notrecode/kernel/invocation'
 import { Kernel } from '@notrecode/kernel/kernel-service'
@@ -5,7 +7,7 @@ import type { KernelShape } from '@notrecode/kernel/kernel-service'
 import type { Invocation } from '@notrecode/kernel/invocation'
 import type { OperationDef } from '@notrecode/kernel/operation'
 import type { WireError } from '@notrecode/kernel/errors'
-import { Deferred, Duration, Effect, Fiber, Layer, Option, Schema } from 'effect'
+import { Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, Schema } from 'effect'
 import { TestClock } from 'effect/testing'
 import { Base64 } from 'effect/encoding'
 import { deviceAgentOperations, deviceClose, deviceList, deviceOpen, deviceScreenshot } from '../contracts/device-agent-operations.ts'
@@ -13,6 +15,7 @@ import { defaultDeviceCockpitSettings } from '../domain/device-settings.ts'
 import type { DeviceCockpitSettings } from '../domain/device-settings.ts'
 import { asDeviceId } from '../domain/device-values.ts'
 import { deviceAgentExposures } from '../exposures/agent.ts'
+import { nodeFileSystem } from '../../test/node-platform.ts'
 import { makeFakeDeviceService } from '../testing/fake-device-service.ts'
 import { fakeScreenshotPngFixture } from '../testing/fake-live-fixture.ts'
 import { agentInvocation } from '../testing/test-invocations.ts'
@@ -42,6 +45,7 @@ interface HostState {
   readonly unreadableRuns: Set<string>
   readonly calls: Array<{ readonly operation: string; readonly input: unknown }>
   readonly puts: Array<{ readonly base64: string; readonly mediaType: string; readonly name: string; readonly thread?: string }>
+  readonly failures: Map<string, WireError>
   readonly service: KernelShape
   readonly layer: Layer.Layer<Kernel>
 }
@@ -66,18 +70,31 @@ const MaterializeInput = Schema.Struct({
 const hostFailure = (operation: string, reason: string, error?: unknown): Effect.Effect<never, WireError> =>
   Effect.fail({ _tag: 'OperationFailed' as const, message: `${operation}: ${reason}`, ...(error === undefined ? null : { error }) })
 
+const operationDenied = (operationId: string, reason: string): WireError & { readonly operationId: string; readonly reason: string; readonly by: string } => ({
+  _tag: 'OperationDenied',
+  operationId,
+  reason,
+  by: 'host',
+  message: '',
+})
+
 const makeHost = (): HostState => {
   const threads = new Map<string, HostThread>()
   const activeThreads = new Set<string>()
   const unreadableRuns = new Set<string>()
   const calls: HostState['calls'] = []
   const puts: HostState['puts'] = []
+  const failures = new Map<string, WireError>()
   const artifactId = `sha256:${'a'.repeat(64)}`
   const uri = `artifact:${artifactId}`
   const service: KernelShape = {
     invokeEncoded: (operationId, input) =>
       Effect.gen(function* () {
         calls.push({ operation: operationId, input })
+        const failure = failures.get(operationId)
+        if (failure !== undefined) {
+          return yield* Effect.fail(failure)
+        }
         if (operationId === 'threads.get') {
           const decoded = Schema.decodeUnknownOption(ThreadInput)(input)
           if (Option.isNone(decoded)) {
@@ -140,6 +157,7 @@ const makeHost = (): HostState => {
     unreadableRuns,
     calls,
     puts,
+    failures,
     service,
     layer: Layer.succeed(Kernel, service),
   }
@@ -156,7 +174,7 @@ const setup = (host: HostState, settings?: Partial<DeviceCockpitSettings>) =>
     if (settings !== undefined) {
       yield* service.saveSettings(settings)
     }
-    const entries = yield* deviceAgentHandlerEntries(service)
+    const entries = yield* deviceAgentHandlerEntries(service).pipe(Effect.provideService(FileSystem.FileSystem, nodeFileSystem))
     const hostedEntries = entries.map(entry => ({
       ...entry,
       invoke: (input: unknown) => entry.invoke(input).pipe(Effect.provide(host.layer)),
@@ -318,7 +336,7 @@ describe('agent device operations', () => {
             }),
         },
       }
-      const entries = yield* deviceAgentHandlerEntries(slowService)
+      const entries = yield* deviceAgentHandlerEntries(slowService).pipe(Effect.provideService(FileSystem.FileSystem, nodeFileSystem))
       const hosted = entries.map(entry => ({
         ...entry,
         invoke: (input: unknown) => entry.invoke(input).pipe(Effect.provide(host.layer)),
@@ -446,6 +464,49 @@ describe('agent device operations', () => {
       expect(host.calls.filter(entry => entry.operation === 'artifacts.put')).toHaveLength(1)
       expect(host.calls.filter(entry => entry.operation === 'artifacts.materialize')).toHaveLength(1)
       expect(host.calls.filter(entry => entry.operation === 'workspace.root')).toHaveLength(1)
+    }),
+  )
+
+  it.effect('writes a temporary screenshot file when the thread has no folder', () =>
+    Effect.gen(function* () {
+      const host = makeHost()
+      const reason = 'Thread has no folder.'
+      host.failures.set('artifacts.materialize', operationDenied('artifacts.materialize', reason))
+      host.failures.set('workspace.root', operationDenied('workspace.root', reason))
+      const { kernel } = yield* setup(host, { useDevices: true, agentAccess: true })
+      const invocation = agentInThread('thread-1', undefined)
+      yield* call(host, kernel, invocation, deviceOpen, { deviceId: iosPhone })
+      const answer = yield* call(host, kernel, invocation, deviceScreenshot, {})
+      const cleanup = Effect.sync(() => {
+        rmSync(answer.path, { force: true })
+      })
+      yield* Effect.sync(() => {
+        expect(answer.uri).toBe(`artifact:sha256:${'a'.repeat(64)}`)
+        expect(answer.mediaType).toBe('image/png')
+        expect(answer.width).toBe(300)
+        expect(answer.height).toBe(650)
+        expect(isAbsolute(answer.path)).toBe(true)
+        expect(answer.path.endsWith('.png')).toBe(true)
+        expect(new Uint8Array(readFileSync(answer.path))).toEqual(fakeScreenshotPngFixture)
+        expect(host.puts).toHaveLength(1)
+        expect(host.puts[0]?.base64).toBe(Base64.encode(fakeScreenshotPngFixture))
+        expect(host.calls.filter(entry => entry.operation === 'artifacts.materialize')).toHaveLength(1)
+      }).pipe(Effect.ensuring(cleanup))
+    }),
+  )
+
+  it.effect('names the host reason when artifacts.put is refused', () =>
+    Effect.gen(function* () {
+      const host = makeHost()
+      const reason = 'Thread has no folder.'
+      host.failures.set('artifacts.put', operationDenied('artifacts.put', reason))
+      const { kernel } = yield* setup(host, { useDevices: true, agentAccess: true })
+      const invocation = agentInThread('thread-1', undefined)
+      yield* call(host, kernel, invocation, deviceOpen, { deviceId: iosPhone })
+      const error = yield* Effect.flip(call(host, kernel, invocation, deviceScreenshot, {}))
+      expect(tagOf(error)).toBe('DeviceOperationFailed')
+      expect(error).toMatchObject({ message: expect.stringContaining(reason) })
+      expect(host.calls.filter(entry => entry.operation === 'workspace.root')).toHaveLength(0)
     }),
   )
 

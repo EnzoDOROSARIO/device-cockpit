@@ -310,7 +310,7 @@ const withFlow = <A, E, R>(body: (flow: Flow) => Effect.Effect<A, E, R>) =>
       const kernel = kernelForEntries([...pageHandlerEntries(service), ...hostedAgentEntries])
       return yield* body({ service, kernel, host, commands, logPath, agentEntryPath })
     }),
-  ).pipe(Effect.provide(Path.layer))
+  ).pipe(Effect.provide(Path.layer), Effect.provideService(FileSystem.FileSystem, nodeFileSystem))
 
 const enableDevices = (kernel: ReturnType<typeof kernelForEntries>, agentAccess: boolean) =>
   invokeAs(kernel, personInvocation, deviceCockpitSettingsSave, { useDevices: true, agentAccess, autoShowFloating: true })

@@ -1,6 +1,6 @@
 import { CurrentInvocation } from '@notrecode/kernel/invocation'
 import { Kernel } from '@notrecode/kernel/kernel-service'
-import { Effect, Option, Schema, Semaphore } from 'effect'
+import { Effect, FileSystem, Option, Schema, Semaphore } from 'effect'
 import { Base64 } from 'effect/encoding'
 import { deviceClose, deviceList, deviceOpen, deviceScreenshot } from '../../contracts/device-agent-operations.ts'
 import { agentOpenGuide } from '../../domain/agent-guide.ts'
@@ -33,11 +33,43 @@ const WorkspaceRoot = Schema.Struct({
   root: Schema.String,
 })
 
-const failureMessage = (error: unknown): string => {
-  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
-    return error.message
+const nonEmpty = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value : undefined)
+
+const messageOrReason = (value: unknown): string | undefined => {
+  if (typeof value !== 'object' || value === null) {
+    return undefined
   }
-  return String(error)
+  if ('message' in value) {
+    const message = nonEmpty(value.message)
+    if (message !== undefined) {
+      return message
+    }
+  }
+  if ('reason' in value) {
+    return nonEmpty(value.reason)
+  }
+  return undefined
+}
+
+const hintOf = (value: unknown): string | undefined => {
+  if (typeof value !== 'object' || value === null || !('hint' in value)) {
+    return undefined
+  }
+  return nonEmpty(value.hint)
+}
+
+const tagOf = (value: unknown): string | undefined => {
+  if (typeof value !== 'object' || value === null || !('_tag' in value)) {
+    return undefined
+  }
+  return nonEmpty(value._tag)
+}
+
+const failureMessage = (error: unknown): string => {
+  const nested = typeof error === 'object' && error !== null && 'error' in error ? error.error : undefined
+  return (
+    messageOrReason(error) ?? messageOrReason(nested) ?? hintOf(error) ?? hintOf(nested) ?? tagOf(error) ?? tagOf(nested) ?? nonEmpty(error) ?? 'unknown reason'
+  )
 }
 
 const hostFailure = (operation: string, error: unknown): DeviceOperationFailed =>
@@ -111,6 +143,7 @@ const settleAgentClaims = (input: {
   })
 
 const storeScreenshot = (
+  fs: FileSystem.FileSystem,
   threadId: string,
   png: Uint8Array,
 ): Effect.Effect<{ readonly uri: string; readonly path: string }, DeviceCockpitOperationError, Kernel> =>
@@ -125,16 +158,33 @@ const storeScreenshot = (
       },
       answer => Schema.decodeUnknownEffect(ArtifactStored)(answer),
     )
-    const materialized = yield* hostCall(
-      'artifacts.materialize',
-      {
-        artifactId: artifact.id,
-        name: 'device-screenshot.png',
-      },
-      answer => Schema.decodeUnknownEffect(Materialized)(answer),
+    const workspacePath = yield* Effect.result(
+      Effect.gen(function* () {
+        const materialized = yield* hostCall(
+          'artifacts.materialize',
+          {
+            artifactId: artifact.id,
+            name: 'device-screenshot.png',
+          },
+          answer => Schema.decodeUnknownEffect(Materialized)(answer),
+        )
+        const workspace = yield* hostCall('workspace.root', {}, answer => Schema.decodeUnknownEffect(WorkspaceRoot)(answer))
+        return joinWorkspacePath(workspace.root, materialized.path)
+      }),
     )
-    const workspace = yield* hostCall('workspace.root', {}, answer => Schema.decodeUnknownEffect(WorkspaceRoot)(answer))
-    return { uri: artifact.uri, path: joinWorkspacePath(workspace.root, materialized.path) }
+    if (workspacePath._tag === 'Success') {
+      return { uri: artifact.uri, path: workspacePath.success }
+    }
+    const temporary = yield* fs.makeTempFile({ prefix: 'device-screenshot-', suffix: '.png' }).pipe(
+      Effect.flatMap(tempPath => fs.writeFile(tempPath, png).pipe(Effect.as(tempPath))),
+      Effect.result,
+    )
+    if (temporary._tag === 'Failure') {
+      return yield* new DeviceOperationFailed({
+        message: `${workspacePath.failure.message}; the temporary screenshot file could not be written: ${failureMessage(temporary.failure)}`,
+      })
+    }
+    return { uri: artifact.uri, path: temporary.success }
   })
 
 const closedWhilePreparing = (): DeviceOperationFailed =>
@@ -218,7 +268,7 @@ const openDevice = (
     )
   })
 
-const screenshotDevice = (deviceService: DeviceServiceShape, threadId: string, input: { readonly deviceId?: DeviceId }) =>
+const screenshotDevice = (deviceService: DeviceServiceShape, fs: FileSystem.FileSystem, threadId: string, input: { readonly deviceId?: DeviceId }) =>
   Effect.gen(function* () {
     const state = yield* deviceService.state
     const sessions = state.sessions.filter(session => session.threadId === threadId)
@@ -240,7 +290,7 @@ const screenshotDevice = (deviceService: DeviceServiceShape, threadId: string, i
     if (dimensions === null) {
       return yield* new DeviceOperationFailed({ message: 'The device screenshot was not a valid PNG.' })
     }
-    const stored = yield* storeScreenshot(threadId, png)
+    const stored = yield* storeScreenshot(fs, threadId, png)
     return { uri: stored.uri, path: stored.path, mediaType: 'image/png', width: dimensions.width, height: dimensions.height }
   })
 
@@ -254,14 +304,17 @@ const closeDevice = (deviceService: DeviceServiceShape, threadId: string, input:
     return result
   })
 
-export const deviceAgentHandlerEntries = (deviceService: DeviceServiceShape): Effect.Effect<ReadonlyArray<UnaryPageHandlerEntry<Kernel>>> =>
+export const deviceAgentHandlerEntries = (
+  deviceService: DeviceServiceShape,
+): Effect.Effect<ReadonlyArray<UnaryPageHandlerEntry<Kernel>>, never, FileSystem.FileSystem> =>
   Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
     const lock = yield* Semaphore.make(1)
     const admitted = requireAgentCall(deviceService)
     return [
       agentEntry(deviceList, admitted, call => listDevices(deviceService, call.threadId)),
       agentEntry(deviceOpen, admitted, (call, input) => openDevice(deviceService, lock, call.threadId, input)),
-      agentEntry(deviceScreenshot, admitted, (call, input) => screenshotDevice(deviceService, call.threadId, input)),
+      agentEntry(deviceScreenshot, admitted, (call, input) => screenshotDevice(deviceService, fs, call.threadId, input)),
       agentEntry(deviceClose, admitted, (call, input) => closeDevice(deviceService, call.threadId, input)),
     ]
   })

@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process'
-import { access, chmod, mkdir, readFile, realpath as fsRealPath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { access, chmod, mkdir, mkdtemp, readFile, realpath as fsRealPath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Effect, FileSystem, PlatformError, Redacted, Sink, Stream } from 'effect'
 import { ChildProcessSpawner } from 'effect/process'
 
@@ -45,6 +48,15 @@ export const nodeFileSystem = FileSystem.makeNoop({
       catch: error => platformError('exists', path, error),
     }),
   makeDirectory: (path, options) => fsMethod('makeDirectory', path, () => mkdir(path, { recursive: options?.recursive, mode: options?.mode })),
+  makeTempFile: options =>
+    Effect.gen(function* () {
+      const directory = options?.directory ?? tmpdir()
+      const prefix = options?.prefix ?? 'effect-'
+      const dir = yield* fsMethod('makeTempFile', directory, () => mkdtemp(join(directory, prefix)))
+      const file = join(dir, `${randomBytes(6).toString('hex')}${options?.suffix ?? ''}`)
+      yield* fsMethod('makeTempFile', file, () => writeFile(file, ''))
+      return file
+    }),
   chmod: (path, mode) => fsMethod('chmod', path, () => chmod(path, mode)),
   readFile: path => fsMethod('readFile', path, async () => new Uint8Array(await readFile(path))),
   readFileString: path => fsMethod('readFileString', path, () => readFile(path, 'utf8')),

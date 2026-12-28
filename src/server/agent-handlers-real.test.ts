@@ -9,12 +9,13 @@ import { describe, expect, it } from '@effect/vitest'
 import { Kernel } from '@notrecode/kernel/kernel-service'
 import type { KernelShape } from '@notrecode/kernel/kernel-service'
 import type { WireError } from '@notrecode/kernel/errors'
-import { Effect, Layer } from 'effect'
+import { Effect, FileSystem, Layer } from 'effect'
 import { deviceClose, deviceOpen } from '../contracts/device-agent-operations.ts'
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 import { asDeviceId } from '../domain/device-values.ts'
 import type { FakeDeviceServiceShape } from '../testing/fake-device-service.ts'
 import { makeFakeDeviceService } from '../testing/fake-device-service.ts'
+import { nodeFileSystem } from '../../test/node-platform.ts'
 import { agentInvocation } from '../testing/test-invocations.ts'
 import { invokeAs, kernelForEntries } from '../testing/handler-kernel.ts'
 import { makeNodeAgentHttp, makeNodeCommandHost } from '../testing/node-agent-host.ts'
@@ -154,7 +155,7 @@ const withRealAgentCommands = <A, E>(
     const fake = yield* makeFakeDeviceService()
     yield* fake.saveSettings({ useDevices: true, agentAccess: true })
     const service = wrapService(fake, commands)
-    const entries = yield* deviceAgentHandlerEntries(service)
+    const entries = yield* deviceAgentHandlerEntries(service).pipe(Effect.provideService(FileSystem.FileSystem, nodeFileSystem))
     const hosted = entries.map(entry => ({
       ...entry,
       invoke: (input: unknown) => entry.invoke(input).pipe(Effect.provide(hostLayer)),
