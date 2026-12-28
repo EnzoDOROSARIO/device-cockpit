@@ -1,4 +1,4 @@
-import { Command, Component, Mount, Subscription } from '@effect/ui'
+import { Command, Component, Mount, Subscription, UiSchema } from '@effect/ui'
 import { Html, HtmlCommand, HtmlSubscription } from '@effect/ui/html'
 import { classes } from '@notrecode/web-plugin/design'
 import { KernelClient } from '@notrecode/web-plugin/client'
@@ -20,11 +20,13 @@ import type { DeviceOrientation } from '../../domain/device-values.ts'
 import { ThreeDCanvasMount } from './device-3d-mount.ts'
 import { SaveScreenshot } from './device-screenshot-download.ts'
 import { DeviceWorkspaceMessage } from './device-workspace-message.ts'
-import { DeviceWorkspaceModel, canAct, initialDeviceWorkspaceModel, streamingOf, visibleOf } from './device-workspace-model.ts'
+import { DeviceWorkspaceModel, availabilityOf, canAct, initialDeviceWorkspaceModel } from './device-workspace-model.ts'
 import { styles } from './device-workspace-styles.ts'
 import type { DeviceInputControl, DeviceWorkspaceProps, PictureSource } from './device-workspace-types.ts'
 import { DeviceWorkspacePropsSchema } from './device-workspace-types.ts'
+import { WorkspaceVisibilityMount } from './device-workspace-visibility.ts'
 import { AccessibilityOverlayView, DeviceFoldControlsView, DeviceRailView, DeviceToolsPanelView, menuTriggerRef } from './device-workspace-view.ts'
+import { DEVICE_RECONNECT_DELAY_MS } from './device-reconnect.ts'
 import { LiveScreen } from './live-screen.ts'
 
 const commandId = (name: string) => `${deviceCockpitPluginId}/ui/${name}`
@@ -44,14 +46,21 @@ const liveBridgeFor = (props: Pick<DeviceWorkspaceProps, 'threadId' | 'deviceId'
   if (existing !== undefined) {
     return existing
   }
+  const release = () => {
+    if (bridge.control === null && bridge.pictureSource === null && liveBridges.get(key) === bridge) {
+      liveBridges.delete(key)
+    }
+  }
   const bridge: LiveBridge = {
     control: null,
     pictureSource: null,
     setControl(control) {
       bridge.control = control
+      release()
     },
     setPictureSource(source) {
       bridge.pictureSource = source
+      release()
     },
   }
   liveBridges.set(key, bridge)
@@ -176,10 +185,33 @@ const foregroundSubscription = (threadId: string, deviceId: DeviceId) =>
   Stream.unwrap(
     Effect.gen(function* () {
       const client = yield* KernelClient
-      return client.stream(deviceCockpitForegroundWatch, { threadId, deviceId }).pipe(
-        Stream.map(app => DeviceWorkspaceMessage.ForegroundRead({ appId: app.appId })),
-        Stream.catch(() => Stream.empty),
-      )
+      return Stream.callback<DeviceWorkspaceMessage>(queue => {
+        let closing = false
+        return Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            client.stream(deviceCockpitForegroundWatch, { threadId, deviceId }).pipe(
+              Stream.runForEach(app =>
+                Effect.sync(() => {
+                  Queue.offerUnsafe(queue, DeviceWorkspaceMessage.ForegroundRead({ appId: app.appId }))
+                }),
+              ),
+              Effect.catchCause(() => Effect.void),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (!closing) {
+                    Queue.offerUnsafe(queue, DeviceWorkspaceMessage.ForegroundStreamEnded())
+                  }
+                }),
+              ),
+            ),
+          )
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              closing = true
+            }),
+          )
+        })
+      })
     }),
   )
 
@@ -219,6 +251,15 @@ const accessibilitySubscription = (threadId: string, deviceId: DeviceId) =>
     }),
   )
 
+export class WaitBeforeForegroundReconnect extends Command.Service<WaitBeforeForegroundReconnect>()(`${deviceCockpitPluginId}/WaitBeforeForegroundReconnect`, {
+  args: {},
+  success: DeviceWorkspaceMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.succeed(() => Effect.sleep(Duration.millis(DEVICE_RECONNECT_DELAY_MS)).pipe(Effect.as(DeviceWorkspaceMessage.ForegroundReconnectWatch()))),
+  )
+}
+
 const actionFor = (threadId: string, deviceId: DeviceId, action: DeviceAction) => RunAction.make({ threadId, deviceId, action })
 
 const clearedBy = (action: DeviceAction): Partial<DeviceWorkspaceModel> => {
@@ -236,26 +277,36 @@ const clearedBy = (action: DeviceAction): Partial<DeviceWorkspaceModel> => {
   }
 }
 
+export const DeviceWorkspaceEvents = UiSchema.TaggedEnum({
+  ClosePanelRequested: {},
+})
+export type DeviceWorkspaceEvents = typeof DeviceWorkspaceEvents.Type
+
 const DeviceWorkspaceDef = Html.component({
   name: 'DeviceWorkspace',
   props: DeviceWorkspacePropsSchema,
   model: DeviceWorkspaceModel,
   message: DeviceWorkspaceMessage,
+  events: DeviceWorkspaceEvents,
 })
 
 export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
   init: $ =>
-    $.set(initialDeviceWorkspaceModel(initialViewMode(isDuoDevice($.props.deviceName)), visibleOf($.props))).run(
+    $.set(initialDeviceWorkspaceModel(initialViewMode(isDuoDevice($.props.deviceName)), $.props.visible ?? true)).run(
       ReadDeviceDetail.make({
         threadId: $.props.threadId,
         deviceId: asDeviceId($.props.deviceId),
       }),
     ),
   subscriptions: ({ model, props }) => {
-    const visible = visibleOf(props)
+    const availability = availabilityOf(model, props)
+    const visible = availability.visible
     const threadId = props.threadId
+    const foregroundName = model.foregroundEpoch === 0 ? 'foreground' : `foreground-${model.foregroundEpoch}`
     return [
-      visible && Subscription.make('foreground', [threadId, props.deviceId] as const, ([thread, device]) => foregroundSubscription(thread, asDeviceId(device))),
+      visible &&
+        !model.foregroundReconnecting &&
+        Subscription.make(foregroundName, [threadId, props.deviceId] as const, ([thread, device]) => foregroundSubscription(thread, asDeviceId(device))),
       visible &&
         model.overlayOn &&
         Subscription.make('accessibility-overlay', [threadId, props.deviceId] as const, ([thread, device]) =>
@@ -278,27 +329,30 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         detailReading: false,
         detailFailed: null,
         retryRequested: false,
-        wasVisible: visibleOf($.props),
+        wasVisible: availabilityOf($.model, $.props).visible,
         foregroundApp: detail.foregroundApp !== null ? detail.foregroundApp : $.model.foregroundApp,
       }),
     FailedReadDetail: ($, { message }) => $.evolve({ detailReading: false, detailFailed: message, retryRequested: false }),
     RequestedRetryDetail: $ =>
       $.model.detailReading && $.model.detailFailed === null
         ? $.model
-        : $.evolve({ detailReading: true, detailFailed: null, retryRequested: false, wasVisible: visibleOf($.props) }).run(
+        : $.evolve({ detailReading: true, detailFailed: null, retryRequested: false, wasVisible: availabilityOf($.model, $.props).visible }).run(
             ReadDeviceDetail.make({
               threadId: $.props.threadId,
               deviceId: asDeviceId($.props.deviceId),
             }),
           ),
     VisibilityRead: ($, { visible }) => {
-      if (visible === $.model.wasVisible) {
+      const forced = $.props.visible !== undefined
+      const current = forced ? $.props.visible === true : visible
+      const nextVisible = forced ? $.model.visible : visible
+      if (current === $.model.wasVisible && nextVisible === $.model.visible) {
         return $.model
       }
-      if (visible && $.model.detailFailed !== null && $.model.detail === null) {
-        return $.evolve({ wasVisible: true, retryRequested: true })
+      if (current && $.model.detailFailed !== null && $.model.detail === null) {
+        return $.evolve({ visible: nextVisible, wasVisible: current, retryRequested: true })
       }
-      return $.evolve({ wasVisible: visible })
+      return $.evolve({ visible: nextVisible, wasVisible: current })
     },
     RequestedAction: ($, { action }) => {
       if (!canAct($.model, $.props)) {
@@ -323,6 +377,13 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         foldError: action._tag === 'setDuoFoldShape' || action._tag === 'setDuoStance' || action._tag === 'setFoldPosture' ? message : $.model.foldError,
       }),
     ForegroundRead: ($, { appId }) => $.evolve({ foregroundApp: appId }),
+    ForegroundStreamEnded: $ => {
+      if ($.model.foregroundReconnecting) {
+        return $.evolve({ foregroundApp: null })
+      }
+      return $.evolve({ foregroundApp: null, foregroundReconnecting: true }).run(WaitBeforeForegroundReconnect.make())
+    },
+    ForegroundReconnectWatch: $ => $.evolve({ foregroundEpoch: $.model.foregroundEpoch + 1, foregroundReconnecting: false }),
     ToggledTools: $ => {
       const toolsOpen = !$.model.toolsOpen
       if (toolsOpen && $.model.detail === null && !$.model.detailReading) {
@@ -336,11 +397,16 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         overlayOn,
         overlayReading: overlayOn,
         accessibility: null,
+        accessibilityError: null,
         viewMode: overlayOn && $.model.viewMode === '3d' ? 'flat' : $.model.viewMode,
       })
     },
-    AccessibilityRead: ($, { snapshot }) => ($.model.overlayOn && visibleOf($.props) ? $.evolve({ accessibility: snapshot, overlayReading: false }) : $.model),
-    AccessibilityFailed: $ => $.evolve({ overlayReading: false }),
+    AccessibilityRead: ($, { snapshot }) =>
+      $.model.overlayOn && availabilityOf($.model, $.props).visible
+        ? $.evolve({ accessibility: snapshot, overlayReading: false, accessibilityError: null })
+        : $.model,
+    AccessibilityFailed: ($, { message }) =>
+      $.model.overlayOn ? $.evolve({ accessibility: null, overlayReading: false, accessibilityError: message }) : $.model,
     ToggledEventLog: $ => {
       const eventLogOpen = !$.model.eventLogOpen
       return $.evolve({
@@ -434,7 +500,7 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
       )
     },
     RequestedInput: ($, { event }) => {
-      if (!visibleOf($.props)) {
+      if (!availabilityOf($.model, $.props).visible) {
         return $.model
       }
       const control = controlOf($.model, $.props)
@@ -451,7 +517,8 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
       return $.model
     },
     RequestedScreenshot: $ => {
-      if ($.model.screenshotPending || !streamingOf($.props) || !visibleOf($.props)) {
+      const availability = availabilityOf($.model, $.props)
+      if ($.model.screenshotPending || !availability.streaming || !availability.visible) {
         return $.model
       }
       return $.evolve({ screenshotPending: true, workspaceError: null }).run(
@@ -498,12 +565,9 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
       $.props.onFloat?.()
       return $.evolve({ openMenu: 'none' })
     },
-    ClickedClosePanel: $ => {
-      $.props.onClosePanel?.()
-      return $.evolve({ openMenu: 'none' })
-    },
+    ClickedClosePanel: $ => $.evolve({ openMenu: 'none' }).emit(DeviceWorkspaceEvents.ClosePanelRequested()),
     RequestedPowerOff: $ => {
-      if ($.model.powerOffPending || !visibleOf($.props)) {
+      if ($.model.powerOffPending || !availabilityOf($.model, $.props).visible) {
         return $.model
       }
       return $.evolve({ powerOffPending: true, workspaceError: null, openMenu: 'none' }).run(
@@ -513,19 +577,11 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         }),
       )
     },
-    PoweredOff: $ => {
-      $.props.onClosePanel?.()
-      return $.evolve({ powerOffPending: false, workspaceError: null })
-    },
+    PoweredOff: $ => $.evolve({ powerOffPending: false, workspaceError: null }).emit(DeviceWorkspaceEvents.ClosePanelRequested()),
     FailedPowerOff: ($, { message }) => $.evolve({ powerOffPending: false, workspaceError: message }),
     OverlayToggledNoop: $ => $.model,
     SelectedViewMode: ($, { mode }) => {
-      const availability = {
-        streaming: streamingOf($.props),
-        hasH264: $.props.streamH264 !== false,
-        webglAvailable: $.props.webglAvailable !== false && !$.model.webglLost,
-        accessibilityOverlay: $.model.overlayOn,
-      }
+      const availability = availabilityOf($.model, $.props)
       if (mode === '3d' && !threeDEnabled(availability)) {
         return $.model
       }
@@ -574,100 +630,95 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
     const source = pictureSourceOf(model, props)
     const control = controlOf(model, props)
     const orientation = orientationOf(model, props)
-    const availability = {
-      streaming: streamingOf(props),
-      hasH264: props.streamH264 !== false,
-      webglAvailable: props.webglAvailable !== false && !model.webglLost,
-      accessibilityOverlay: model.overlayOn,
-    }
-    const show3d = model.viewMode === '3d' && threeDEnabled(availability)
-    const visible = visibleOf(props)
+    const availability = availabilityOf(model, props)
+    const show3d = model.viewMode === '3d' && threeDEnabled(availability) && model.live.hasPicture && model.live.phase !== 'error'
+    const visible = availability.visible
     const duo = isDuoDevice(props.deviceName)
     const threeDLabel = duo
       ? 'Interactive 3D iPhone Duo. Drag the screen to interact. Drag outside it or swipe with two fingers to turn. Pinch over the device to open or close its hinge.'
       : 'Interactive 3D device. Drag the screen to interact. Drag outside it or swipe with two fingers to turn.'
     const bridge = liveBridgeFor(props)
     const overlay = AccessibilityOverlayView(h, model.accessibility)
-    return h.div
-      .class(styles.workspace)
-      .attr('data-device-workspace', '')
-      .attr('data-device-id', props.deviceId)
-      .attr('data-platform', props.platform)
-      .children(
-        model.workspaceError !== null && h.div.class(styles.errorStrip).attr('role', 'alert').children(model.workspaceError),
-        h.div.class(styles.screenArea).children(
-          h.div.class(classes(styles.main, !show3d && styles.mainFlat)).children(
-            h.div.class(styles.screenHost).children(
-              h.div
-                .attr('data-live-layer', '')
-                .attr('data-live-hidden', show3d ? '' : undefined)
-                .class(classes(styles.liveLayer, show3d && styles.liveHidden))
-                .attr('aria-hidden', show3d ? 'true' : undefined)
-                .attr('inert', show3d ? '' : undefined)
-                .children(
-                  LiveScreen(h, {
-                    key: 'live-screen',
-                    props: {
-                      threadId: props.threadId,
-                      deviceId: props.deviceId,
-                      platform: props.platform,
+    const root = h.div.class(styles.workspace).attr('data-device-workspace', '').attr('data-device-id', props.deviceId).attr('data-platform', props.platform)
+    const mountedRoot =
+      props.visible === undefined
+        ? root.onMount(WorkspaceVisibilityMount({}).pipe(Mount.map(visible => DeviceWorkspaceMessage.VisibilityRead({ visible }))))
+        : root
+    return mountedRoot.children(
+      model.workspaceError !== null && h.div.class(styles.errorStrip).attr('role', 'alert').children(model.workspaceError),
+      h.div.class(styles.screenArea).children(
+        h.div.class(classes(styles.main, !show3d && styles.mainFlat)).children(
+          h.div.class(styles.screenHost).children(
+            h.div
+              .attr('data-live-layer', '')
+              .attr('data-live-hidden', show3d ? '' : undefined)
+              .class(classes(styles.liveLayer, show3d && styles.liveHidden))
+              .attr('aria-hidden', show3d ? 'true' : undefined)
+              .attr('inert', show3d ? '' : undefined)
+              .children(
+                LiveScreen(h, {
+                  key: 'live-screen',
+                  props: {
+                    threadId: props.threadId,
+                    deviceId: props.deviceId,
+                    platform: props.platform,
+                    deviceName: props.deviceName,
+                    ...(props.deviceDescription === undefined ? null : { deviceDescription: props.deviceDescription }),
+                    reserveRail: false,
+                    reportState: true,
+                    onPictureSource: bridge.setPictureSource,
+                    onInputControl: bridge.setControl,
+                  },
+                  slots: { overlay },
+                  onEmit: {
+                    Changed: ({ state }) => DeviceWorkspaceMessage.LiveStateChanged({ state }),
+                  },
+                }),
+              ),
+            show3d &&
+              h.div.class(styles.threeDStage).children(
+                h.canvas
+                  .attr('role', 'application')
+                  .attr('aria-label', threeDLabel)
+                  .attr('tabindex', '0')
+                  .class(styles.threeDCanvas)
+                  .onMount(
+                    ThreeDCanvasMount({
                       deviceName: props.deviceName,
-                      ...(props.deviceDescription === undefined ? null : { deviceDescription: props.deviceDescription }),
-                      reserveRail: false,
-                      reportState: true,
-                      onPictureSource: bridge.setPictureSource,
-                      onInputControl: bridge.setControl,
-                    },
-                    slots: { overlay },
-                    onEmit: {
-                      Changed: ({ state }) => DeviceWorkspaceMessage.LiveStateChanged({ state }),
-                    },
-                  }),
-                ),
-              show3d &&
-                h.div.class(styles.threeDStage).children(
-                  h.canvas
-                    .attr('role', 'application')
-                    .attr('aria-label', threeDLabel)
-                    .attr('tabindex', '0')
-                    .class(styles.threeDCanvas)
-                    .onMount(
-                      ThreeDCanvasMount({
-                        deviceName: props.deviceName,
-                        platform: props.platform,
-                        orientation: orientation ?? 'portrait',
-                        restoreSeq: model.restoreSeq,
-                        visible,
-                        pictureSource: source,
-                        control,
-                      }).pipe(
-                        Mount.map(event =>
-                          event._tag === 'ContextLost'
-                            ? DeviceWorkspaceMessage.ThreeDContextLost()
-                            : DeviceWorkspaceMessage.ThreeDHinge({ shape: event.shape }),
-                        ),
+                      platform: props.platform,
+                      orientation: orientation ?? 'portrait',
+                      restoreSeq: model.restoreSeq,
+                      visible,
+                      pictureSource: source,
+                      control,
+                    }).pipe(
+                      Mount.map(event =>
+                        event._tag === 'ContextLost' ? DeviceWorkspaceMessage.ThreeDContextLost() : DeviceWorkspaceMessage.ThreeDHinge({ shape: event.shape }),
                       ),
                     ),
-                  h.div.class(styles.threeDShadow).attr('aria-hidden', 'true'),
-                ),
-            ),
-            DeviceFoldControlsView(h, { model, props, detail, control }),
+                  ),
+                h.div.class(styles.threeDShadow).attr('aria-hidden', 'true'),
+              ),
           ),
-          DeviceRailView(h, { model, props, detail, control }),
+          DeviceFoldControlsView(h, { model, props, detail, control }),
         ),
-        model.toolsOpen && DeviceToolsPanelView(h, { model, props, detail }),
-        model.openMenu !== 'none' &&
-          h.div.attr('data-menu-backdrop', '').attr('aria-hidden', 'true').class(styles.menuBackdrop).on('click', DeviceWorkspaceMessage.ClosedMenu()),
-        model.screenshot !== null &&
-          h.span
-            .key(String(model.screenshotSeq))
-            .class(styles.srOnly)
-            .attr('aria-hidden', 'true')
-            .onMount(SaveScreenshot({ bytes: model.screenshot.bytes, fileName: model.screenshot.fileName })),
-      )
+        DeviceRailView(h, { model, props, detail, control }),
+      ),
+      model.toolsOpen && DeviceToolsPanelView(h, { model, props, detail }),
+      model.openMenu !== 'none' &&
+        h.div.attr('data-menu-backdrop', '').attr('aria-hidden', 'true').class(styles.menuBackdrop).on('click', DeviceWorkspaceMessage.ClosedMenu()),
+      model.screenshot !== null &&
+        h.span
+          .key(String(model.screenshotSeq))
+          .class(styles.srOnly)
+          .attr('aria-hidden', 'true')
+          .onMount(SaveScreenshot({ bytes: model.screenshot.bytes, fileName: model.screenshot.fileName })),
+    )
   },
 })
 
 export const DeviceWorkspace = DeviceWorkspaceNoDeps.pipe(
-  Component.provide([ReadDeviceDetail.layer, RunAction.layer, CaptureScreenshot.layer, PowerOffDevice.layer], { local: true }),
+  Component.provide([ReadDeviceDetail.layer, RunAction.layer, CaptureScreenshot.layer, PowerOffDevice.layer, WaitBeforeForegroundReconnect.layer], {
+    local: true,
+  }),
 )

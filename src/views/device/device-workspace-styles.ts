@@ -382,7 +382,9 @@ export const styles = {
     display: 'flex',
     flexDirection: 'column',
     flex: '1 1 auto',
+    minWidth: 0,
     minHeight: 0,
+    overflowX: 'hidden',
     overflowY: 'auto',
   }),
   banner: css.class({
@@ -430,6 +432,7 @@ export const styles = {
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 1.5,
+    minWidth: 0,
     minHeight: '28px',
   }),
   rowStack: css.class({
@@ -438,6 +441,7 @@ export const styles = {
     gap: 0.75,
   }),
   label: css.class({
+    flex: 'none',
     color: 'fg-muted',
     fontSize: 'xs',
   }),
@@ -446,6 +450,22 @@ export const styles = {
     fontSize: 'xs',
     fontVariantNumeric: 'tabular-nums',
     color: 'fg',
+  }),
+  foregroundRow: css.class({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 1,
+    flex: '1 1 auto',
+    minWidth: 0,
+  }),
+  foregroundApp: css.class({
+    flex: '0 1 auto',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    textAlign: 'right',
   }),
   input: css.class({
     boxSizing: 'border-box',

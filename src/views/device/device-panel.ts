@@ -14,6 +14,7 @@ import { openDevice, refreshDeviceState, shutdownDevice, deviceStateChanges } fr
 import { isStoppable, runningNonPhysical, stoppingKey, targetSnapshot, targetStopped } from './device-list.ts'
 import type { DeviceTarget } from './device-list.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
+import { DEVICE_RECONNECT_DELAY_MS } from './device-reconnect.ts'
 import { DevicePanelView } from './device-panel-view.ts'
 
 const panelParamsRecord = (params: DevicePanelParams): Record<string, string> => ({
@@ -162,7 +163,7 @@ export class RestoreFocusBeforeClose extends Command.Service<RestoreFocusBeforeC
   )
 }
 
-export const PANEL_RECONNECT_DELAY_MS = 3000
+export const PANEL_RECONNECT_DELAY_MS = DEVICE_RECONNECT_DELAY_MS
 
 export class WaitBeforeReconnect extends Command.Service<WaitBeforeReconnect>()(`${deviceCockpitPluginId}/WaitBeforePanelReconnect`, {
   args: {},
@@ -437,6 +438,12 @@ export const DevicePanelNoDeps = DevicePanelDef.make({
     DismissedStopError: $ => $.evolve({ stopError: null }),
     DismissedWarning: ($, { signature }) => $.evolve({ dismissedWarning: signature, warningDetailsOpen: false }),
     ToggledWarningDetails: $ => $.evolve({ warningDetailsOpen: !$.model.warningDetailsOpen }),
+    RequestedClosePanel: $ => {
+      if ($.model.closing) {
+        return $.evolve({})
+      }
+      return $.evolve({ closing: true }).run(RestoreFocusBeforeClose.make())
+    },
     PanelCloseReady: $ => {
       if (!$.model.closing || $.model.instanceId === '') {
         return $.evolve({ closing: false })

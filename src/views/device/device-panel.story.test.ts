@@ -259,6 +259,41 @@ describe('DevicePanel story', () => {
     }),
   )
 
+  it.effect('close requests restore focus and close the tab once without ending the session or reacting twice to a powered-off state', () =>
+    Effect.gen(function* () {
+      const s = yield* mounted(targetParams('thread-1', 'ios', iosPhone))
+      const open = readyState({
+        revision: 1,
+        sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
+      })
+      s.subscription('device-panel-state', pushed('device-panel-state', open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.send(DevicePanelMessage.RequestedClosePanel()).expectExact(RestoreFocusBeforeClose.make())
+      expect(s.model.closing).toBe(true)
+      expect(s.model.state?.sessions).toHaveLength(1)
+      s.keepPending(RestoreFocusBeforeClose)
+
+      const stopped = readyState({
+        revision: 2,
+        devices: readyState().devices.map(device => (device.id === iosPhone ? { ...device, booted: false } : device)),
+        sessions: [],
+      })
+      s.subscription('device-panel-state', pushed('device-panel-state', stopped)).expectExact(RestoreFocusBeforeClose.make())
+      s.send(DevicePanelMessage.RequestedClosePanel()).expectExact(RestoreFocusBeforeClose.make())
+      s.resolve(RestoreFocusBeforeClose, DevicePanelMessage.PanelCloseReady()).emitted(
+        IslandEvents.RunCommand({ command: 'tab.close', input: { panel: 'p17' } }),
+      )
+      expect(s.pending).toHaveLength(0)
+
+      const poweredOff = yield* mounted(targetParams('thread-1', 'ios', iosPhone))
+      poweredOff.subscription('device-panel-state', pushed('device-panel-state', open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      poweredOff.subscription('device-panel-state', pushed('device-panel-state', stopped)).expectExact(RestoreFocusBeforeClose.make())
+      poweredOff.keepPending(RestoreFocusBeforeClose).send(DevicePanelMessage.RequestedClosePanel()).expectExact(RestoreFocusBeforeClose.make())
+      poweredOff
+        .resolve(RestoreFocusBeforeClose, DevicePanelMessage.PanelCloseReady())
+        .emitted(IslandEvents.RunCommand({ command: 'tab.close', input: { panel: 'p17' } }))
+    }),
+  )
+
   it.effect('closes its own tab when its device stops and falls back to the list when only the session ends', () =>
     Effect.gen(function* () {
       const s = yield* mounted(targetParams('thread-1', 'ios', iosPhone))

@@ -601,6 +601,9 @@ export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanel
                     deviceName: snapshot.device.name,
                     deviceDescription: deviceDescription(snapshot.device),
                   },
+                  onEmit: {
+                    ClosePanelRequested: () => DevicePanelMessage.RequestedClosePanel(),
+                  },
                 }),
               ),
             ),

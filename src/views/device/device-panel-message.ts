@@ -32,6 +32,7 @@ export const DevicePanelMessage = UiSchema.TaggedEnum({
   DismissedStopError: {},
   DismissedWarning: { signature: Schema.String },
   ToggledWarningDetails: {},
+  RequestedClosePanel: {},
   PanelCloseReady: {},
 })
 export type DevicePanelMessage = typeof DevicePanelMessage.Type

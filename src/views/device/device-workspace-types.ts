@@ -1,5 +1,6 @@
 import { Schema } from 'effect'
 import type { LiveInputEvent } from '../../domain/device-input.ts'
+import type { LiveKeyInput } from '../../domain/device-live-keyboard.ts'
 import type { DeviceOrientation } from '../../domain/device-values.ts'
 
 const FunctionSchema = <A extends (...args: Array<never>) => void>() => Schema.declare((value: unknown): value is A => typeof value === 'function')
@@ -8,6 +9,11 @@ export interface DeviceInputControl {
   readonly sendButton: (button: 'home' | 'back' | 'recents' | 'power') => void
   readonly rotate: () => void
   readonly reconnect: () => void
+  readonly keyDown?: (event: LiveKeyInput) => { readonly preventDefault: boolean }
+  readonly keyUp?: (event: LiveKeyInput) => { readonly preventDefault: boolean }
+  readonly paste?: (text: string) => void
+  readonly blur?: () => void
+  readonly windowBlur?: () => void
 }
 
 export const InputControlSchema = Schema.declare(
@@ -53,13 +59,9 @@ export const DeviceWorkspacePropsSchema = Schema.Struct({
   deviceName: Schema.String,
   deviceDescription: Schema.optionalKey(Schema.String),
   visible: Schema.optionalKey(Schema.Boolean),
-  streaming: Schema.optionalKey(Schema.Boolean),
-  streamH264: Schema.optionalKey(Schema.Boolean),
   webglAvailable: Schema.optionalKey(Schema.Boolean),
-  accessibilityAvailable: Schema.optionalKey(Schema.Boolean),
   control: Schema.optionalKey(InputControlSchema),
   pictureSource: Schema.optionalKey(Schema.NullOr(PictureSourceSchema)),
   onFloat: Schema.optionalKey(FunctionSchema<() => void>()),
-  onClosePanel: Schema.optionalKey(FunctionSchema<() => void>()),
 })
 export type DeviceWorkspaceProps = typeof DeviceWorkspacePropsSchema.Type

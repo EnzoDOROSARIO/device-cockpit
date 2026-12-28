@@ -4,9 +4,18 @@ import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import type { DeviceDetail } from '../../domain/device-detail.ts'
 import { asDeviceId } from '../../domain/device-values.ts'
-import { CaptureScreenshot, DeviceWorkspace, PowerOffDevice, ReadDeviceDetail, RunAction } from './device-workspace.ts'
+import {
+  CaptureScreenshot,
+  DeviceWorkspace,
+  DeviceWorkspaceEvents,
+  PowerOffDevice,
+  ReadDeviceDetail,
+  RunAction,
+  WaitBeforeForegroundReconnect,
+} from './device-workspace.ts'
 import { DeviceWorkspaceMessage } from './device-workspace-message.ts'
 import type { DeviceInputControl, DeviceWorkspaceProps } from './device-workspace-types.ts'
+import { initialLiveScreenState } from './live-screen-state.ts'
 
 const deviceId = asDeviceId('fake-ios-phone')
 const props: DeviceWorkspaceProps = {
@@ -15,6 +24,16 @@ const props: DeviceWorkspaceProps = {
   platform: 'ios',
   deviceName: 'Fake iPhone 17',
 }
+
+const streamingState = (overrides: Partial<typeof initialLiveScreenState> = {}) => ({
+  ...initialLiveScreenState,
+  phase: 'streaming' as const,
+  hasPicture: true,
+  inputConnected: true,
+  orientation: 'portrait' as const,
+  media: 'h264' as const,
+  ...overrides,
+})
 
 const detailOf = (overrides: Partial<DeviceDetail> = {}): DeviceDetail => ({
   deviceId,
@@ -229,12 +248,8 @@ describe('DeviceWorkspace story', () => {
 
   it.effect('captures a screenshot, powers off, calls close and float callbacks, and remembers fold errors', () =>
     Effect.gen(function* () {
-      let closed = 0
       let floated = 0
       const story = yield* started({
-        onClosePanel: () => {
-          closed += 1
-        },
         onFloat: () => {
           floated += 1
         },
@@ -244,6 +259,7 @@ describe('DeviceWorkspace story', () => {
         DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf({ fold: { shape: 'open', stance: 'laptop', posture: null } }) }),
       )
 
+      story.send(DeviceWorkspaceMessage.LiveStateChanged({ state: streamingState() }))
       story.send(DeviceWorkspaceMessage.RequestedScreenshot())
       story.expectExact(CaptureScreenshot.make({ threadId: 'thread-1', deviceId, deviceName: 'Fake iPhone 17' }))
       expect(story.model.screenshotPending).toBe(true)
@@ -257,11 +273,14 @@ describe('DeviceWorkspace story', () => {
       expect(floated).toBe(1)
       expect(story.model.openMenu).toBe('none')
 
+      story.send(DeviceWorkspaceMessage.ToggledMenu({ menu: 'more' }))
+      story.send(DeviceWorkspaceMessage.ClickedClosePanel()).emitted(DeviceWorkspaceEvents.ClosePanelRequested())
+      expect(story.model.openMenu).toBe('none')
+
       story.send(DeviceWorkspaceMessage.RequestedPowerOff())
       story.expectExact(PowerOffDevice.make({ threadId: 'thread-1', deviceId }))
       expect(story.model.powerOffPending).toBe(true)
-      story.resolve(PowerOffDevice, DeviceWorkspaceMessage.PoweredOff())
-      expect(closed).toBe(1)
+      story.resolve(PowerOffDevice, DeviceWorkspaceMessage.PoweredOff()).emitted(DeviceWorkspaceEvents.ClosePanelRequested())
       expect(story.model.powerOffPending).toBe(false)
 
       const fold = { _tag: 'setDuoFoldShape', shape: 'closed' } as const
@@ -281,6 +300,7 @@ describe('DeviceWorkspace story', () => {
         pictureSource: { canvas: fakeCanvas(), stream: 'h264', orientation: 'landscape_left' },
       })
       story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf({ orientation: 'portrait' }) }))
+      story.send(DeviceWorkspaceMessage.LiveStateChanged({ state: streamingState() }))
       expect(story.model.viewMode).toBe('flat')
       story.send(DeviceWorkspaceMessage.SelectedViewMode({ mode: '3d' }))
       expect(story.model.viewMode).toBe('3d')
@@ -322,6 +342,64 @@ describe('DeviceWorkspace story', () => {
       other.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
       other.send(DeviceWorkspaceMessage.ThreeDHinge({ shape: 'open' }))
       expect(other.current.pending).toEqual([])
+    }),
+  )
+
+  it.effect('clears boxes and shows a hint when accessibility fails, then clears the hint on the next good read', () =>
+    Effect.gen(function* () {
+      const story = yield* started()
+      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      story.send(DeviceWorkspaceMessage.ToggledOverlay())
+      const snapshot = {
+        screen: { width: 300, height: 650 },
+        elements: [{ id: 'b', label: 'Fake button', role: 'button', value: null, enabled: true, frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 } }],
+      }
+      story.subscription(subscriptionKey('accessibility-overlay'), DeviceWorkspaceMessage.AccessibilityRead({ snapshot }))
+      expect(story.model.accessibility?.elements).toHaveLength(1)
+      expect(story.model.accessibilityError).toBeNull()
+
+      story.subscription(subscriptionKey('accessibility-overlay'), DeviceWorkspaceMessage.AccessibilityFailed({ message: 'The overlay read failed.' }))
+      expect(story.model.accessibility).toBeNull()
+      expect(story.model.overlayReading).toBe(false)
+      expect(story.model.accessibilityError).toBe('The overlay read failed.')
+
+      story.subscription(subscriptionKey('accessibility-overlay'), DeviceWorkspaceMessage.AccessibilityRead({ snapshot }))
+      expect(story.model.accessibility?.elements).toHaveLength(1)
+      expect(story.model.accessibilityError).toBeNull()
+    }),
+  )
+
+  it.effect('clears the foreground app, waits and restarts its watch after the stream ends, and hides reads while not visible', () =>
+    Effect.gen(function* () {
+      const story = yield* started()
+      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      story.send(DeviceWorkspaceMessage.LiveStateChanged({ state: streamingState() }))
+      expect(story.subscriptions).toEqual([subscriptionKey('foreground')])
+
+      story.send(DeviceWorkspaceMessage.ForegroundRead({ appId: 'com.fake.app' }))
+      expect(story.model.foregroundApp).toBe('com.fake.app')
+      story.send(DeviceWorkspaceMessage.ForegroundStreamEnded())
+      expect(story.model.foregroundApp).toBeNull()
+      expect(story.subscriptions).toEqual([])
+      story.expectExact(WaitBeforeForegroundReconnect.make())
+      story.resolve(WaitBeforeForegroundReconnect, DeviceWorkspaceMessage.ForegroundReconnectWatch())
+      expect(story.model.foregroundReconnecting).toBe(false)
+      expect(story.subscriptions).toEqual([subscriptionKey('foreground-1')])
+      story.subscription(subscriptionKey('foreground-1'), DeviceWorkspaceMessage.ForegroundRead({ appId: 'com.fake.again' }))
+      expect(story.model.foregroundApp).toBe('com.fake.again')
+
+      story.send(DeviceWorkspaceMessage.ToggledOverlay())
+      story.send(DeviceWorkspaceMessage.ToggledEventLog())
+      expect(story.subscriptions).toContain(subscriptionKey('accessibility-overlay'))
+      expect(story.subscriptions).toContain(subscriptionKey('event-log'))
+      story.send(DeviceWorkspaceMessage.VisibilityRead({ visible: false }))
+      expect(story.model.visible).toBe(false)
+      expect(story.subscriptions).toEqual([])
+      story.send(DeviceWorkspaceMessage.VisibilityRead({ visible: true }))
+      expect(story.model.visible).toBe(true)
+      expect(story.subscriptions).toContain(subscriptionKey('foreground-1'))
+      expect(story.subscriptions).toContain(subscriptionKey('accessibility-overlay'))
+      expect(story.subscriptions).toContain(subscriptionKey('event-log'))
     }),
   )
 

@@ -17,7 +17,7 @@ import {
 } from './device-panel.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
 import { DeviceSetupDialog } from './device-setup.ts'
-import { DeviceWorkspace } from './device-workspace.ts'
+import { DeviceWorkspace, DeviceWorkspaceEvents } from './device-workspace.ts'
 
 const scene = (params: Readonly<Record<string, string>> = pickerParams('thread-1'), instance = 'p17') =>
   Effect.gen(function* () {
@@ -265,6 +265,24 @@ describe('DevicePanel scene', () => {
         DevicePanelMessage.Opened({ platform: 'ios', deviceId: iosPhone, session: sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' }) }),
       )
       s.expect(Locator.attr('data-device-list')).toExist()
+    }),
+  )
+
+  it.effect('maps the workspace close event to one panel close without a shutdown', () =>
+    Effect.gen(function* () {
+      const s = yield* scene(targetParams('thread-1', 'ios', iosPhone))
+      const open = readyState({
+        revision: 1,
+        sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
+      })
+      s.subscription('device-panel-state', pushed(open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.childEmit(DeviceWorkspace, 'fake-ios-phone', DeviceWorkspaceEvents.ClosePanelRequested()).expectExact(RestoreFocusBeforeClose.make())
+      s.keepPending(RestoreFocusBeforeClose)
+        .childEmit(DeviceWorkspace, 'fake-ios-phone', DeviceWorkspaceEvents.ClosePanelRequested())
+        .expectExact(RestoreFocusBeforeClose.make())
+      s.resolve(RestoreFocusBeforeClose, DevicePanelMessage.PanelCloseReady()).emitted(
+        IslandEvents.RunCommand({ command: 'tab.close', input: { panel: 'p17' } }),
+      )
     }),
   )
 

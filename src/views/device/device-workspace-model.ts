@@ -1,4 +1,5 @@
 import { Schema } from 'effect'
+import type { ThreeDAvailabilityInput } from '../../domain/device-3d.ts'
 import { DeviceDetail } from '../../domain/device-detail.ts'
 import { AccessibilitySnapshot, DeviceEventLogEntry } from '../../domain/device-info.ts'
 import { PermissionName } from '../../domain/device-values.ts'
@@ -29,11 +30,14 @@ export const DeviceWorkspaceModel = Schema.Struct({
   overlayOn: Schema.Boolean,
   overlayReading: Schema.Boolean,
   accessibility: Schema.NullOr(AccessibilitySnapshot),
+  accessibilityError: Schema.NullOr(Schema.String),
   eventLogOpen: Schema.Boolean,
   eventLogEntries: Schema.Array(DeviceEventLogEntry),
   eventLogLoading: Schema.Boolean,
   eventLogError: Schema.NullOr(Schema.String),
   foregroundApp: Schema.NullOr(Schema.String),
+  foregroundEpoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  foregroundReconnecting: Schema.Boolean,
   openMenu: DeviceWorkspaceMenu,
   openUrl: Schema.String,
   launchApp: Schema.String,
@@ -45,15 +49,16 @@ export const DeviceWorkspaceModel = Schema.Struct({
   viewMode: Schema.Literals(['flat', '3d']),
   restoreSeq: Schema.Finite,
   webglLost: Schema.Boolean,
+  visible: Schema.Boolean,
   live: LiveScreenStateSchema,
 })
 export type DeviceWorkspaceModel = typeof DeviceWorkspaceModel.Type
 
-export const initialDeviceWorkspaceModel = (viewMode: 'flat' | '3d' = 'flat', wasVisible = true): DeviceWorkspaceModel => ({
+export const initialDeviceWorkspaceModel = (viewMode: 'flat' | '3d' = 'flat', visible = true): DeviceWorkspaceModel => ({
   detail: null,
   detailReading: true,
   detailFailed: null,
-  wasVisible,
+  wasVisible: visible,
   retryRequested: false,
   pendingAction: null,
   actionError: null,
@@ -67,11 +72,14 @@ export const initialDeviceWorkspaceModel = (viewMode: 'flat' | '3d' = 'flat', wa
   overlayOn: false,
   overlayReading: false,
   accessibility: null,
+  accessibilityError: null,
   eventLogOpen: false,
   eventLogEntries: [],
   eventLogLoading: false,
   eventLogError: null,
   foregroundApp: null,
+  foregroundEpoch: 0,
+  foregroundReconnecting: false,
   openMenu: 'none',
   openUrl: '',
   launchApp: '',
@@ -83,11 +91,42 @@ export const initialDeviceWorkspaceModel = (viewMode: 'flat' | '3d' = 'flat', wa
   viewMode,
   restoreSeq: 0,
   webglLost: false,
+  visible,
   live: initialLiveScreenState,
 })
 
-export const visibleOf = (props: DeviceWorkspaceProps): boolean => props.visible !== false
-export const streamingOf = (props: DeviceWorkspaceProps): boolean => props.streaming !== false
+const webglByDocument = new WeakMap<object, boolean>()
+
+export const webglAvailableIn = (doc: Document | undefined): boolean => {
+  if (doc === undefined) {
+    return true
+  }
+  const cached = webglByDocument.get(doc)
+  if (cached !== undefined) {
+    return cached
+  }
+  let available: boolean
+  try {
+    const canvas = doc.createElement('canvas')
+    available = canvas.getContext('webgl') !== null
+  } catch {
+    available = false
+  }
+  webglByDocument.set(doc, available)
+  return available
+}
+
+export interface WorkspaceAvailability extends ThreeDAvailabilityInput {
+  readonly visible: boolean
+}
+
+export const availabilityOf = (model: DeviceWorkspaceModel, props: DeviceWorkspaceProps): WorkspaceAvailability => ({
+  streaming: model.live.phase === 'streaming' && model.live.hasPicture,
+  hasH264: model.live.media === null || model.live.media === 'h264',
+  webglAvailable: (props.webglAvailable ?? webglAvailableIn(globalThis.document)) && !model.webglLost,
+  accessibilityOverlay: model.overlayOn,
+  visible: props.visible ?? model.visible,
+})
 
 export const canAct = (model: DeviceWorkspaceModel, props: DeviceWorkspaceProps): boolean =>
-  model.detail !== null && model.pendingAction === null && visibleOf(props)
+  model.detail !== null && model.pendingAction === null && availabilityOf(model, props).visible

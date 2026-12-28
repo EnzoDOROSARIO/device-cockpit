@@ -19,6 +19,8 @@ export const DeviceWorkspaceMessage = UiSchema.TaggedEnum({
   CompletedAction: { action: DeviceAction, detail: DeviceDetail },
   FailedAction: { action: DeviceAction, message: Schema.String },
   ForegroundRead: { appId: Schema.NullOr(Schema.String) },
+  ForegroundStreamEnded: {},
+  ForegroundReconnectWatch: {},
   ToggledTools: {},
   ToggledOverlay: {},
   AccessibilityRead: { snapshot: AccessibilitySnapshot },

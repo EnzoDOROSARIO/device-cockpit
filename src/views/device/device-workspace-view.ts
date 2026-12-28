@@ -26,7 +26,7 @@ import {
 import { controlIcons } from './device-controls-icons.ts'
 import { DeviceWorkspaceMessage } from './device-workspace-message.ts'
 import type { DeviceWorkspaceModel } from './device-workspace-model.ts'
-import { visibleOf } from './device-workspace-model.ts'
+import { availabilityOf } from './device-workspace-model.ts'
 import { styles } from './device-workspace-styles.ts'
 import type { DeviceInputControl, DeviceWorkspaceProps } from './device-workspace-types.ts'
 
@@ -110,11 +110,12 @@ export const DeviceRailView = (
   },
 ) => {
   const { model, props, detail, control } = input
-  const visible = visibleOf(props)
+  const availability = availabilityOf(model, props)
+  const visible = availability.visible
   const inputReady = control !== null && visible
   const busy = model.pendingAction !== null
   const canAct = detail !== null && !busy && visible
-  const streaming = props.streaming !== false
+  const streaming = availability.streaming
   const platform = props.platform
   const openMenu = model.openMenu
 
@@ -232,12 +233,6 @@ export const DeviceRailView = (
       }),
   )
 
-  const availability = {
-    streaming,
-    hasH264: props.streamH264 !== false,
-    webglAvailable: props.webglAvailable !== false && !model.webglLost,
-    accessibilityOverlay: model.overlayOn,
-  }
   const reason = threeDUnavailableReason(availability)
   const can3d = threeDEnabled(availability)
   const canFlat = flatEnabled(availability)
@@ -327,10 +322,11 @@ export const DeviceFoldControlsView = (
   },
 ) => {
   const { model, props, detail, control } = input
-  const visible = visibleOf(props)
+  const availability = availabilityOf(model, props)
+  const visible = availability.visible
   const busy = model.pendingAction !== null
   const inputReady = control !== null && visible
-  const streaming = props.streaming !== false
+  const streaming = availability.streaming
   const fold = detail?.fold
 
   if (props.platform === 'ios' && (supportsDuoFold(detail) || isDuoDevice(props.deviceName))) {
@@ -522,10 +518,11 @@ export const DeviceToolsPanelView = (
 ) => {
   const { model, props, detail } = input
   const platform = props.platform
-  const visible = visibleOf(props)
+  const availability = availabilityOf(model, props)
+  const visible = availability.visible
   const busy = model.pendingAction !== null
   const controlsDisabled = busy || detail === null || !visible
-  const overlayDisabled = props.accessibilityAvailable === false || !visible
+  const overlayDisabled = !visible
   const foreground = model.foregroundApp?.trim() ?? ''
   const hasForeground = foreground !== ''
   const resolvedPermissionApp = model.permissionAppId.trim() !== '' ? model.permissionAppId.trim() : foreground
@@ -563,10 +560,11 @@ export const DeviceToolsPanelView = (
       h.h3.class(styles.sectionHead).children('App'),
       h.div.class(styles.row).children(
         h.span.class(styles.label).children('Foreground'),
-        h.div.class(styles.row).children(
+        h.div.class(styles.foregroundRow).children(
           h.span
-            .class(styles.mono)
+            .class(classes(styles.mono, styles.foregroundApp))
             .attr('data-foreground-app', foreground)
+            .attr('title', hasForeground ? foreground : undefined)
             .children(hasForeground ? foreground : '-'),
           hasForeground && actionButton({ _tag: 'terminateApp', appId: foreground }, controlsDisabled, 'Terminate'),
           hasForeground && actionButton({ _tag: 'launchApp', appId: foreground }, controlsDisabled, 'Relaunch'),
@@ -720,6 +718,7 @@ export const DeviceToolsPanelView = (
           onPress: DeviceWorkspaceMessage.ToggledOverlay(),
         }),
       ),
+      model.accessibilityError !== null && h.p.class(styles.hint).children(model.accessibilityError),
     )
 
   const locationSection = h.section

@@ -7,10 +7,12 @@ import { Effect } from 'effect'
 import type { DeviceDetail } from '../../domain/device-detail.ts'
 import { asDeviceId } from '../../domain/device-values.ts'
 import { ThreeDCanvasMount } from './device-3d-mount.ts'
-import { DeviceWorkspace, ReadDeviceDetail, RunAction } from './device-workspace.ts'
+import { DeviceWorkspace, DeviceWorkspaceEvents, ReadDeviceDetail, RunAction } from './device-workspace.ts'
 import { DeviceWorkspaceMessage } from './device-workspace-message.ts'
-import type { DeviceInputControl, DeviceWorkspaceProps } from './device-workspace-types.ts'
-import { LiveScreen } from './live-screen.ts'
+import type { DeviceInputControl, DeviceWorkspaceProps, PictureSource } from './device-workspace-types.ts'
+import { WorkspaceVisibilityMount } from './device-workspace-visibility.ts'
+import { LiveScreen, LiveScreenEvents } from './live-screen.ts'
+import { initialLiveScreenState } from './live-screen-state.ts'
 
 const iosId = asDeviceId('fake-ios-phone')
 const androidId = asDeviceId('emulator-5554')
@@ -44,6 +46,16 @@ const detailOf = (platform: 'ios' | 'android', overrides: Partial<DeviceDetail> 
   ...overrides,
 })
 
+const streamingState = (overrides: Partial<typeof initialLiveScreenState> = {}) => ({
+  ...initialLiveScreenState,
+  phase: 'streaming' as const,
+  hasPicture: true,
+  inputConnected: true,
+  orientation: 'portrait' as const,
+  media: 'h264' as const,
+  ...overrides,
+})
+
 const threeDArgs = (props: DeviceWorkspaceProps, detail: DeviceDetail, restoreSeq = 0) => ({
   deviceName: props.deviceName,
   platform: props.platform,
@@ -54,12 +66,16 @@ const threeDArgs = (props: DeviceWorkspaceProps, detail: DeviceDetail, restoreSe
   control: props.control ?? null,
 })
 
+const isInputCallback = (value: unknown): value is (control: DeviceInputControl | null) => void => typeof value === 'function'
+const isPictureCallback = (value: unknown): value is (source: PictureSource | null) => void => typeof value === 'function'
+const isCanvas = (value: unknown): value is HTMLCanvasElement => typeof value === 'object' && value !== null
+
 const loaded = (props: DeviceWorkspaceProps, detail: DeviceDetail) =>
   Effect.gen(function* () {
     const s = yield* HtmlScene.make(DeviceWorkspace, props)
     s.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail }))
-    if (props.platform === 'ios' && props.deviceName.endsWith('iPhone Duo')) {
-      s.expectMount(ThreeDCanvasMount(threeDArgs(props, detail)))
+    if (props.visible === undefined) {
+      s.expectMount(WorkspaceVisibilityMount({}))
     }
     s.expect(HtmlLocator.role('heading', { level: 1 })).toBeAbsent()
     return s
@@ -312,6 +328,7 @@ describe('DeviceWorkspace scene', () => {
 
       const android = yield* loaded({ ...androidProps, control: testControl() }, detailOf('android'))
       android
+        .childEmit(LiveScreen, 'live-screen', LiveScreenEvents.Changed({ state: streamingState() }))
         .expect(HtmlLocator.role('group', { name: 'Android fold controls' }))
         .toExist()
         .expect(HtmlLocator.role('button', { name: 'Fold device' }))
@@ -333,6 +350,7 @@ describe('DeviceWorkspace scene', () => {
       const s = yield* loaded(iosProps, detailOf('ios'))
       expect(Scene.children(s.view, LiveScreen)).toHaveLength(1)
       expect(Scene.children(s.view, LiveScreen)[0]?.key).toBe('live-screen')
+      s.childEmit(LiveScreen, 'live-screen', LiveScreenEvents.Changed({ state: streamingState() }))
       s.expect(Locator.attr('data-live-hidden'))
         .toBeAbsent()
         .expect(HtmlLocator.role('button', { name: '3D view' }))
@@ -367,8 +385,9 @@ describe('DeviceWorkspace scene', () => {
       expect(Scene.children(s.view, LiveScreen)).toHaveLength(1)
       expect(Scene.children(s.view, LiveScreen)[0]?.key).toBe('live-screen')
 
-      const noH264 = yield* loaded({ ...iosProps, streamH264: false }, detailOf('ios'))
+      const noH264 = yield* loaded(iosProps, detailOf('ios'))
       noH264
+        .childEmit(LiveScreen, 'live-screen', LiveScreenEvents.Changed({ state: streamingState({ media: 'jpeg' }) }))
         .expect(HtmlLocator.role('button', { name: '3D view' }))
         .toBeDisabled()
         .expect(HtmlLocator.role('group', { name: '3D requires the H.264 stream' }))
@@ -376,6 +395,7 @@ describe('DeviceWorkspace scene', () => {
 
       const noWebgl = yield* loaded({ ...iosProps, webglAvailable: false }, detailOf('ios'))
       noWebgl
+        .childEmit(LiveScreen, 'live-screen', LiveScreenEvents.Changed({ state: streamingState() }))
         .expect(HtmlLocator.role('button', { name: '3D view' }))
         .toBeDisabled()
         .expect(HtmlLocator.role('group', { name: '3D is unavailable on this browser' }))
@@ -383,6 +403,7 @@ describe('DeviceWorkspace scene', () => {
 
       const overlay = yield* loaded(iosProps, detailOf('ios'))
       overlay
+        .childEmit(LiveScreen, 'live-screen', LiveScreenEvents.Changed({ state: streamingState() }))
         .click(HtmlLocator.role('button', { name: '3D view' }))
         .expectMount(ThreeDCanvasMount(threeDArgs(iosProps, detailOf('ios'))))
         .click(HtmlLocator.role('button', { name: 'Device tools' }))
@@ -396,10 +417,11 @@ describe('DeviceWorkspace scene', () => {
     }),
   )
 
-  it.effect('opens the Duo in 3D with its named canvas and shows the restore control', () =>
+  it.effect('opens the Duo in 3D mode but shows the flat live layer until a picture arrives, then shows 3D and returns to flat on an error', () =>
     Effect.gen(function* () {
       const duoProps: DeviceWorkspaceProps = { ...iosProps, deviceId: asDeviceId('fake-ios-duo'), deviceName: 'Fake iPhone Duo' }
-      const s = yield* loaded(duoProps, detailOf('ios', { deviceId: asDeviceId('fake-ios-duo'), fold: { shape: 'open', stance: 'laptop', posture: null } }))
+      const duoDetail = detailOf('ios', { deviceId: asDeviceId('fake-ios-duo'), fold: { shape: 'open', stance: 'laptop', posture: null } })
+      const s = yield* loaded(duoProps, duoDetail)
       s.expect(HtmlLocator.role('button', { name: '3D view' }))
         .toHaveAttribute('aria-pressed', 'true')
         .expect(
@@ -407,9 +429,48 @@ describe('DeviceWorkspace scene', () => {
             name: 'Interactive 3D iPhone Duo. Drag the screen to interact. Drag outside it or swipe with two fingers to turn. Pinch over the device to open or close its hinge.',
           }),
         )
-        .toExist()
+        .toBeAbsent()
+        .expect(Locator.attr('data-live-hidden'))
+        .toBeAbsent()
+        .expect(Locator.attr('inert'))
+        .toBeAbsent()
         .expect(HtmlLocator.role('button', { name: 'Restore 3D view' }))
         .toExist()
+        .childEmit(LiveScreen, 'live-screen', LiveScreenEvents.Changed({ state: streamingState() }))
+        .expect(
+          HtmlLocator.role('application', {
+            name: 'Interactive 3D iPhone Duo. Drag the screen to interact. Drag outside it or swipe with two fingers to turn. Pinch over the device to open or close its hinge.',
+          }),
+        )
+        .toExist()
+        .expectMount(ThreeDCanvasMount(threeDArgs(duoProps, duoDetail)))
+        .expect(Locator.attr('data-live-hidden'))
+        .toExist()
+        .childEmit(
+          LiveScreen,
+          'live-screen',
+          LiveScreenEvents.Changed({
+            state: streamingState({
+              phase: 'error',
+              hasPicture: false,
+              error: 'No video received from the device. Reconnect to try again.',
+              orientation: null,
+              media: null,
+            }),
+          }),
+        )
+        .expect(
+          HtmlLocator.role('application', {
+            name: 'Interactive 3D iPhone Duo. Drag the screen to interact. Drag outside it or swipe with two fingers to turn. Pinch over the device to open or close its hinge.',
+          }),
+        )
+        .toBeAbsent()
+        .expect(Locator.attr('data-live-hidden'))
+        .toBeAbsent()
+        .expect(Locator.attr('inert'))
+        .toBeAbsent()
+        .expect(HtmlLocator.role('button', { name: '3D view' }))
+        .toHaveAttribute('aria-pressed', 'true')
     }),
   )
   it.effect('uses the live control as the only input path and disables input when it is null', () =>
@@ -489,7 +550,104 @@ describe('DeviceWorkspace scene', () => {
         visible: false,
       }
       const s = yield* loaded(duoProps, detailOf('ios', { deviceId: asDeviceId('fake-ios-duo'), fold: { shape: 'open', stance: 'laptop', posture: null } }))
-      s.expectMount(ThreeDCanvasMount(threeDArgs(duoProps, detailOf('ios', { deviceId: asDeviceId('fake-ios-duo') }))))
+      s.childEmit(LiveScreen, 'live-screen', LiveScreenEvents.Changed({ state: streamingState() })).expectMount(
+        ThreeDCanvasMount(threeDArgs(duoProps, detailOf('ios', { deviceId: asDeviceId('fake-ios-duo') }))),
+      )
+    }),
+  )
+
+  it.effect('shows accessibility failures as a hint under Overlay element frames and clears old boxes', () =>
+    Effect.gen(function* () {
+      const s = yield* loaded(iosProps, detailOf('ios'))
+      s.click(HtmlLocator.role('button', { name: 'Device tools' }))
+        .click(HtmlLocator.role('switch', { name: 'Overlay element frames' }))
+        .subscription(
+          Subscription.keyOf('accessibility-overlay', ['thread-1', iosId]),
+          DeviceWorkspaceMessage.AccessibilityRead({
+            snapshot: {
+              screen: { width: 300, height: 650 },
+              elements: [{ id: 'b', label: 'Fake button', role: 'button', value: null, enabled: true, frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 } }],
+            },
+          }),
+        )
+        .expect(Locator.attr('data-accessibility-overlay'))
+        .toExist()
+        .subscription(
+          Subscription.keyOf('accessibility-overlay', ['thread-1', iosId]),
+          DeviceWorkspaceMessage.AccessibilityFailed({ message: 'The accessibility read failed.' }),
+        )
+        .expect(Locator.attr('data-accessibility-overlay'))
+        .toBeAbsent()
+        .expect(Locator.text('The accessibility read failed.'))
+        .toExist()
+        .subscription(
+          Subscription.keyOf('accessibility-overlay', ['thread-1', iosId]),
+          DeviceWorkspaceMessage.AccessibilityRead({
+            snapshot: {
+              screen: { width: 300, height: 650 },
+              elements: [{ id: 'c', label: 'Fake title', role: 'text', value: null, enabled: true, frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 } }],
+            },
+          }),
+        )
+        .expect(Locator.attr('data-accessibility-overlay'))
+        .toExist()
+        .expect(Locator.text('The accessibility read failed.'))
+        .toBeAbsent()
+    }),
+  )
+
+  it.effect('keeps a long foreground app id in its title and both app actions in the Tools row', () =>
+    Effect.gen(function* () {
+      const longApp = 'com.example.a-very-long-bundle-identifier-for-a-foreground-application'
+      const s = yield* loaded(iosProps, detailOf('ios'))
+      s.subscription(Subscription.keyOf('foreground', ['thread-1', iosId]), DeviceWorkspaceMessage.ForegroundRead({ appId: longApp }))
+        .click(HtmlLocator.role('button', { name: 'Device tools' }))
+        .expect(Locator.attr('data-foreground-app', longApp))
+        .toExist()
+        .expect(Locator.attr('data-foreground-app', longApp))
+        .toHaveAttribute('title', longApp)
+        .expect(HtmlLocator.role('button', { name: 'Terminate' }))
+        .toExist()
+        .expect(HtmlLocator.role('button', { name: 'Relaunch' }))
+        .toExist()
+    }),
+  )
+
+  it.effect('emits one close request from the Close device panel menu item', () =>
+    Effect.gen(function* () {
+      const s = yield* loaded(iosProps, detailOf('ios'))
+      s.click(HtmlLocator.role('button', { name: 'More device actions' }))
+        .click(HtmlLocator.role('menuitem', { name: 'Close device panel' }))
+        .emitted(DeviceWorkspaceEvents.ClosePanelRequested())
+      s.expect(Locator.attr('data-menu-backdrop')).toBeAbsent()
+    }),
+  )
+
+  it.effect('removes the live bridge entry when the live view that filled it goes away', () =>
+    Effect.gen(function* () {
+      const first = yield* loaded(iosProps, detailOf('ios'))
+      const live = Scene.children(first.view, LiveScreen)[0]
+      const props = live?.props
+      const onInputControl = typeof props === 'object' && props !== null && 'onInputControl' in props ? props.onInputControl : null
+      const onPictureSource = typeof props === 'object' && props !== null && 'onPictureSource' in props ? props.onPictureSource : null
+      if (!isInputCallback(onInputControl) || !isPictureCallback(onPictureSource)) {
+        throw new Error('Expected the live and picture callbacks')
+      }
+      const canvasValue: unknown = {}
+      if (!isCanvas(canvasValue)) {
+        throw new Error('Expected a canvas stand-in')
+      }
+      onInputControl(testControl())
+      onPictureSource({ canvas: canvasValue, stream: 'h264', orientation: 'portrait' })
+      onPictureSource(null)
+      onInputControl(null)
+
+      const second = yield* loaded(iosProps, detailOf('ios'))
+      const secondProps = Scene.children(second.view, LiveScreen)[0]?.props
+      const nextInput = typeof secondProps === 'object' && secondProps !== null && 'onInputControl' in secondProps ? secondProps.onInputControl : null
+      const nextPicture = typeof secondProps === 'object' && secondProps !== null && 'onPictureSource' in secondProps ? secondProps.onPictureSource : null
+      expect(nextInput).not.toBe(onInputControl)
+      expect(nextPicture).not.toBe(onPictureSource)
     }),
   )
 })
