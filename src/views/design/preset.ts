@@ -52,6 +52,7 @@ const tokens = /* @__PURE__ */ define.tokens({
     4: '32px',
     5: '40px',
     6: '48px',
+    14: '56px',
   },
   radii: { px: '1px', xs: '2px', sm: '3px', md: '4px', lg: '6px', xl: '6px', full: '999px', round: '50%' },
   fonts: {

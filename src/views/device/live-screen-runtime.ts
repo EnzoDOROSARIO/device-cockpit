@@ -1,0 +1,1595 @@
+import { liveInputEventSupportedOn, releaseLiveViewerInput } from '../../domain/device-input.ts'
+import type { LiveInputAck, LiveInputBatch, LiveInputEvent, KeyModifiers, LiveKeyPress, LiveViewerInputState } from '../../domain/device-input.ts'
+import {
+  LIVE_DECODE_MAX_QUEUED_FRAMES,
+  LIVE_FIRST_PICTURE_TIMEOUT_MS,
+  LIVE_INPUT_BATCH_EVENTS,
+  LIVE_RETRY_DELAY_MAX_MS,
+  LIVE_RETRY_DELAY_MS,
+  LIVE_WAITING_PILL_DELAY_MS,
+  liveRenewalDelay,
+  rebeginLiveViewerInput,
+} from '../../domain/device-live-control.ts'
+import {
+  LIVE_ERROR_COULD_NOT_DISPLAY,
+  LIVE_ERROR_COULD_NOT_RECEIVE,
+  LIVE_ERROR_DEVICE_GONE,
+  LIVE_ERROR_NO_VIDEO,
+  LIVE_RETRY_CONNECTION_FAILED,
+  LIVE_RETRY_DECODER_RESTARTED,
+  LIVE_RETRY_STOPPED_RECEIVING,
+  LIVE_STREAM_FAILED_TEXT,
+  LIVE_WAITING_TEXT,
+  liveDecoderMessageText,
+  liveInputDisconnectedText,
+  liveLeaseEndedText,
+} from '../../domain/device-live-copy.ts'
+import { liveDisplayLayout, livePointerNormalised } from '../../domain/device-live-display.ts'
+import type { LiveDisplayLayout } from '../../domain/device-live-display.ts'
+import { liveKeyDownDecision, liveKeyUpDecision, livePasteEvents } from '../../domain/device-live-keyboard.ts'
+import type { LiveKeyDecision, LiveKeyInput } from '../../domain/device-live-keyboard.ts'
+import { decodeLiveFrameChunk } from '../../domain/device-live.ts'
+import type { LiveDecoderInfo, LiveFrame, LiveMedia, LiveScreenInfo, LiveTicket, LiveTicketRequest } from '../../domain/device-live.ts'
+import { asDeviceId } from '../../domain/device-values.ts'
+import type { DeviceOrientation, DevicePlatform } from '../../domain/device-values.ts'
+import type { LiveScreenState } from './live-screen-state.ts'
+import { initialLiveScreenState } from './live-screen-state.ts'
+
+export interface LivePictureSource {
+  readonly canvas: HTMLCanvasElement
+  readonly stream: LiveMedia
+  readonly orientation: DeviceOrientation
+}
+
+export interface LiveScreenInputControl {
+  readonly sendTouch: (events: ReadonlyArray<LiveInputEvent>) => void
+  readonly sendButton: (button: 'home' | 'back' | 'recents' | 'power') => void
+  readonly rotate: () => void
+  readonly reconnect: () => void
+}
+
+export interface LiveScreenRect {
+  readonly left: number
+  readonly top: number
+  readonly width: number
+  readonly height: number
+}
+
+export interface LiveScreenSurface {
+  readonly rect: () => LiveScreenRect
+  readonly focus: () => void
+  readonly setPointerCapture: (pointerId: number) => void
+  readonly releasePointerCapture: (pointerId: number) => void
+  readonly clear: () => void
+  readonly drawRaw: (image: CanvasImageSource, width: number, height: number) => void
+  readonly applyLayout: (layout: LiveDisplayLayout) => void
+}
+
+export interface LiveScreenScheduler {
+  readonly now: () => number
+  readonly setTimeout: (callback: () => void, milliseconds: number) => number
+  readonly clearTimeout: (handle: number) => void
+  readonly requestAnimationFrame: (callback: () => void) => number
+  readonly cancelAnimationFrame: (handle: number) => void
+}
+
+export interface LiveDecoderFrame {
+  readonly image: CanvasImageSource
+  readonly width: number
+  readonly height: number
+  readonly close: () => void
+}
+
+export interface LiveVideoDecoder {
+  readonly state: 'unconfigured' | 'configured' | 'closed'
+  readonly decodeQueueSize: number
+  readonly configure: (codec: string, description: Uint8Array | null) => void
+  readonly decode: (type: 'key' | 'delta', timestamp: number, data: Uint8Array) => void
+  readonly reset?: () => void
+  readonly close: () => void
+}
+
+export interface LiveDecoderFactory {
+  readonly available: boolean
+  readonly create: (handlers: { readonly output: (frame: LiveDecoderFrame) => void; readonly error: (error: unknown) => void }) => LiveVideoDecoder
+  readonly decodeJpeg: (payload: Uint8Array) => Promise<LiveDecoderFrame>
+}
+
+export interface LiveScreenRpc {
+  readonly requestTicket: (input: LiveTicketRequest) => Promise<LiveTicket>
+  readonly sendInput: (input: LiveInputBatch) => Promise<LiveInputAck>
+  readonly openStream: (ticket: string, signal: AbortSignal) => Promise<AsyncIterable<Uint8Array>>
+}
+
+export interface LiveScreenRuntimeOptions {
+  readonly threadId: string
+  readonly deviceId: string
+  readonly platform: DevicePlatform
+  readonly canvas: HTMLCanvasElement
+  readonly surface: LiveScreenSurface
+  readonly rpc: LiveScreenRpc
+  readonly decoder: LiveDecoderFactory
+  readonly scheduler: LiveScreenScheduler
+  readonly onState: (state: LiveScreenState) => void
+  readonly onPictureSource?: ((source: LivePictureSource | null) => void) | null
+  readonly onInputControl?: ((control: LiveScreenInputControl | null) => void) | null
+}
+
+export interface LiveScreenRuntimeUpdate {
+  readonly threadId?: string
+  readonly deviceId?: string
+  readonly platform?: DevicePlatform
+  readonly generation?: number
+  readonly onPictureSource?: ((source: LivePictureSource | null) => void) | null
+  readonly onInputControl?: ((control: LiveScreenInputControl | null) => void) | null
+}
+
+interface Connection {
+  readonly id: number
+  readonly ticket: LiveTicket
+  readonly media: LiveMedia
+  readonly abort: AbortController
+  readonly startedAt: number
+  screen: LiveScreenInfo | null
+  decoder: LiveVideoDecoder | null
+  decoderGeneration: number
+  needKey: boolean
+  closed: boolean
+  ended: boolean
+  nextTimestamp: number
+  pendingBytes: Uint8Array
+  pendingJpeg: Uint8Array | null
+  jpegInFlight: boolean
+}
+
+interface ActivePointer {
+  readonly pointerId: number
+  readonly x: number
+  readonly y: number
+  readonly pointerType: string
+}
+
+const tagOf = (error: unknown): string | null =>
+  typeof error === 'object' && error !== null && '_tag' in error && typeof error._tag === 'string' ? error._tag : null
+
+const reasonOf = (error: unknown): string | null =>
+  typeof error === 'object' && error !== null && 'reason' in error && typeof error.reason === 'string' ? error.reason : null
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : typeof error === 'string' ? error : '')
+
+const sameState = (left: LiveScreenState, right: LiveScreenState): boolean =>
+  left.phase === right.phase &&
+  left.hasPicture === right.hasPicture &&
+  left.error === right.error &&
+  left.retryDetail === right.retryDetail &&
+  left.waitingPill === right.waitingPill &&
+  left.inputPill === right.inputPill &&
+  left.inputConnected === right.inputConnected &&
+  left.orientation === right.orientation &&
+  left.media === right.media
+
+const modifiersOf = (event: LiveKeyInput): KeyModifiers => ({
+  alt: event.alt,
+  ctrl: event.ctrl,
+  meta: event.meta,
+  shift: event.shift,
+})
+
+const decodeBase64 = (value: string): Uint8Array => {
+  const binary = atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
+}
+
+export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
+  const scheduler = initial.scheduler
+  const canvas = initial.canvas
+  const surface = initial.surface
+  const rpc = initial.rpc
+  const decoderFactory = initial.decoder
+  let threadId = initial.threadId
+  let deviceId = initial.deviceId
+  let platform = initial.platform
+  let generation = 0
+  const onState = initial.onState
+  let onPictureSource = initial.onPictureSource ?? null
+  let onInputControl = initial.onInputControl ?? null
+
+  let disposed = false
+  let started = false
+  let visible = true
+  let epoch = 0
+  let nextConnectionId = 0
+  let nextConnectionTicketCall = 0
+  let viewportWidth = 0
+  let viewportHeight = 0
+  let preferredJpeg = !decoderFactory.available
+
+  let phase: LiveScreenState['phase'] = 'connecting'
+  let hasPicture = false
+  let errorMessage: string | null = null
+  let retryDetail: string | null = null
+  let waitingPill: string | null = null
+  let inputLost = false
+  let displayScreen: LiveScreenInfo | null = null
+  let orientation: DeviceOrientation | null = null
+  let media: LiveMedia | null = null
+
+  let activeConnection: Connection | null = null
+  let nextConnection: Connection | null = null
+  let activeTicketCall = 0
+  let nextTicketCall = 0
+  let renewalTimer: number | null = null
+  let retryTimer: number | null = null
+  let waitingTimer: number | null = null
+  let firstPictureTimer: number | null = null
+  let animationFrame: number | null = null
+
+  let activePointer: ActivePointer | null = null
+  let pressedKeys: ReadonlyArray<LiveKeyPress> = []
+  let pendingEvents: Array<LiveInputEvent> = []
+  let nextBatchSeq = 0
+  let retryDelayMs = LIVE_RETRY_DELAY_MS
+  let inFlightBatch: { readonly batchSeq: number; readonly connection: Connection } | null = null
+  let immediateFlush = false
+  let drainWaiters: Array<() => void> = []
+  let sourceReported: { readonly stream: LiveMedia; readonly orientation: DeviceOrientation } | null = null
+
+  const stateSnapshot = (): LiveScreenState => {
+    const active = activeConnection
+    const inputConnected = !disposed && visible && phase !== 'error' && active !== null && !active.ended && !inputLost && active.screen?.inputAvailable === true
+    const inputUnavailablePill =
+      phase !== 'error' && active !== null && !active.ended && active.screen !== null && !active.screen.inputAvailable && (phase === 'streaming' || hasPicture)
+        ? liveInputDisconnectedText(active.screen.inputUnavailableReason)
+        : null
+    const inputPill = inputLost && active !== null && !active.ended ? liveInputDisconnectedText(null) : inputUnavailablePill
+    return {
+      phase,
+      hasPicture,
+      error: errorMessage,
+      retryDetail,
+      waitingPill,
+      inputPill,
+      inputConnected,
+      orientation,
+      media,
+    }
+  }
+
+  let lastState = initialLiveScreenState
+  const publish = (): void => {
+    const next = stateSnapshot()
+    if (sameState(next, lastState)) {
+      return
+    }
+    lastState = next
+    onState(next)
+  }
+
+  const notifyPictureSource = (): void => {
+    if (onPictureSource === null) {
+      sourceReported = null
+      return
+    }
+    if (!hasPicture || phase === 'error' || disposed) {
+      if (sourceReported !== null) {
+        sourceReported = null
+        onPictureSource(null)
+      }
+      return
+    }
+    const currentMedia = media ?? 'h264'
+    const currentOrientation = orientation ?? 'portrait'
+    if (sourceReported !== null && sourceReported.stream === currentMedia && sourceReported.orientation === currentOrientation) {
+      return
+    }
+    sourceReported = { stream: currentMedia, orientation: currentOrientation }
+    onPictureSource({ canvas, stream: currentMedia, orientation: currentOrientation })
+  }
+
+  const clearTimer = (handle: number | null): null => {
+    if (handle !== null) {
+      scheduler.clearTimeout(handle)
+    }
+    return null
+  }
+
+  const clearWaitingTimer = (): void => {
+    waitingTimer = clearTimer(waitingTimer)
+  }
+
+  const cancelAnimationFrame = (): void => {
+    if (animationFrame !== null) {
+      scheduler.cancelAnimationFrame(animationFrame)
+      animationFrame = null
+    }
+  }
+
+  const clearAllTimers = (): void => {
+    renewalTimer = clearTimer(renewalTimer)
+    retryTimer = clearTimer(retryTimer)
+    waitingTimer = clearTimer(waitingTimer)
+    firstPictureTimer = clearTimer(firstPictureTimer)
+    cancelAnimationFrame()
+  }
+
+  const closeConnection = (connection: Connection): void => {
+    if (connection.closed) {
+      return
+    }
+    connection.closed = true
+    connection.decoderGeneration += 1
+    const decoder = connection.decoder
+    connection.decoder = null
+    if (decoder !== null) {
+      try {
+        decoder.close()
+      } catch {
+        void 0
+      }
+    }
+    connection.pendingJpeg = null
+    try {
+      connection.abort.abort()
+    } catch {
+      void 0
+    }
+    if (inFlightBatch !== null && inFlightBatch.connection === connection) {
+      inFlightBatch = null
+      immediateFlush = false
+      notifyDrained()
+    }
+  }
+
+  const closeAllConnections = (): void => {
+    if (activeConnection !== null) {
+      closeConnection(activeConnection)
+    }
+    if (nextConnection !== null) {
+      closeConnection(nextConnection)
+    }
+    activeConnection = null
+    nextConnection = null
+    activeTicketCall = 0
+    nextTicketCall = 0
+  }
+
+  const notifyDrained = (): void => {
+    if (inFlightBatch !== null || pendingEvents.length > 0) {
+      return
+    }
+    const waiters = drainWaiters
+    drainWaiters = []
+    for (const resolve of waiters) {
+      resolve()
+    }
+  }
+
+  const waitForInputDrain = (): Promise<void> => {
+    if (inFlightBatch === null && pendingEvents.length === 0) {
+      return Promise.resolve()
+    }
+    return new Promise(resolve => {
+      drainWaiters.push(resolve)
+    })
+  }
+
+  const clearPressedLocal = (): void => {
+    if (activePointer !== null) {
+      try {
+        surface.releasePointerCapture(activePointer.pointerId)
+      } catch {
+        void 0
+      }
+    }
+    activePointer = null
+    pressedKeys = []
+  }
+
+  const applyLayout = (): void => {
+    if (viewportWidth <= 0 || viewportHeight <= 0) {
+      return
+    }
+    surface.applyLayout(liveDisplayLayout(viewportWidth, viewportHeight, platform, displayScreen))
+  }
+
+  const resetWaitingPill = (): void => {
+    clearWaitingTimer()
+    waitingPill = null
+  }
+
+  const scheduleWaitingPill = (): void => {
+    clearWaitingTimer()
+    waitingPill = null
+    if (!hasPicture || !visible || disposed || phase === 'error') {
+      publish()
+      return
+    }
+    waitingTimer = scheduler.setTimeout(() => {
+      waitingTimer = null
+      if (phase === 'connecting' && hasPicture && visible && !disposed) {
+        waitingPill = LIVE_WAITING_TEXT
+        publish()
+      }
+    }, LIVE_WAITING_PILL_DELAY_MS)
+    publish()
+  }
+
+  const setWaitingPhase = (detail: string | null): void => {
+    phase = 'connecting'
+    errorMessage = null
+    retryDetail = detail
+    scheduleWaitingPill()
+  }
+
+  const clearFirstPictureTimeout = (): void => {
+    firstPictureTimer = clearTimer(firstPictureTimer)
+  }
+
+  const scheduleFirstPictureTimeout = (): void => {
+    clearFirstPictureTimeout()
+    if (hasPicture || !visible || disposed || phase === 'error') {
+      return
+    }
+    firstPictureTimer = scheduler.setTimeout(() => {
+      firstPictureTimer = null
+      if (!hasPicture && visible && !disposed && phase !== 'error') {
+        failFatal(LIVE_ERROR_NO_VIDEO)
+      }
+    }, LIVE_FIRST_PICTURE_TIMEOUT_MS)
+  }
+
+  const clearInputQueue = (): void => {
+    pendingEvents = []
+    immediateFlush = false
+    cancelAnimationFrame()
+    if (inFlightBatch !== null) {
+      inFlightBatch = null
+    }
+    notifyDrained()
+  }
+
+  const failFatal = (message: string): void => {
+    if (disposed) {
+      return
+    }
+    epoch += 1
+    clearAllTimers()
+    closeAllConnections()
+    clearInputQueue()
+    clearPressedLocal()
+    inputLost = false
+    phase = 'error'
+    errorMessage = message
+    retryDetail = null
+    waitingPill = null
+    hasPicture = false
+    try {
+      surface.clear()
+    } catch {
+      void 0
+    }
+    publish()
+    notifyPictureSource()
+  }
+
+  const inputIsConnected = (): boolean => stateSnapshot().inputConnected
+
+  const enqueueEvent = (event: LiveInputEvent): void => {
+    if (!liveInputEventSupportedOn(platform, event)) {
+      return
+    }
+    pendingEvents.push(event)
+    if (inFlightBatch === null) {
+      scheduleFlush()
+    }
+  }
+
+  const enqueueEvents = (events: ReadonlyArray<LiveInputEvent>): void => {
+    let added = false
+    for (const event of events) {
+      if (liveInputEventSupportedOn(platform, event)) {
+        pendingEvents.push(event)
+        added = true
+      }
+    }
+    if (added && inFlightBatch === null) {
+      scheduleFlush()
+    }
+  }
+
+  const scheduleFlush = (): void => {
+    if (animationFrame !== null || inFlightBatch !== null || disposed) {
+      return
+    }
+    animationFrame = scheduler.requestAnimationFrame(() => {
+      animationFrame = null
+      pumpInput()
+    })
+  }
+
+  const pumpImmediate = (): void => {
+    immediateFlush = true
+    cancelAnimationFrame()
+    pumpInput()
+  }
+
+  const pumpInput = (): void => {
+    if (disposed || inFlightBatch !== null || pendingEvents.length === 0) {
+      notifyDrained()
+      return
+    }
+    const connection = activeConnection
+    if (connection === null || connection.ended || !visible) {
+      return
+    }
+    const events = pendingEvents.splice(0, LIVE_INPUT_BATCH_EVENTS)
+    const batchSeq = nextBatchSeq
+    nextBatchSeq += 1
+    const batch: LiveInputBatch = { viewerId: connection.ticket.viewerId, batchSeq, events }
+    inFlightBatch = { batchSeq, connection }
+    rpc.sendInput(batch).then(
+      () => {
+        if (inFlightBatch !== null && inFlightBatch.batchSeq === batchSeq) {
+          inFlightBatch = null
+          if (immediateFlush && !disposed) {
+            immediateFlush = false
+            pumpInput()
+          } else if (pendingEvents.length > 0 && visible && !disposed) {
+            scheduleFlush()
+          } else {
+            notifyDrained()
+          }
+        }
+      },
+      (error: unknown) => {
+        void error
+        if (inFlightBatch === null || inFlightBatch.batchSeq !== batchSeq) {
+          return
+        }
+        inFlightBatch = null
+        if (disposed) {
+          notifyDrained()
+          return
+        }
+        if (connection !== activeConnection) {
+          if (immediateFlush) {
+            immediateFlush = false
+            pumpInput()
+          } else if (pendingEvents.length > 0) {
+            scheduleFlush()
+          } else {
+            notifyDrained()
+          }
+          return
+        }
+        const reason = reasonOf(error)
+        if (reason !== 'stale-batch') {
+          inputLost = true
+          clearPressedLocal()
+          pendingEvents = []
+          immediateFlush = false
+          publish()
+          if (activeConnection !== null && nextConnection === null && nextTicketCall === 0) {
+            startNextConnection()
+          }
+        }
+        if (pendingEvents.length > 0 && visible && !disposed) {
+          if (immediateFlush) {
+            immediateFlush = false
+            pumpInput()
+          } else {
+            scheduleFlush()
+          }
+        } else {
+          notifyDrained()
+        }
+      },
+    )
+  }
+
+  const takeRetryDelay = (): number => {
+    const delay = retryDelayMs
+    retryDelayMs = Math.min(LIVE_RETRY_DELAY_MAX_MS, retryDelayMs * 2)
+    return delay
+  }
+
+  const scheduleRetry = (): void => {
+    if (retryTimer !== null || disposed || !visible || phase === 'error') {
+      return
+    }
+    const delay = takeRetryDelay()
+    retryTimer = scheduler.setTimeout(() => {
+      retryTimer = null
+      if (!disposed && visible && phase !== 'error' && activeConnection === null && nextConnection === null) {
+        startActiveConnection()
+      }
+    }, delay)
+  }
+
+  const scheduleRenewalRetry = (): void => {
+    if (renewalTimer !== null || disposed || !visible || phase === 'error') {
+      return
+    }
+    const delay = takeRetryDelay()
+    renewalTimer = scheduler.setTimeout(() => {
+      renewalTimer = null
+      if (disposed || !visible || phase === 'error') {
+        return
+      }
+      if (activeConnection !== null && !activeConnection.ended) {
+        if (nextConnection === null && nextTicketCall === 0) {
+          startNextConnection()
+        }
+      } else if (nextConnection === null) {
+        startActiveConnection()
+      }
+    }, delay)
+  }
+
+  const scheduleRenewal = (connection: Connection): void => {
+    clearTimer(renewalTimer)
+    renewalTimer = null
+    if (!visible || disposed || phase === 'error') {
+      return
+    }
+    const elapsed = Math.max(0, scheduler.now() - connection.startedAt)
+    const delay = Math.max(0, liveRenewalDelay(connection.ticket.maxStreamMs) - elapsed)
+    renewalTimer = scheduler.setTimeout(() => {
+      renewalTimer = null
+      if (disposed || !visible || phase === 'error') {
+        return
+      }
+      if (activeConnection === connection && nextConnection === null) {
+        startNextConnection()
+      }
+    }, delay)
+  }
+
+  const handleTicketFailure = (error: unknown, purpose: 'active' | 'next'): void => {
+    const tag = tagOf(error)
+    const reason = reasonOf(error)
+    if (tag === 'DeviceNotOpen' || (tag === 'LiveTicketRefused' && (reason === 'not-open' || reason === 'ended'))) {
+      failFatal(LIVE_ERROR_DEVICE_GONE)
+      return
+    }
+    if (tag === 'DevicesOff' || tag === 'DeviceCockpitPersonOnly') {
+      failFatal(LIVE_STREAM_FAILED_TEXT)
+      return
+    }
+    if (purpose === 'active') {
+      setWaitingPhase(LIVE_RETRY_CONNECTION_FAILED)
+      scheduleRetry()
+    } else if (activeConnection !== null && !activeConnection.ended) {
+      scheduleRenewalRetry()
+    } else {
+      setWaitingPhase(LIVE_RETRY_CONNECTION_FAILED)
+      scheduleRetry()
+    }
+  }
+
+  const handleScreenFrame = (connection: Connection, screen: LiveScreenInfo): void => {
+    if (connection.closed) {
+      return
+    }
+    const previousInputAvailable = connection === activeConnection ? (connection.screen?.inputAvailable ?? false) : false
+    connection.screen = screen
+    if (connection !== activeConnection) {
+      return
+    }
+    displayScreen = screen
+    orientation = screen.orientation
+    media = connection.media
+    applyLayout()
+    if (previousInputAvailable && !screen.inputAvailable) {
+      releasePressed(true)
+    }
+    publish()
+    notifyPictureSource()
+  }
+
+  const presentFrame = (connection: Connection, frame: LiveDecoderFrame): void => {
+    if (connection.closed || connection !== activeConnection) {
+      return
+    }
+    try {
+      surface.drawRaw(frame.image, frame.width, frame.height)
+    } catch {
+      failFatal(LIVE_ERROR_COULD_NOT_DISPLAY)
+      return
+    }
+    if (!hasPicture) {
+      hasPicture = true
+      clearFirstPictureTimeout()
+    }
+    retryDelayMs = LIVE_RETRY_DELAY_MS
+    phase = 'streaming'
+    errorMessage = null
+    retryDetail = null
+    resetWaitingPill()
+    publish()
+    notifyPictureSource()
+  }
+
+  const scheduleJpegPump = (connection: Connection): void => {
+    if (connection.closed || connection.jpegInFlight || connection.pendingJpeg === null) {
+      return
+    }
+    const payload = connection.pendingJpeg
+    connection.pendingJpeg = null
+    connection.jpegInFlight = true
+    decoderFactory.decodeJpeg(payload).then(
+      frame => {
+        connection.jpegInFlight = false
+        try {
+          if (!connection.closed && (connection === activeConnection || connection === nextConnection)) {
+            if (connection === nextConnection) {
+              promoteConnection(connection)
+            }
+            if (connection === activeConnection) {
+              presentFrame(connection, frame)
+            }
+          }
+        } finally {
+          try {
+            frame.close()
+          } catch {
+            void 0
+          }
+        }
+        if (!connection.closed && connection.pendingJpeg !== null) {
+          scheduleJpegPump(connection)
+        }
+      },
+      () => {
+        connection.jpegInFlight = false
+        if (connection.closed) {
+          return
+        }
+        if (connection.media === 'h264') {
+          return
+        }
+        if (connection === nextConnection) {
+          closeConnection(connection)
+          nextConnection = null
+          if (activeConnection !== null && !activeConnection.ended) {
+            scheduleRenewalRetry()
+          } else {
+            setWaitingPhase(LIVE_RETRY_CONNECTION_FAILED)
+            scheduleRetry()
+          }
+          return
+        }
+        if (connection === activeConnection) {
+          failFatal(LIVE_ERROR_COULD_NOT_RECEIVE)
+        }
+      },
+    )
+  }
+
+  const handleJpegFrame = (connection: Connection, payload: Uint8Array): void => {
+    if (connection.closed) {
+      return
+    }
+    connection.pendingJpeg = payload
+    scheduleJpegPump(connection)
+  }
+
+  const handleDecoderError = (connection: Connection, error: unknown): void => {
+    if (connection.closed) {
+      return
+    }
+    const message = messageOf(error)
+    if (connection.media !== 'h264' || preferredJpeg) {
+      if (connection === activeConnection) {
+        failFatal(message === '' ? LIVE_ERROR_COULD_NOT_RECEIVE : liveDecoderMessageText(message))
+      } else if (connection === nextConnection) {
+        closeConnection(connection)
+        nextConnection = null
+        if (activeConnection !== null && !activeConnection.ended) {
+          scheduleRenewalRetry()
+        } else {
+          setWaitingPhase(LIVE_RETRY_CONNECTION_FAILED)
+          scheduleRetry()
+        }
+      }
+      return
+    }
+    preferredJpeg = true
+    if (connection === nextConnection) {
+      closeConnection(connection)
+      nextConnection = null
+      if (activeConnection !== null && !activeConnection.ended) {
+        scheduleRenewalRetry()
+      } else {
+        setWaitingPhase(LIVE_RETRY_DECODER_RESTARTED)
+        startActiveConnection()
+      }
+      return
+    }
+    if (connection === activeConnection) {
+      closeConnection(connection)
+      activeConnection = null
+      clearPressedLocal()
+      clearInputQueue()
+      inputLost = false
+      setWaitingPhase(LIVE_RETRY_DECODER_RESTARTED)
+      startActiveConnection()
+    }
+  }
+
+  const configureDecoder = (connection: Connection, info: LiveDecoderInfo): void => {
+    if (connection.closed) {
+      return
+    }
+    const previous = connection.decoder
+    connection.decoder = null
+    connection.decoderGeneration += 1
+    if (previous !== null) {
+      try {
+        previous.close()
+      } catch {
+        void 0
+      }
+    }
+    if (!decoderFactory.available) {
+      if (connection.media === 'h264') {
+        handleDecoderError(connection, new Error('WebCodecs unavailable'))
+      }
+      return
+    }
+    const decoderGeneration = connection.decoderGeneration
+    let created: LiveVideoDecoder | null = null
+    try {
+      const decoder = decoderFactory.create({
+        output: frame => {
+          if (connection.closed || connection.decoderGeneration !== decoderGeneration) {
+            try {
+              frame.close()
+            } catch {
+              void 0
+            }
+            return
+          }
+          try {
+            if (connection === nextConnection) {
+              promoteConnection(connection)
+            }
+            if (connection === activeConnection) {
+              presentFrame(connection, frame)
+            }
+          } finally {
+            try {
+              frame.close()
+            } catch {
+              void 0
+            }
+          }
+        },
+        error: error => {
+          if (connection.closed || connection.decoderGeneration !== decoderGeneration) {
+            return
+          }
+          handleDecoderError(connection, error)
+        },
+      })
+      created = decoder
+      const description = info.description === undefined ? null : decodeBase64(info.description)
+      decoder.configure(info.codec, description)
+      connection.decoder = decoder
+      connection.needKey = true
+    } catch (error) {
+      if (created !== null) {
+        try {
+          created.close()
+        } catch {
+          void 0
+        }
+      }
+      handleDecoderError(connection, error)
+    }
+  }
+
+  const handleH264Frame = (connection: Connection, frame: Extract<LiveFrame, { readonly _tag: 'key' | 'delta' }>): void => {
+    if (connection.closed) {
+      return
+    }
+    const decoder = connection.decoder
+    if (decoder === null || decoder.state !== 'configured') {
+      return
+    }
+    if (frame._tag === 'delta' && connection.needKey) {
+      return
+    }
+    if (decoder.decodeQueueSize >= LIVE_DECODE_MAX_QUEUED_FRAMES) {
+      let reset = false
+      if (typeof decoder.reset === 'function') {
+        try {
+          decoder.reset()
+          reset = true
+        } catch {
+          reset = false
+        }
+      }
+      connection.needKey = true
+      if (!reset || frame._tag !== 'key') {
+        return
+      }
+    }
+    try {
+      if (frame._tag === 'key') {
+        decoder.decode('key', connection.nextTimestamp, frame.payload)
+        connection.needKey = false
+      } else {
+        decoder.decode('delta', connection.nextTimestamp, frame.payload)
+      }
+      connection.nextTimestamp += 16_667
+    } catch (error) {
+      handleDecoderError(connection, error)
+    }
+  }
+
+  const promoteConnection = (connection: Connection): void => {
+    if (connection.closed || connection !== nextConnection) {
+      return
+    }
+    const previous = activeConnection
+    nextConnection = null
+    activeConnection = connection
+    inputLost = false
+    if (connection.screen !== null) {
+      displayScreen = connection.screen
+      orientation = connection.screen.orientation
+    }
+    media = connection.media
+    applyLayout()
+    const held = currentViewerState()
+    const rebegin = rebeginLiveViewerInput(held)
+    if (previous !== null && previous !== connection) {
+      closeConnection(previous)
+    }
+    if (rebegin.events.length > 0 && connection.screen?.inputAvailable !== false) {
+      enqueueEvents(rebegin.events)
+      pumpImmediate()
+    }
+    scheduleRenewal(connection)
+    publish()
+  }
+
+  const readConnection = async (connection: Connection, chunks: AsyncIterable<Uint8Array>, readEpoch: number): Promise<void> => {
+    try {
+      for await (const chunk of chunks) {
+        if (connection.closed || disposed || readEpoch !== epoch) {
+          return
+        }
+        const step = decodeLiveFrameChunk(connection.pendingBytes, chunk)
+        connection.pendingBytes = step.rest
+        if (step.error !== null) {
+          handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED)
+          return
+        }
+        for (const frame of step.frames) {
+          if (connection.closed || disposed || readEpoch !== epoch) {
+            return
+          }
+          handleFrame(connection, frame)
+        }
+      }
+      if (!connection.closed && !connection.ended && !disposed && readEpoch === epoch) {
+        handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED)
+      }
+    } catch {
+      if (!connection.closed && !connection.ended && !disposed && readEpoch === epoch) {
+        handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED)
+      }
+    }
+  }
+
+  const handleFrame = (connection: Connection, frame: LiveFrame): void => {
+    switch (frame._tag) {
+      case 'screen':
+        handleScreenFrame(connection, frame.screen)
+        break
+      case 'decoder':
+        if (connection.media === 'h264') {
+          configureDecoder(connection, frame.decoder)
+        }
+        break
+      case 'key':
+      case 'delta':
+        if (connection.media === 'h264') {
+          handleH264Frame(connection, frame)
+        }
+        break
+      case 'jpeg':
+        handleJpegFrame(connection, frame.payload)
+        break
+      case 'end':
+        handleEndFrame(connection, frame.reason)
+        break
+    }
+  }
+
+  const handleConnectionFailure = (connection: Connection, detail: string): void => {
+    if (connection.closed || disposed) {
+      return
+    }
+    if (connection === nextConnection) {
+      closeConnection(connection)
+      nextConnection = null
+      if (activeConnection !== null && !activeConnection.ended) {
+        scheduleRenewalRetry()
+      } else {
+        setWaitingPhase(detail)
+        scheduleRetry()
+      }
+      return
+    }
+    if (connection === activeConnection) {
+      closeConnection(connection)
+      activeConnection = null
+      clearPressedLocal()
+      clearInputQueue()
+      inputLost = false
+      setWaitingPhase(detail)
+      if (nextConnection === null) {
+        scheduleRetry()
+      }
+    }
+  }
+
+  const handleEndFrame = (connection: Connection, reason: string): void => {
+    if (connection.closed) {
+      return
+    }
+    connection.ended = true
+    if (reason === 'device-closed' || reason === 'devices-off') {
+      failFatal(liveLeaseEndedText(reason))
+      return
+    }
+    if (connection === nextConnection) {
+      if (reason === 'max-lifetime' || reason === 'stream-failed') {
+        handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED)
+      } else {
+        closeConnection(connection)
+        nextConnection = null
+        if (activeConnection !== null && !activeConnection.ended) {
+          scheduleRenewalRetry()
+        } else {
+          setWaitingPhase(LIVE_RETRY_CONNECTION_FAILED)
+          scheduleRetry()
+        }
+      }
+      return
+    }
+    if (connection !== activeConnection) {
+      closeConnection(connection)
+      return
+    }
+    if (reason === 'max-lifetime') {
+      closeConnection(connection)
+      activeConnection = null
+      clearPressedLocal()
+      clearInputQueue()
+      inputLost = false
+      if (nextConnection === null) {
+        if (hasPicture) {
+          publish()
+          startActiveConnection()
+        } else {
+          setWaitingPhase(LIVE_RETRY_STOPPED_RECEIVING)
+          scheduleRetry()
+        }
+      } else {
+        publish()
+      }
+      return
+    }
+    handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED)
+  }
+
+  const openConnection = (ticket: LiveTicket, connectionMedia: LiveMedia, purpose: 'active' | 'next', readEpoch: number): void => {
+    if (disposed || readEpoch !== epoch) {
+      return
+    }
+    const connection: Connection = {
+      id: nextConnectionId,
+      ticket,
+      media: connectionMedia,
+      abort: new AbortController(),
+      startedAt: scheduler.now(),
+      screen: null,
+      decoder: null,
+      decoderGeneration: 0,
+      needKey: true,
+      closed: false,
+      ended: false,
+      nextTimestamp: 0,
+      pendingBytes: new Uint8Array(0),
+      pendingJpeg: null,
+      jpegInFlight: false,
+    }
+    nextConnectionId += 1
+    if (purpose === 'active') {
+      activeConnection = connection
+      inputLost = false
+      scheduleRenewal(connection)
+    } else {
+      nextConnection = connection
+    }
+    rpc.openStream(ticket.ticket, connection.abort.signal).then(
+      chunks => {
+        if (connection.closed || disposed || readEpoch !== epoch) {
+          return
+        }
+        void readConnection(connection, chunks, readEpoch)
+      },
+      () => {
+        if (connection.closed || disposed || readEpoch !== epoch) {
+          return
+        }
+        handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED)
+      },
+    )
+  }
+
+  const startActiveConnection = (): void => {
+    if (disposed || !visible || phase === 'error' || activeConnection !== null || nextConnection !== null || activeTicketCall !== 0) {
+      return
+    }
+    const readEpoch = epoch
+    const call = ++nextConnectionTicketCall
+    activeTicketCall = call
+    const requestedMedia: LiveMedia = preferredJpeg ? 'jpeg' : 'h264'
+    rpc.requestTicket({ threadId, deviceId: asDeviceId(deviceId), media: requestedMedia }).then(
+      ticket => {
+        if (activeTicketCall === call) {
+          activeTicketCall = 0
+        }
+        if (disposed || readEpoch !== epoch || !visible || phase === 'error' || activeConnection !== null) {
+          return
+        }
+        openConnection(ticket, requestedMedia, 'active', readEpoch)
+      },
+      (error: unknown) => {
+        if (activeTicketCall === call) {
+          activeTicketCall = 0
+        }
+        if (disposed || readEpoch !== epoch || !visible || phase === 'error') {
+          return
+        }
+        handleTicketFailure(error, 'active')
+      },
+    )
+  }
+
+  const startNextConnection = (): void => {
+    if (disposed || !visible || phase === 'error' || nextConnection !== null || nextTicketCall !== 0) {
+      return
+    }
+    const readEpoch = epoch
+    const call = ++nextConnectionTicketCall
+    nextTicketCall = call
+    const requestedMedia: LiveMedia = preferredJpeg ? 'jpeg' : 'h264'
+    rpc.requestTicket({ threadId, deviceId: asDeviceId(deviceId), media: requestedMedia }).then(
+      ticket => {
+        if (nextTicketCall === call) {
+          nextTicketCall = 0
+        }
+        if (disposed || readEpoch !== epoch || !visible || phase === 'error') {
+          return
+        }
+        if (nextConnection !== null) {
+          return
+        }
+        if (activeConnection === null || activeConnection.ended) {
+          openConnection(ticket, requestedMedia, 'active', readEpoch)
+        } else {
+          openConnection(ticket, requestedMedia, 'next', readEpoch)
+        }
+      },
+      (error: unknown) => {
+        if (nextTicketCall === call) {
+          nextTicketCall = 0
+        }
+        if (disposed || readEpoch !== epoch || !visible || phase === 'error') {
+          return
+        }
+        handleTicketFailure(error, 'next')
+      },
+    )
+  }
+
+  const currentViewerState = (): LiveViewerInputState => ({
+    activePointer: activePointer === null ? null : { x: activePointer.x, y: activePointer.y },
+    pressedKeys: [...pressedKeys],
+    lastBatchSeq: null,
+  })
+
+  const releasePressed = (allowWhileUnavailable = false): void => {
+    const released = releaseLiveViewerInput(currentViewerState())
+    if (released.events.length === 0) {
+      return
+    }
+    const connection = activeConnection
+    const canSend = connection !== null && !connection.ended && visible && !disposed
+    if (activePointer !== null) {
+      try {
+        surface.releasePointerCapture(activePointer.pointerId)
+      } catch {
+        void 0
+      }
+    }
+    activePointer = null
+    pressedKeys = []
+    if (!canSend) {
+      return
+    }
+    const unavailable = !inputIsConnected()
+    if (unavailable && !allowWhileUnavailable) {
+      const active = activeConnection
+      if (active !== null && active.screen !== null && !active.screen.inputAvailable) {
+        return
+      }
+    }
+    for (const event of released.events) {
+      if (liveInputEventSupportedOn(platform, event)) {
+        pendingEvents.push(event)
+      }
+    }
+    pumpImmediate()
+  }
+
+  const addPressedKey = (event: LiveKeyInput): void => {
+    const press: LiveKeyPress = { code: event.code, key: event.key, modifiers: modifiersOf(event) }
+    pressedKeys = [...pressedKeys.filter(existing => existing.code !== event.code), press]
+  }
+
+  const removePressedKey = (code: string): void => {
+    pressedKeys = pressedKeys.filter(existing => existing.code !== code)
+  }
+
+  const inputControl: LiveScreenInputControl = {
+    sendTouch: events => {
+      if (!inputIsConnected()) {
+        return
+      }
+      for (const event of events) {
+        if (event._tag === 'pointer') {
+          enqueueEvent({ _tag: 'pointer', action: event.action, x: Math.min(1, Math.max(0, event.x)), y: Math.min(1, Math.max(0, event.y)) })
+        } else {
+          enqueueEvent(event)
+        }
+      }
+    },
+    sendButton: button => {
+      if (inputIsConnected()) {
+        enqueueEvent({ _tag: 'button', button })
+      }
+    },
+    rotate: () => {
+      if (inputIsConnected()) {
+        enqueueEvent({ _tag: 'rotate' })
+      }
+    },
+    reconnect: () => {
+      restart()
+    },
+  }
+
+  const runtime = {
+    start: (): void => {
+      if (started || disposed) {
+        return
+      }
+      started = true
+      if (!visible) {
+        publish()
+        return
+      }
+      phase = 'connecting'
+      retryDetail = null
+      publish()
+      scheduleFirstPictureTimeout()
+      startActiveConnection()
+    },
+    setVisible: (nextVisible: boolean): void => {
+      if (disposed) {
+        return
+      }
+      if (nextVisible === visible) {
+        if (nextVisible && started) {
+          runtime.start()
+        }
+        return
+      }
+      if (!nextVisible) {
+        visible = false
+        epoch += 1
+        clearAllTimers()
+        resetWaitingPill()
+        clearInputQueue()
+        clearPressedLocal()
+        inputLost = false
+        closeAllConnections()
+        if (started && phase !== 'error') {
+          phase = 'connecting'
+          retryDetail = null
+          resetWaitingPill()
+          publish()
+          notifyPictureSource()
+        }
+        return
+      }
+      visible = true
+      if (!started) {
+        return
+      }
+      if (phase === 'error') {
+        publish()
+        return
+      }
+      retryDelayMs = LIVE_RETRY_DELAY_MS
+      phase = 'connecting'
+      retryDetail = null
+      resetWaitingPill()
+      scheduleWaitingPill()
+      if (!hasPicture) {
+        scheduleFirstPictureTimeout()
+      }
+      publish()
+      startActiveConnection()
+    },
+    setViewport: (width: number, height: number): void => {
+      viewportWidth = Math.max(0, width)
+      viewportHeight = Math.max(0, height)
+      applyLayout()
+    },
+    update: (next: LiveScreenRuntimeUpdate): void => {
+      if (next.onPictureSource !== undefined && next.onPictureSource !== onPictureSource) {
+        if (onPictureSource !== null) {
+          onPictureSource(null)
+        }
+        onPictureSource = next.onPictureSource
+        sourceReported = null
+        notifyPictureSource()
+      }
+      if (next.onInputControl !== undefined && next.onInputControl !== onInputControl) {
+        if (onInputControl !== null) {
+          onInputControl(null)
+        }
+        onInputControl = next.onInputControl
+        if (onInputControl !== null) {
+          onInputControl(inputControl)
+        }
+      }
+      const identityChanged =
+        (next.threadId !== undefined && next.threadId !== threadId) ||
+        (next.deviceId !== undefined && next.deviceId !== deviceId) ||
+        (next.platform !== undefined && next.platform !== platform) ||
+        (next.generation !== undefined && next.generation !== generation)
+      if (next.threadId !== undefined) {
+        threadId = next.threadId
+      }
+      if (next.deviceId !== undefined) {
+        deviceId = next.deviceId
+      }
+      if (next.platform !== undefined) {
+        platform = next.platform
+      }
+      if (next.generation !== undefined) {
+        generation = next.generation
+      }
+      if (identityChanged) {
+        restart()
+      }
+    },
+    keyDown: (event: LiveKeyInput): { readonly preventDefault: boolean } => {
+      const decision: LiveKeyDecision = liveKeyDownDecision(platform, event)
+      if (!inputIsConnected()) {
+        return { preventDefault: false }
+      }
+      if (decision.events.length > 0) {
+        for (const liveEvent of decision.events) {
+          if (liveEvent._tag === 'key' && liveEvent.action === 'down') {
+            addPressedKey(event)
+          }
+          enqueueEvent(liveEvent)
+        }
+      }
+      return { preventDefault: decision.preventDefault }
+    },
+    keyUp: (event: LiveKeyInput): { readonly preventDefault: boolean } => {
+      const decision = liveKeyUpDecision(platform, event)
+      const held = pressedKeys.some(press => press.code === event.code)
+      if (!inputIsConnected()) {
+        removePressedKey(event.code)
+        return { preventDefault: false }
+      }
+      if (held && decision.events.length > 0) {
+        enqueueEvents(decision.events)
+      }
+      removePressedKey(event.code)
+      return { preventDefault: decision.preventDefault }
+    },
+    paste: (text: string): void => {
+      if (!inputIsConnected()) {
+        return
+      }
+      const events = livePasteEvents(platform, text)
+      if (events.length > 0) {
+        enqueueEvents(events)
+      }
+    },
+    pointerDown: (input: {
+      readonly pointerId: number
+      readonly button: number
+      readonly clientX: number
+      readonly clientY: number
+      readonly pointerType: string
+    }): boolean => {
+      if (input.button !== 0) {
+        return false
+      }
+      surface.focus()
+      if (activePointer !== null || !inputIsConnected()) {
+        return false
+      }
+      const point = livePointerNormalised(input.clientX, input.clientY, surface.rect())
+      activePointer = { pointerId: input.pointerId, x: point.x, y: point.y, pointerType: input.pointerType }
+      try {
+        surface.setPointerCapture(input.pointerId)
+      } catch {
+        void 0
+      }
+      enqueueEvent({ _tag: 'pointer', action: 'begin', x: point.x, y: point.y })
+      return true
+    },
+    pointerMove: (input: { readonly pointerId: number; readonly clientX: number; readonly clientY: number }): boolean => {
+      if (activePointer === null || activePointer.pointerId !== input.pointerId || !inputIsConnected()) {
+        return false
+      }
+      const point = livePointerNormalised(input.clientX, input.clientY, surface.rect())
+      activePointer = { ...activePointer, x: point.x, y: point.y }
+      enqueueEvent({ _tag: 'pointer', action: 'move', x: point.x, y: point.y })
+      return true
+    },
+    pointerUp: (input: { readonly pointerId: number; readonly clientX: number; readonly clientY: number }): boolean => {
+      if (activePointer === null || activePointer.pointerId !== input.pointerId) {
+        return false
+      }
+      const point = livePointerNormalised(input.clientX, input.clientY, surface.rect())
+      const pointer = activePointer
+      activePointer = null
+      try {
+        surface.releasePointerCapture(pointer.pointerId)
+      } catch {
+        void 0
+      }
+      if (!inputIsConnected()) {
+        return false
+      }
+      enqueueEvent({ _tag: 'pointer', action: 'end', x: point.x, y: point.y })
+      return true
+    },
+    pointerCancel: (input: { readonly pointerId: number }): boolean => {
+      if (activePointer === null || activePointer.pointerId !== input.pointerId) {
+        return false
+      }
+      const pointer = activePointer
+      activePointer = null
+      try {
+        surface.releasePointerCapture(pointer.pointerId)
+      } catch {
+        void 0
+      }
+      if (inputIsConnected()) {
+        enqueueEvent({ _tag: 'pointer', action: 'end', x: pointer.x, y: pointer.y })
+      }
+      return true
+    },
+    lostPointerCapture: (input: { readonly pointerId: number }): boolean => {
+      if (activePointer === null || activePointer.pointerId !== input.pointerId) {
+        return false
+      }
+      const pointer = activePointer
+      activePointer = null
+      if (inputIsConnected()) {
+        enqueueEvent({ _tag: 'pointer', action: 'end', x: pointer.x, y: pointer.y })
+      }
+      return true
+    },
+    blur: (): void => {
+      releasePressed()
+      activePointer = null
+    },
+    windowBlur: (): void => {
+      releasePressed()
+      activePointer = null
+    },
+    sendTouch: inputControl.sendTouch,
+    sendButton: inputControl.sendButton,
+    rotate: inputControl.rotate,
+    reconnect: () => restart(),
+    dispose: async (): Promise<void> => {
+      if (disposed) {
+        return
+      }
+      const connection = activeConnection
+      if (connection !== null && !connection.ended && (activePointer !== null || pressedKeys.length > 0)) {
+        releasePressed(true)
+        let timeoutHandle: number | null = null
+        await Promise.race([
+          waitForInputDrain(),
+          new Promise<void>(resolve => {
+            timeoutHandle = scheduler.setTimeout(resolve, 500)
+          }),
+        ])
+        if (timeoutHandle !== null) {
+          scheduler.clearTimeout(timeoutHandle)
+        }
+      }
+      epoch += 1
+      clearAllTimers()
+      closeAllConnections()
+      clearInputQueue()
+      clearPressedLocal()
+      disposed = true
+      const oldPicture = onPictureSource
+      onPictureSource = null
+      sourceReported = null
+      if (oldPicture !== null) {
+        oldPicture(null)
+      }
+      const oldInput = onInputControl
+      onInputControl = null
+      if (oldInput !== null) {
+        oldInput(null)
+      }
+    },
+  }
+
+  const restart = (): void => {
+    if (disposed) {
+      return
+    }
+    epoch += 1
+    clearAllTimers()
+    clearInputQueue()
+    clearPressedLocal()
+    closeAllConnections()
+    preferredJpeg = !decoderFactory.available
+    retryDelayMs = LIVE_RETRY_DELAY_MS
+    phase = 'connecting'
+    hasPicture = false
+    errorMessage = null
+    retryDetail = null
+    waitingPill = null
+    inputLost = false
+    displayScreen = null
+    orientation = null
+    media = null
+    try {
+      surface.clear()
+    } catch {
+      void 0
+    }
+    publish()
+    notifyPictureSource()
+    if (started && visible) {
+      scheduleFirstPictureTimeout()
+      startActiveConnection()
+    }
+  }
+
+  if (onInputControl !== null) {
+    onInputControl(inputControl)
+  }
+
+  return runtime
+}
+
+export type LiveScreenRuntime = ReturnType<typeof createLiveScreenRuntime>

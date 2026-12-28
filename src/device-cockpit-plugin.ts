@@ -3,6 +3,7 @@ import { whenLoaded } from '@notrecode/kernel/when-loaded'
 import { exposeTools } from '@notrecode/runtime-contracts/exposure'
 import { contributeHttpStream } from '@notrecode/runtime-contracts/http-streams'
 import { contributeUi } from '@notrecode/runtime-contracts/ui'
+import type { UiContribution } from '@notrecode/runtime-contracts/ui'
 import { serveUiFolder } from '@notrecode/runtime-contracts/ui-host'
 import { Context, Effect, Layer } from 'effect'
 import { deviceAgentOperations } from './contracts/device-agent-operations.ts'
@@ -18,6 +19,7 @@ import { deviceCockpitUiContributions } from './ui-metadata.ts'
 
 export interface DeviceCockpitPluginOptions<E = never, R = never> {
   readonly deviceServiceLayer: Layer.Layer<DeviceService, E, R>
+  readonly extraUiContributions?: ReadonlyArray<UiContribution>
 }
 
 export const buildDeviceCockpitPlugin = <E = never, R = never>(options: DeviceCockpitPluginOptions<E, R>) =>
@@ -56,7 +58,7 @@ export const buildDeviceCockpitPlugin = <E = never, R = never>(options: DeviceCo
           ],
         }),
         yield* serveUiFolder({ plugin: deviceCockpitPluginId, root: import.meta.dirname }),
-        contributeUi({ plugin: deviceCockpitPluginId, entries: deviceCockpitUiContributions }),
+        contributeUi({ plugin: deviceCockpitPluginId, entries: [...deviceCockpitUiContributions, ...(options.extraUiContributions ?? [])] }),
       ]
     }),
   })

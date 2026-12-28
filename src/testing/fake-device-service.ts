@@ -26,7 +26,7 @@ import { offDeviceServiceStatus } from '../domain/device-service.ts'
 import type { DeviceCockpitState, DevicePlatforms, DeviceSession } from '../domain/device-state.ts'
 import { initialDeviceCockpitState, offPlatforms } from '../domain/device-state.ts'
 import { missingDeviceToolProgresses } from '../domain/device-tools.ts'
-import type { Device, DeviceId, DevicePlatform } from '../domain/device-values.ts'
+import type { Device, DeviceId, DeviceOrientation, DevicePlatform } from '../domain/device-values.ts'
 import { asDeviceId, platformLabel } from '../domain/device-values.ts'
 import type { DeviceServiceShape, OpenServiceRequest } from '../server/device-service.ts'
 import { DeviceService } from '../server/device-service.ts'
@@ -203,12 +203,22 @@ interface FakeViewerRecord {
   readonly threadId: string
   readonly deviceId: DeviceId
   readonly platform: DevicePlatform
+  readonly detailKey: string
   readonly media: LiveMedia
   readonly expiresAt: number
   readonly state: LiveViewerInputState
   readonly connected: boolean
   readonly endReason: FakeViewerEndReason | null
 }
+
+const nextFakeOrientation = (orientation: DeviceOrientation): DeviceOrientation =>
+  orientation === 'portrait'
+    ? 'landscape_left'
+    : orientation === 'landscape_left'
+      ? 'portrait_upside_down'
+      : orientation === 'portrait_upside_down'
+        ? 'landscape_right'
+        : 'portrait'
 
 const setToggleValue = (
   detail: DeviceDetail,
@@ -746,12 +756,14 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         const now = yield* Clock.currentTimeMillis
         const ticket = yield* randomToken('live')
         const viewerId = yield* randomToken('viewer')
+        const device = state.devices.find(candidate => candidate.platform === session.platform && candidate.id === session.deviceId)
         const record: FakeViewerRecord = {
           ticket,
           viewerId,
           threadId: session.threadId,
           deviceId: session.deviceId,
           platform: session.platform,
+          detailKey: device === undefined ? `${session.platform}:${session.deviceId}` : deviceKey(device),
           media: input.media,
           expiresAt: now + LIVE_TICKET_TTL_MS,
           state: emptyLiveViewerInputState,
@@ -817,10 +829,12 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
               yield* Effect.addFinalizer(() => endViewer(record.viewerId).pipe(Effect.ignore))
               const fiber = yield* Effect.forkScoped(
                 Effect.gen(function* () {
-                  let frameIndex = 0
+                  let emittedIndex = 0
+                  let mediaIndex = 0
+                  let sentOrientation: DeviceOrientation | null = null
                   while (true) {
                     const timeNow = yield* Clock.currentTimeMillis
-                    const timestamp = baseMicros + frameIndex * 33_333
+                    const timestamp = baseMicros + emittedIndex * 33_333
                     if (timeNow >= deadline) {
                       yield* Queue.offer(queue, encodeLiveFrame({ _tag: 'end', flags: 0, timestamp, reason: 'max-lifetime' }))
                       yield* Queue.end(queue)
@@ -838,23 +852,32 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
                       yield* Queue.end(queue)
                       return
                     }
+                    const detailMap = yield* Ref.get(detailRef)
+                    const orientation = detailMap.get(record.detailKey)?.orientation ?? 'portrait'
                     let frame: LiveFrame
-                    if (frameIndex === 0) {
-                      const screen = {
-                        width: FAKE_LIVE_WIDTH,
-                        height: FAKE_LIVE_HEIGHT,
-                        orientation: 'portrait' as const,
-                        quarterTurns: quarterTurnsForOrientation('portrait'),
-                        inputAvailable: true,
-                        inputUnavailableReason: null,
+                    if (sentOrientation !== orientation) {
+                      sentOrientation = orientation
+                      frame = {
+                        _tag: 'screen',
+                        flags: 0,
+                        timestamp,
+                        screen: {
+                          width: FAKE_LIVE_WIDTH,
+                          height: FAKE_LIVE_HEIGHT,
+                          orientation,
+                          quarterTurns: quarterTurnsForOrientation(orientation),
+                          inputAvailable: true,
+                          inputUnavailableReason: null,
+                        },
                       }
-                      frame = { _tag: 'screen', flags: 0, timestamp, screen }
                     } else if (record.media === 'jpeg') {
                       frame = { _tag: 'jpeg', flags: 0, timestamp, payload: fakeLiveJpegFixture }
-                    } else if (frameIndex === 1) {
+                    } else if (mediaIndex === 0) {
+                      mediaIndex += 1
                       frame = { _tag: 'decoder', flags: 0, timestamp, decoder: { codec: FAKE_LIVE_CODEC } }
                     } else {
-                      const offset = frameIndex - 2
+                      const offset = mediaIndex - 1
+                      mediaIndex += 1
                       const position = offset % (fakeH264Frames.length + 1)
                       if (position === fakeH264Frames.length) {
                         frame = { _tag: 'decoder', flags: 0, timestamp, decoder: { codec: FAKE_LIVE_CODEC } }
@@ -868,7 +891,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
                       }
                     }
                     yield* Queue.offer(queue, encodeLiveFrame(frame))
-                    frameIndex += 1
+                    emittedIndex += 1
                     yield* Effect.sleep(Duration.millis(FAKE_LIVE_FRAME_INTERVAL_MS))
                   }
                 }),
@@ -925,6 +948,22 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
           return yield* Effect.fail(outcome.error)
         }
         yield* Ref.update(recordedInputBatchesRef, batches => [...batches, { viewerId: input.viewerId, batchSeq: input.batchSeq, events: input.events }])
+        const rotationCount = input.events.filter(event => event._tag === 'rotate').length
+        if (rotationCount > 0) {
+          const viewers = yield* Ref.get(viewersRef)
+          const record = viewers.get(input.viewerId)
+          if (record !== undefined) {
+            const map = yield* Ref.get(detailRef)
+            const detail = map.get(record.detailKey)
+            if (detail !== undefined) {
+              let orientation = detail.orientation ?? 'portrait'
+              for (let index = 0; index < rotationCount; index += 1) {
+                orientation = nextFakeOrientation(orientation)
+              }
+              yield* Ref.set(detailRef, new Map(map).set(record.detailKey, { ...detail, orientation }))
+            }
+          }
+        }
         return { batchSeq: input.batchSeq }
       })
 

@@ -11,7 +11,10 @@ interface IslandEntry {
   readonly name: string
 }
 
-const ISLANDS: ReadonlyArray<IslandEntry> = [{ entry: 'src/views/device/device-panel.ts', name: 'device-panel' }]
+const ISLANDS: ReadonlyArray<IslandEntry> = [
+  { entry: 'src/views/device/device-panel.ts', name: 'device-panel' },
+  { entry: 'src/views/device/live-preview.ts', name: 'live-preview' },
+]
 
 const ENTRY_PREFIX = `\0${deviceCockpitPluginId}-island:`
 

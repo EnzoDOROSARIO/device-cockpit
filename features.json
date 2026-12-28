@@ -213,6 +213,50 @@
           "test": "checks complete PNGs and rejects truncated or corrupted ones"
         }
       ]
+    },
+    {
+      "id": "device-live-screen",
+      "title": "The live device screen component with touch, keyboard, decoding and ticket renewal",
+      "summary": "One reusable live screen component: mount-owned canvas, fitted and rotated frame, WebCodecs H.264 with JPEG fallback, reconnection and ticket renewal, pointer, keyboard and paste input through one in-flight batch queue, agreed state texts, and notices for panels and floating windows.",
+      "surfaces": ["web"],
+      "operations": ["deviceCockpit.live.ticket", "deviceCockpit.live.video", "deviceCockpit.live.input"],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/domain/device-live-view.test.ts",
+          "test": "sends iOS physical keys on down and up, consumes Tab, and leaves browser chords and paste alone"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-live-view.test.ts",
+          "test": "gives the four corners of the shown picture in every rotation"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/device/live-screen-runtime.test.ts",
+          "test": "draws raw h264 frames on the mounted canvas, reports the picture source and clears it on dispose"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/device/live-screen-runtime.test.ts",
+          "test": "asks for the next ticket before the stream ends and hands a drag over without ending the finger"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/device/live-screen-runtime.test.ts",
+          "test": "reconnects on stream-failed and unknown end frames with a growing delay, and immediately on max-lifetime without showing anything"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/live-screen.scene.test.ts",
+          "test": "shows the connecting view, then a live canvas, pills and the alert with Reconnect"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/live-screen.scene.test.ts",
+          "test": "keeps the latest state and restarts its mount when Reconnect is pressed"
+        }
+      ]
     }
   ]
 }
