@@ -1,7 +1,7 @@
 import { ChildProcess } from 'effect/process'
 import type { ChildProcessSpawner } from 'effect/process'
-import { Deferred, Duration, Effect, Fiber, Ref, Scope, Stream, SubscriptionRef } from 'effect'
-import type { FileSystem, Path } from 'effect'
+import { Deferred, Duration, Effect, Fiber, Ref, Stream, SubscriptionRef } from 'effect'
+import type { FileSystem, Path, Scope } from 'effect'
 import { DeviceOperationFailed, DeviceToolInstallFailed } from '../domain/device-errors.ts'
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 import type {

@@ -126,119 +126,121 @@ const prepareXcrun = async (binDir: string) => {
 }
 
 describe('real device flow from page operations to a fake hub process', () => {
-  it.live('opens Demo iPhone, streams its first frames, closes it and shuts it down', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => mkdtemp(join('/tmp', 'device-flow-')))
-        const dataDir = join(dir, 'data')
-        yield* Effect.promise(() => prepareHub(dataDir))
-        const binDir = join(dir, 'bin')
-        yield* Effect.promise(() => prepareXcrun(binDir))
-        const path = yield* Path.Path
-        const spawner = makeNodeSpawner()
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-        })
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          httpRequest: nodeHttpRequest,
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 5000,
-          pollIntervalMs: 25,
-        })
-        const platformIos = yield* makeDevicePlatformIos(hub, {
-          platform: 'darwin',
-          env: { PATH: binDir },
-          runner: {
-            run: (command, args) =>
-              Effect.succeed({
-                stdout: command === 'xcrun' && args[0] === 'simctl' && args[1] === 'list' ? SIMCTL_JSON : '',
-                stderr: '',
-                exitCode: 0,
-                signal: null,
-              }),
-          },
-          hubEntryPath: () =>
-            Effect.map(tools.entryPath('hub'), entry => (entry === null ? null : join(dataDir, deviceToolSpecs.hub.folder, deviceToolSpecs.hub.entry))),
-        })
-        const service = yield* makeRealDeviceService({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          tools,
-          hub,
-          platformIos,
-          platformAndroid: {
-            ...platformIos,
-            platform: 'android',
-            availability: Effect.succeed({ available: false, reason: 'Android support comes later.', listIncomplete: false }),
-            list: Effect.succeed({ devices: [], incomplete: false, detail: null }),
-          },
-          agentCommands: yield* makeFakeAgentCommands(),
-        })
-        yield* Effect.ensuring(
-          Effect.gen(function* () {
-            const kernel = kernelForEntries(pageHandlerEntries(service))
-            yield* invokeAs(kernel, personInvocation, deviceCockpitSettingsSave, { useDevices: true })
-            const first = yield* Stream.runCollect(Stream.take(streamAs(kernel, personInvocation, deviceCockpitStateWatch, {}), 1))
-            expect(Array.from(first)[0]?.service.state).toBe('idle')
-            const listed = yield* invokeAs(kernel, personInvocation, deviceCockpitStateRefresh, {})
-            expect(listed.service).toEqual({ state: 'ready', detail: null })
-            expect(listed.devices).toContainEqual(expect.objectContaining({ id: DEVICE_ID, name: 'Demo iPhone', booted: false }))
+  it.live(
+    'opens Demo iPhone, streams its first frames, closes it and shuts it down',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => mkdtemp(join('/tmp', 'device-flow-')))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHub(dataDir))
+          const binDir = join(dir, 'bin')
+          yield* Effect.promise(() => prepareXcrun(binDir))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          const platformIos = yield* makeDevicePlatformIos(hub, {
+            platform: 'darwin',
+            env: { PATH: binDir },
+            runner: {
+              run: (command, args) =>
+                Effect.succeed({
+                  stdout: command === 'xcrun' && args[0] === 'simctl' && args[1] === 'list' ? SIMCTL_JSON : '',
+                  stderr: '',
+                  exitCode: 0,
+                  signal: null,
+                }),
+            },
+            hubEntryPath: () =>
+              Effect.map(tools.entryPath('hub'), entry => (entry === null ? null : join(dataDir, deviceToolSpecs.hub.folder, deviceToolSpecs.hub.entry))),
+          })
+          const service = yield* makeRealDeviceService({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            tools,
+            hub,
+            platformIos,
+            platformAndroid: {
+              ...platformIos,
+              platform: 'android',
+              availability: Effect.succeed({ available: false, reason: 'Android support comes later.', listIncomplete: false }),
+              list: Effect.succeed({ devices: [], incomplete: false, detail: null }),
+            },
+            agentCommands: yield* makeFakeAgentCommands(),
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              const kernel = kernelForEntries(pageHandlerEntries(service))
+              yield* invokeAs(kernel, personInvocation, deviceCockpitSettingsSave, { useDevices: true })
+              const first = yield* Stream.runCollect(Stream.take(streamAs(kernel, personInvocation, deviceCockpitStateWatch, {}), 1))
+              expect(Array.from(first)[0]?.service.state).toBe('idle')
+              const listed = yield* invokeAs(kernel, personInvocation, deviceCockpitStateRefresh, {})
+              expect(listed.service).toEqual({ state: 'ready', detail: null })
+              expect(listed.devices).toContainEqual(expect.objectContaining({ id: DEVICE_ID, name: 'Demo iPhone', booted: false }))
 
-            const session = yield* invokeAs(kernel, personInvocation, deviceCockpitOpen, {
-              threadId: 'thread-1',
-              deviceId: asDeviceId(DEVICE_ID),
-              platform: 'ios',
-            })
-            expect(session).toMatchObject({ threadId: 'thread-1', deviceId: DEVICE_ID, platform: 'ios', openedBy: 'person' })
-            const ticket = yield* invokeAs(kernel, personInvocation, deviceCockpitLiveTicket, {
-              threadId: 'thread-1',
-              deviceId: asDeviceId(DEVICE_ID),
-              media: 'h264',
-            })
-            const chunks = Array.from(
-              yield* Fiber.join(
-                yield* Effect.forkChild(
-                  Stream.runCollect(Stream.take(streamAs(kernel, serviceInvocation, deviceCockpitLiveVideo, { ticket: ticket.ticket }), 4)),
+              const session = yield* invokeAs(kernel, personInvocation, deviceCockpitOpen, {
+                threadId: 'thread-1',
+                deviceId: asDeviceId(DEVICE_ID),
+                platform: 'ios',
+              })
+              expect(session).toMatchObject({ threadId: 'thread-1', deviceId: DEVICE_ID, platform: 'ios', openedBy: 'person' })
+              const ticket = yield* invokeAs(kernel, personInvocation, deviceCockpitLiveTicket, {
+                threadId: 'thread-1',
+                deviceId: asDeviceId(DEVICE_ID),
+                media: 'h264',
+              })
+              const chunks = Array.from(
+                yield* Fiber.join(
+                  yield* Effect.forkChild(
+                    Stream.runCollect(Stream.take(streamAs(kernel, serviceInvocation, deviceCockpitLiveVideo, { ticket: ticket.ticket }), 4)),
+                  ),
                 ),
-              ),
-            ) as ReadonlyArray<Uint8Array>
-            let rest: Uint8Array = new Uint8Array(0)
-            const frames = []
-            for (const chunk of chunks) {
-              const step = decodeLiveFrameChunk(rest, chunk)
-              expect(step.error).toBeNull()
-              frames.push(...step.frames)
-              rest = step.rest
-            }
-            expect(frames.map(frame => frame._tag)).toEqual(['screen', 'jpeg', 'decoder', 'key'])
+              ) as ReadonlyArray<Uint8Array>
+              let rest: Uint8Array = new Uint8Array(0)
+              const frames = []
+              for (const chunk of chunks) {
+                const step = decodeLiveFrameChunk(rest, chunk)
+                expect(step.error).toBeNull()
+                frames.push(...step.frames)
+                rest = step.rest
+              }
+              expect(frames.map(frame => frame._tag)).toEqual(['screen', 'jpeg', 'decoder', 'key'])
 
-            expect(yield* invokeAs(kernel, personInvocation, deviceCockpitClose, { threadId: 'thread-1', deviceId: asDeviceId(DEVICE_ID) })).toEqual({
-              closedSessions: 1,
-              poweredOff: false,
-            })
-            expect(yield* invokeAs(kernel, personInvocation, deviceCockpitShutdown, { deviceId: asDeviceId(DEVICE_ID), platform: 'ios' })).toEqual({
-              poweredOff: true,
-            })
-            const stopped = yield* invokeAs(kernel, personInvocation, deviceCockpitStateRefresh, {})
-            expect(stopped.devices.find(device => device.id === DEVICE_ID)?.booted).toBe(false)
-          }),
-          service.stop.pipe(Effect.ignore),
-        )
-      }),
-      Path.layer,
-    ),
+              expect(yield* invokeAs(kernel, personInvocation, deviceCockpitClose, { threadId: 'thread-1', deviceId: asDeviceId(DEVICE_ID) })).toEqual({
+                closedSessions: 1,
+                poweredOff: false,
+              })
+              expect(yield* invokeAs(kernel, personInvocation, deviceCockpitShutdown, { deviceId: asDeviceId(DEVICE_ID), platform: 'ios' })).toEqual({
+                poweredOff: true,
+              })
+              const stopped = yield* invokeAs(kernel, personInvocation, deviceCockpitStateRefresh, {})
+              expect(stopped.devices.find(device => device.id === DEVICE_ID)?.booted).toBe(false)
+            }),
+            service.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
     30_000,
   )
 })

@@ -678,10 +678,10 @@ describe('DevicePlatformIos', () => {
             secretSeen: false,
           })
           expect(xcrunArgs(commands())).not.toContainEqual(['simctl', 'privacy', FAKE_IOS_DEVICE_ID, 'grant', 'camera', trickyApp])
-          yield* platform.action(DEVICE_ID, { _tag: 'setPermission', appId: trickyApp, permission: 'faceid', decision: 'deny' })
+          yield* platform.action(DEVICE_ID, { _tag: 'setPermission', appId: trickyApp, permission: 'faceid', decision: 'revoke' })
           expect(commands()).toContainEqual({
             command: 'node',
-            args: [SERVE_SIM_CLI, 'permissions', 'deny', 'faceid', trickyApp, '-d', FAKE_IOS_DEVICE_ID],
+            args: [SERVE_SIM_CLI, 'permissions', 'revoke', 'faceid', trickyApp, '-d', FAKE_IOS_DEVICE_ID],
             stdin: '',
             secretSeen: false,
           })

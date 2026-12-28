@@ -267,8 +267,10 @@ export const translateIosInputEvents = (state: IosInputState, events: ReadonlyAr
             if (pressedUsages.has(usage)) {
               messages.push(taggedMessage(6, { type: 'up', usage }))
             }
-            messages.push(taggedMessage(6, event.modifiers.shift ? { type: 'down', usage, shifted: true } : { type: 'down', usage }))
-            messages.push(taggedMessage(6, { type: 'up', usage }))
+            messages.push(
+              taggedMessage(6, event.modifiers.shift ? { type: 'down', usage, shifted: true } : { type: 'down', usage }),
+              taggedMessage(6, { type: 'up', usage }),
+            )
             if (!commandHeld) {
               messages.push(taggedMessage(6, { type: 'up', usage: commandUsage }))
             }

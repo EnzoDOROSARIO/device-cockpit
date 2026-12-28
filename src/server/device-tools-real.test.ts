@@ -33,7 +33,7 @@ echo "${message}" >&2
 exit 1
 `
 
-const withPath = <A, E>(effect: Effect.Effect<A, E, Path.Path>) => Effect.provide(effect, Path.layer)
+const withPath = <A, E>(effect: Effect.Effect<A, E, Path.Path | Scope.Scope>) => Effect.provide(effect, Path.layer)
 
 const pidAlive = (pid: number): boolean => {
   try {

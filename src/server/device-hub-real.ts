@@ -433,13 +433,13 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
                 catch: error => error,
               }).pipe(Effect.catch(() => Effect.succeed(null))),
               Duration.millis(remaining),
-            )
+            ).pipe(Effect.onInterrupt(() => Effect.sync(() => controller.abort())))
             if (Option.isNone(outcome)) {
               controller.abort()
               return null
             }
             return outcome.value
-          }).pipe(Effect.onInterrupt(() => Effect.sync(() => controller.abort())))
+          })
         const authorised = yield* request({ Authorization: `Bearer ${token}` })
         if (authorised === null) {
           return 'waiting' as const

@@ -986,7 +986,9 @@ setInterval(() => {}, 1000)
             binaryType = 'blob'
             readyState = 0
             readonly listeners = new Map<string, Array<Listener>>()
-            constructor(readonly url: string) {
+            readonly url: string
+            constructor(url: string) {
+              this.url = url
               FakeWebSocket.instances.push(this)
             }
             addEventListener(type: string, listener: Listener) {
@@ -1001,7 +1003,7 @@ setInterval(() => {}, 1000)
               )
             }
             emit(type: string, event: { readonly data?: unknown } = {}) {
-              for (const listener of [...(this.listeners.get(type) ?? [])]) {
+              for (const listener of this.listeners.get(type) ?? []) {
                 listener(event)
               }
             }
@@ -1036,7 +1038,7 @@ setInterval(() => {}, 1000)
             Effect.gen(function* () {
               yield* installFakeWebSocket
               expect((yield* hub.ensureReady).state).toBe('ready')
-              const socketFiber = yield* Effect.forkChild(hub.openSocket({ method: 'GET', path: '/vendor/serve-sim/helper/ws' }))
+              const socketFiber = yield* Effect.forkChild(hub.openSocket({ path: '/vendor/serve-sim/helper/ws' }))
               const made = yield* waitUntil(async () => FakeWebSocket.instances.length > 0)
               expect(made).toBe(true)
               FakeWebSocket.instances[0]?.openWithMessage('first')
