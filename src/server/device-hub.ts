@@ -2,7 +2,7 @@ import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 import { deviceCockpitPluginId } from '../domain/device-cockpit-identity.ts'
 import type { ServiceStatus } from '../domain/device-state.ts'
 import { Context } from 'effect'
-import type { Effect, Schema, Stream } from 'effect'
+import type { Effect, Schema, Scope, Stream } from 'effect'
 
 export type HubHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
@@ -17,6 +17,12 @@ export interface HubResponse {
   readonly status: number
   readonly contentType: string | null
   readonly body: Uint8Array
+}
+
+export interface HubStreamResponse {
+  readonly status: number
+  readonly contentType: string | null
+  readonly chunks: Stream.Stream<Uint8Array, DeviceCockpitOperationError>
 }
 
 export interface HubSocketRequest {
@@ -35,6 +41,7 @@ export interface DeviceHubShape {
   readonly stop: Effect.Effect<void, DeviceCockpitOperationError>
   readonly statusChanges: Stream.Stream<ServiceStatus, DeviceCockpitOperationError>
   readonly call: (request: HubRequest) => Effect.Effect<HubResponse, DeviceCockpitOperationError>
+  readonly openStream: (request: HubRequest) => Effect.Effect<HubStreamResponse, DeviceCockpitOperationError, Scope.Scope>
   readonly openSocket: (request: HubSocketRequest) => Effect.Effect<HubSocket, DeviceCockpitOperationError>
 }
 

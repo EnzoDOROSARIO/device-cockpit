@@ -14,6 +14,7 @@ import type { Device, DeviceId, DevicePlatform } from '../domain/device-values.t
 export interface PlatformStartInput {
   readonly deviceId: DeviceId
   readonly name: string
+  readonly booted: boolean
 }
 
 export interface PlatformLiveRequest {
