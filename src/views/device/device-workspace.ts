@@ -579,8 +579,11 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
       )
     },
     ClickedFloat: $ => {
-      $.props.onFloat?.()
-      return $.evolve({ openMenu: 'none' })
+      if ($.props.onFloat === undefined) {
+        return $.evolve({ openMenu: 'none' })
+      }
+      $.props.onFloat()
+      return $.evolve({ openMenu: 'none' }).emit(DeviceWorkspaceEvents.ClosePanelRequested())
     },
     ClickedClosePanel: $ => $.evolve({ openMenu: 'none' }).emit(DeviceWorkspaceEvents.ClosePanelRequested()),
     RequestedPowerOff: $ => {

@@ -32,8 +32,12 @@ header, drawn with [Effect UI](https://github.com/Effect-TS/ui) and [YumCSS](htt
 - **Devices settings**: **Use devices**, **Agents can use devices** with per-project choices, outside tool versions and
   **Auto-show floating preview**, updated when settings change elsewhere. The agent text says plainly that it is not a
   security lock.
+- **Agents can drive devices**: when **Agents can use devices** is on for the project, agents list, open, screenshot
+  and close devices in their thread, then use the bound `agent-device` command for app launches, deep links, taps,
+  typing, alerts, settings, snapshots, recordings and screenshots. Screenshots are stored as artifacts and returned as
+  a PNG path the agent can open with its image tool or pass to `artifacts.put`.
 - **What is not there yet**: Android emulators and phones are only a stand-in and the list says Android support comes
-  later; agent access has a setup step and saves the choice, but agents cannot drive devices yet.
+  later.
 
 ## What you need
 
@@ -77,7 +81,8 @@ in the real entry can switch the fake on. The plugin loads with the default `plu
    install**. When it says **Device hub is ready.**, press **Continue**.
 3. On **Simulators**, check the iOS card: it says Xcode and iOS Simulator are available; Android says support comes
    later. **Check again** re-lists. Press **Continue**.
-4. On **Agent access**, leave the switch off for manual control (agents are not usable yet). Press **Done**.
+4. On **Agent access**, turn on **Agents can use devices** if new agent sessions may control devices; after consent
+   this downloads `agent-device` 0.22.0. Leave it off for manual control. Press **Done**.
 5. In the list press **Start** beside a Simulator. The first cold start can take around half a minute while the
    Simulator boots and capture starts; the panel shows **Starting device…** then **Connecting video…** and then the
    live picture.
@@ -104,12 +109,15 @@ To attach `device.screenshot` pictures directly to the next model step, set `plu
   identity or thread scope, so agent-access refusals would fail open and commands could not be bound to a thread.
 - **Agents can use devices** is not a security lock: turning it off stops normal agent use of devices, but an agent
   with a free shell on this computer can get around it.
+- Closing the whole right panel does not float the device; use **Float device over chat** in the device rail menu
+  first.
 - A hub stream sends decoder and key frames only when it starts, not periodically; if a frame is lost the page waits one
   second for a key and then reconnects (a slow server viewer ends with `stream-failed` and reconnects).
 - The plugin data folder is readable by the same user and is wiped by `notre plugins remove`; do not store secrets there.
 
-The plugin installs and runs one outside tool on this machine in this version after the person agrees:
-`expo-device-hub` 0.26.1 (MIT, <https://github.com/expo/expo-device-hub/tree/main/packages/expo-device-hub>), which
-discovers, starts, stops and streams iOS Simulators and Android Emulators. `agent-device` 0.22.0 (MIT,
-<https://github.com/callstack/agent-device>), which drives app UI, accessibility snapshots and screenshots, comes with
-agent access and is not installed in this version. Their licences and bundled notices are in `THIRD_PARTY_NOTICES.md`.
+The plugin installs outside tools on this machine after the person agrees: `expo-device-hub` 0.26.1 (MIT,
+<https://github.com/expo/expo-device-hub/tree/main/packages/expo-device-hub>), which discovers, starts, stops and
+streams iOS Simulators and Android Emulators, and `agent-device` 0.22.0 (MIT,
+<https://github.com/callstack/agent-device>), which drives app UI, accessibility snapshots and screenshots and is
+downloaded when agent access is switched on. The first iOS use builds an XCTest runner and can take a few minutes;
+later commands are fast. Their licences and bundled notices are in `THIRD_PARTY_NOTICES.md`.

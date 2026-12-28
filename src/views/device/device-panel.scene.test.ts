@@ -455,6 +455,8 @@ describe('DevicePanel scene', () => {
         .expect(Locator.attr('data-device-no-thread'))
         .toHaveText(/Open beside a thread.*thread header/)
       s.expect(Locator.attr('data-device-list')).toBeAbsent()
+      expect(Scene.children(s.view, DeviceWorkspace)).toHaveLength(0)
+      s.expect(HtmlLocator.role('menuitem', { name: 'Float device over chat' })).toBeAbsent()
     }),
   )
 })

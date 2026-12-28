@@ -269,7 +269,7 @@ describe('DeviceWorkspace story', () => {
 
       story.send(DeviceWorkspaceMessage.ToggledMenu({ menu: 'more' }))
       expect(story.model.openMenu).toBe('more')
-      story.send(DeviceWorkspaceMessage.ClickedFloat())
+      story.send(DeviceWorkspaceMessage.ClickedFloat()).emitted(DeviceWorkspaceEvents.ClosePanelRequested())
       expect(floated).toBe(1)
       expect(story.model.openMenu).toBe('none')
 

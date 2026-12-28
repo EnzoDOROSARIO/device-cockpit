@@ -1,14 +1,14 @@
 import type { Component } from '@effect/ui'
-import { HtmlPlay } from '@effect/ui/html/testing'
+import { HtmlLocator, HtmlPlay } from '@effect/ui/html/testing'
 import { TestHost } from '@effect/ui/testing'
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Layer, Stream } from 'effect'
-import { IslandParams } from '@notrecode/web-plugin'
+import { IslandEvents, IslandInstance, IslandParams } from '@notrecode/web-plugin'
 import type { KernelClient } from '@notrecode/web-plugin/client'
 import { deviceCockpitSettingsRead, deviceCockpitStateWatch, deviceCockpitToolsPlan } from '../../contracts/operations/index.ts'
 import { defaultDeviceCockpitSettings } from '../../domain/device-settings.ts'
 import { answerOperation, makeFakeKernelClient, streamOperation } from '../testing/fake-kernel-client.ts'
-import { iosPhone, readyState, sessionOf, targetParams } from '../testing/device-fixtures.ts'
+import { androidAvd, androidSerial, iosPhone, readyState, sessionOf, targetParams } from '../testing/device-fixtures.ts'
 import { DevicePanel } from './device-panel.ts'
 import { DEVICE_FLOATING_REQUEST_EVENT, decodeDeviceFloatingRequest } from './device-floating-requests.ts'
 import type { DeviceFloatingRequest } from './device-floating-requests.ts'
@@ -60,6 +60,73 @@ describe('DevicePanel play', () => {
             })
           }),
         ).pipe(Effect.provide(Layer.mergeAll(TestHost.layer(), Layer.succeed(IslandParams, targetParams('thread-1', 'ios', iosPhone)), kernel.layer))),
+      )
+    } finally {
+      if (hadWindow) {
+        holder.window = previousWindow
+      } else {
+        delete holder.window
+      }
+    }
+  })
+
+  it('floats the shown device from the rail menu with its session identity and closes this Device tab', async () => {
+    const target = new EventTarget()
+    const received: Array<DeviceFloatingRequest> = []
+    target.addEventListener(DEVICE_FLOATING_REQUEST_EVENT, event => {
+      if (!('detail' in event)) {
+        return
+      }
+      const request = decodeDeviceFloatingRequest(event.detail)
+      if (request !== null) {
+        received.push(request)
+      }
+    })
+    const holder = globalThis as { window?: unknown }
+    const hadWindow = Object.hasOwn(globalThis, 'window')
+    const previousWindow = holder.window
+    holder.window = target
+    const state = readyState({
+      revision: 1,
+      devices: readyState().devices.map(device =>
+        device.platform === 'android' && !device.physical ? { ...device, id: androidSerial, booted: true } : device,
+      ),
+      sessions: [sessionOf({ threadId: 'thread-1', deviceId: androidSerial, platform: 'android', openedAs: androidAvd })],
+    })
+    const kernel = makeFakeKernelClient([
+      streamOperation(deviceCockpitStateWatch, () => Stream.concat(Stream.make(state), Stream.never)),
+      answerOperation(deviceCockpitSettingsRead, () => Effect.succeed(defaultDeviceCockpitSettings)),
+      answerOperation(deviceCockpitToolsPlan, () => Effect.succeed({ tools: [] })),
+    ])
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const play = yield* HtmlPlay.make(Panel, {})
+            yield* TestHost.settle
+            yield* play.click(HtmlLocator.role('button', { name: 'More device actions' }))
+            yield* play.click(HtmlLocator.role('menuitem', { name: 'Float device over chat' }))
+            yield* TestHost.settle
+            expect(received).toContainEqual({
+              _tag: 'float',
+              threadId: 'thread-1',
+              platform: 'android',
+              deviceId: androidAvd,
+              name: 'Fake Pixel AVD',
+              version: 'Fake Android 1.0',
+            })
+            expect(play.root.emitted).toContainEqual(IslandEvents.RunCommand({ command: 'tab.close', input: { panel: 'p17' } }))
+          }),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              TestHost.layer(),
+              Layer.succeed(IslandParams, targetParams('thread-1', 'android', androidSerial)),
+              Layer.succeed(IslandInstance, { id: 'p17' }),
+              kernel.layer,
+            ),
+          ),
+        ),
       )
     } finally {
       if (hadWindow) {

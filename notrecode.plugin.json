@@ -1,7 +1,7 @@
 {
   "id": "device-cockpit",
   "name": "Device Cockpit",
-  "description": "iOS simulators beside a NOTREcode thread, live and touchable; Android and agent access come later.",
+  "description": "iOS simulators beside a NOTREcode thread, live and touchable, with agents able to drive them too; Android support comes later.",
   "version": "0.1.0",
   "entry": "src/device-cockpit.plugin.ts",
   "capabilities": {

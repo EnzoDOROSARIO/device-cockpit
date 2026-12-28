@@ -22,6 +22,7 @@ import {
   unavailableNotes,
 } from './device-list.ts'
 import type { DeviceTarget } from './device-list.ts'
+import { emitDeviceFloatingRequest } from './device-floating-requests.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
 import { DeviceSetup } from './device-setup-slot.ts'
 import { DeviceWorkspace } from './device-workspace.ts'
@@ -581,9 +582,13 @@ export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanel
   if (state.service.state !== 'disabled' && view.target !== null) {
     const snapshot = targetSnapshot(state, view.threadId, view.target)
     if (snapshot.session !== undefined && snapshot.device !== undefined) {
+      const device = snapshot.device
+      const session = snapshot.session
+      const threadId = view.threadId
+      const floatDeviceId = session.openedAs ?? session.deviceId
       return h.main
         .attr('data-device-cockpit', 'device')
-        .attr('data-device-target', snapshot.device.id)
+        .attr('data-device-target', device.id)
         .class(styles.root)
         .children(
           header,
@@ -593,13 +598,23 @@ export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanel
             .children(
               h.div.class(styles.screenColumn).children(
                 DeviceWorkspace(h, {
-                  key: snapshot.device.id,
+                  key: device.id,
                   props: {
-                    threadId: view.threadId,
-                    deviceId: snapshot.device.id,
-                    platform: snapshot.device.platform,
-                    deviceName: snapshot.device.name,
-                    deviceDescription: deviceDescription(snapshot.device),
+                    threadId,
+                    deviceId: device.id,
+                    platform: device.platform,
+                    deviceName: device.name,
+                    deviceDescription: deviceDescription(device),
+                    onFloat: () => {
+                      emitDeviceFloatingRequest({
+                        _tag: 'float',
+                        threadId,
+                        platform: device.platform,
+                        deviceId: floatDeviceId,
+                        name: device.name,
+                        version: device.version,
+                      })
+                    },
                   },
                   onEmit: {
                     ClosePanelRequested: () => DevicePanelMessage.RequestedClosePanel(),
