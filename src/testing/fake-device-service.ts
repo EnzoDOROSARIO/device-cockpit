@@ -195,6 +195,8 @@ const fakeAccessibility = (device: Device) => ({
   ],
 })
 
+type FakeViewerEndReason = 'max-lifetime' | 'device-closed' | 'devices-off' | 'viewer-left' | 'stream-failed'
+
 interface FakeViewerRecord {
   readonly ticket: string
   readonly viewerId: string
@@ -205,7 +207,7 @@ interface FakeViewerRecord {
   readonly expiresAt: number
   readonly state: LiveViewerInputState
   readonly connected: boolean
-  readonly ended: boolean
+  readonly endReason: FakeViewerEndReason | null
 }
 
 const setToggleValue = (
@@ -306,48 +308,48 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         }
       })
 
-    const endViewer = (viewerId: string): Effect.Effect<void> =>
+    const endViewer = (viewerId: string, reason: FakeViewerEndReason = 'viewer-left'): Effect.Effect<void> =>
       Effect.gen(function* () {
         const viewers = yield* Ref.get(viewersRef)
         const record = viewers.get(viewerId)
-        if (record === undefined || record.ended) {
+        if (record === undefined || record.endReason !== null) {
           return
         }
         const released = releaseLiveViewerInput(record.state)
         const nextViewers = new Map(viewers)
-        nextViewers.set(viewerId, { ...record, state: released.state, ended: true })
+        nextViewers.set(viewerId, { ...record, state: released.state, endReason: reason })
         yield* Ref.set(viewersRef, nextViewers)
         if (released.events.length > 0) {
           yield* Ref.update(recordedInputReleasesRef, releases => [...releases, { viewerId, events: released.events }])
         }
       })
 
-    const endViewersForDevice = (deviceId: DeviceId): Effect.Effect<void> =>
+    const endViewersForDevice = (deviceId: DeviceId, reason: FakeViewerEndReason): Effect.Effect<void> =>
       Effect.gen(function* () {
         const viewers = yield* Ref.get(viewersRef)
         for (const record of viewers.values()) {
-          if (record.deviceId === deviceId && !record.ended) {
-            yield* endViewer(record.viewerId)
+          if (record.deviceId === deviceId && record.endReason === null) {
+            yield* endViewer(record.viewerId, reason)
           }
         }
       })
 
-    const endViewersForSession = (threadId: string, deviceId: DeviceId): Effect.Effect<void> =>
+    const endViewersForSession = (threadId: string, deviceId: DeviceId, reason: FakeViewerEndReason): Effect.Effect<void> =>
       Effect.gen(function* () {
         const viewers = yield* Ref.get(viewersRef)
         for (const record of viewers.values()) {
-          if (record.threadId === threadId && record.deviceId === deviceId && !record.ended) {
-            yield* endViewer(record.viewerId)
+          if (record.threadId === threadId && record.deviceId === deviceId && record.endReason === null) {
+            yield* endViewer(record.viewerId, reason)
           }
         }
       })
 
-    const endAllViewers = (): Effect.Effect<void> =>
+    const endAllViewers = (reason: FakeViewerEndReason): Effect.Effect<void> =>
       Effect.gen(function* () {
         const viewers = yield* Ref.get(viewersRef)
         for (const record of viewers.values()) {
-          if (!record.ended) {
-            yield* endViewer(record.viewerId)
+          if (record.endReason === null) {
+            yield* endViewer(record.viewerId, reason)
           }
         }
       })
@@ -441,19 +443,15 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         }
         let current = device
         let openedAs: DeviceId | undefined = input.deviceId !== device.id ? input.deviceId : undefined
-        if (!device.booted) {
-          yield* publish(previous => ({
+        const clearStarting = () =>
+          publish(previous => ({
             ...previous,
-            starting: [...previous.starting, { threadId: input.threadId, deviceId: device.id, platform: device.platform, name: device.name }],
+            starting: previous.starting.filter(
+              entry => !(entry.threadId === input.threadId && entry.deviceId === device.id && entry.platform === device.platform),
+            ),
           }))
-          const clearStarting = () =>
-            publish(previous => ({
-              ...previous,
-              starting: previous.starting.filter(
-                entry => !(entry.threadId === input.threadId && entry.deviceId === device.id && entry.platform === device.platform),
-              ),
-            }))
-          const started = yield* Effect.gen(function* () {
+        const finishOpen = Effect.gen(function* () {
+          if (!device.booted) {
             const behavior = yield* Ref.get(startBehaviorRef)
             if (behavior.delayMs > 0) {
               yield* Effect.sleep(Duration.millis(behavior.delayMs))
@@ -467,52 +465,59 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
             }
             const startedDevice = yield* startInventoryDevice(device)
             yield* appendEvent(deviceKey(startedDevice), `Started ${startedDevice.name}`)
-            return startedDevice
-          }).pipe(Effect.onError(() => clearStarting().pipe(Effect.ignore)))
-          current = started
-          if (started.id !== device.id) {
-            openedAs ??= device.id
+            current = startedDevice
+            if (startedDevice.id !== device.id) {
+              openedAs ??= device.id
+            }
           }
+          const now = yield* Clock.currentTimeMillis
+          const latest = yield* SubscriptionRef.get(stateRef)
+          const existing = latest.sessions.find(
+            session =>
+              session.threadId === input.threadId &&
+              session.platform === input.platform &&
+              (session.deviceId === current.id || (openedAs !== undefined && (session.openedAs === openedAs || session.deviceId === openedAs))),
+          )
+          const openedAsFinal = openedAs ?? existing?.openedAs
+          const session: DeviceSession = {
+            threadId: input.threadId,
+            deviceId: current.id,
+            platform: input.platform,
+            openedAt: now,
+            openedBy: input.openedBy,
+            ...(openedAsFinal === undefined ? null : { openedAs: openedAsFinal }),
+          }
+          const inventory = yield* Ref.get(inventoryRef)
+          yield* publish(previous => ({
+            ...previous,
+            devices: listDevices(inventory),
+            starting: previous.starting.filter(
+              entry => !(entry.threadId === input.threadId && entry.deviceId === device.id && entry.platform === input.platform),
+            ),
+            sessions: [
+              ...previous.sessions.filter(
+                candidate =>
+                  !(
+                    candidate.threadId === input.threadId &&
+                    candidate.platform === input.platform &&
+                    (candidate.deviceId === current.id ||
+                      (openedAsFinal !== undefined && candidate.openedAs === openedAsFinal) ||
+                      (openedAs !== undefined && candidate.deviceId === openedAs))
+                  ),
+              ),
+              session,
+            ],
+          }))
+          return session
+        })
+        if (device.booted) {
+          return yield* finishOpen
         }
-        const now = yield* Clock.currentTimeMillis
-        const latest = yield* SubscriptionRef.get(stateRef)
-        const existing = latest.sessions.find(
-          session =>
-            session.threadId === input.threadId &&
-            session.platform === input.platform &&
-            (session.deviceId === current.id || (openedAs !== undefined && (session.openedAs === openedAs || session.deviceId === openedAs))),
-        )
-        const openedAsFinal = openedAs ?? existing?.openedAs
-        const session: DeviceSession = {
-          threadId: input.threadId,
-          deviceId: current.id,
-          platform: input.platform,
-          openedAt: now,
-          openedBy: input.openedBy,
-          ...(openedAsFinal === undefined ? null : { openedAs: openedAsFinal }),
-        }
-        const inventory = yield* Ref.get(inventoryRef)
         yield* publish(previous => ({
           ...previous,
-          devices: listDevices(inventory),
-          starting: previous.starting.filter(
-            entry => !(entry.threadId === input.threadId && entry.deviceId === device.id && entry.platform === input.platform),
-          ),
-          sessions: [
-            ...previous.sessions.filter(
-              candidate =>
-                !(
-                  candidate.threadId === input.threadId &&
-                  candidate.platform === input.platform &&
-                  (candidate.deviceId === current.id ||
-                    (openedAsFinal !== undefined && candidate.openedAs === openedAsFinal) ||
-                    (openedAs !== undefined && candidate.deviceId === openedAs))
-                ),
-            ),
-            session,
-          ],
+          starting: [...previous.starting, { threadId: input.threadId, deviceId: device.id, platform: device.platform, name: device.name }],
         }))
-        return session
+        return yield* finishOpen.pipe(Effect.onError(() => clearStarting().pipe(Effect.ignore)))
       })
 
     const close = (input: {
@@ -539,7 +544,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         if (input.shutdown !== true) {
           for (const session of matches) {
             yield* agentCommands.endForSession(session.threadId, session.deviceId)
-            yield* endViewersForSession(session.threadId, session.deviceId)
+            yield* endViewersForSession(session.threadId, session.deviceId, 'device-closed')
           }
           const matchedKeys = new Set(matches.map(session => `${session.threadId}|${session.platform}|${session.deviceId}`))
           yield* publish(previous => ({
@@ -566,7 +571,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
           yield* stopInventoryDevice(device)
         }
         for (const device of targets) {
-          yield* endViewersForDevice(device.id)
+          yield* endViewersForDevice(device.id, 'device-closed')
           yield* agentCommands.endForDevice(device.id)
         }
         const freshInventory = yield* Ref.get(inventoryRef)
@@ -598,7 +603,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         if (device.booted) {
           yield* stopInventoryDevice(device)
         }
-        yield* endViewersForDevice(device.id)
+        yield* endViewersForDevice(device.id, 'device-closed')
         yield* agentCommands.endForDevice(device.id)
         if (sessionsOnDevice.length > 0 || device.booted) {
           const freshInventory = yield* Ref.get(inventoryRef)
@@ -751,7 +756,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
           expiresAt: now + LIVE_TICKET_TTL_MS,
           state: emptyLiveViewerInputState,
           connected: false,
-          ended: false,
+          endReason: null,
         }
         yield* Ref.update(viewersRef, viewers => new Map(viewers).set(viewerId, record))
         return {
@@ -776,7 +781,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
             if (record === undefined) {
               return [{ _tag: 'failed', error: new LiveTicketRefused({ reason: 'unknown', message: 'This live video ticket is not valid.' }) }, viewers]
             }
-            if (record.ended) {
+            if (record.endReason !== null) {
               return [{ _tag: 'failed', error: new LiveTicketRefused({ reason: 'ended', message: 'This live video ticket has ended.' }) }, viewers]
             }
             if (now >= record.expiresAt) {
@@ -822,8 +827,8 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
                       return
                     }
                     const viewer = (yield* Ref.get(viewersRef)).get(record.viewerId)
-                    if (viewer === undefined || viewer.ended) {
-                      yield* Queue.offer(queue, encodeLiveFrame({ _tag: 'end', flags: 0, timestamp, reason: 'viewer-ended' }))
+                    if (viewer === undefined || viewer.endReason !== null) {
+                      yield* Queue.offer(queue, encodeLiveFrame({ _tag: 'end', flags: 0, timestamp, reason: viewer?.endReason ?? 'stream-failed' }))
                       yield* Queue.end(queue)
                       return
                     }
@@ -889,7 +894,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
           if (record === undefined) {
             return [{ _tag: 'failed', error: new LiveInputRefused({ reason: 'unknown-viewer', message: 'No live viewer matches this viewerId.' }) }, viewers]
           }
-          if (record.ended) {
+          if (record.endReason !== null) {
             return [{ _tag: 'failed', error: new LiveInputRefused({ reason: 'viewer-ended', message: 'This live viewer has ended.' }) }, viewers]
           }
           if (!openSessions.has(`${record.threadId}|${record.deviceId}`)) {
@@ -930,7 +935,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         yield* Ref.set(settingsRef, next)
         let published = false
         if (previous.useDevices && !next.useDevices) {
-          yield* endAllViewers()
+          yield* endAllViewers('devices-off')
           yield* agentCommands.endAll
           yield* publish(state => ({
             ...state,

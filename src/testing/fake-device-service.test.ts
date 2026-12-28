@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Deferred, Duration, Effect, Fiber, Ref, Stream } from 'effect'
+import { Clock, Deferred, Duration, Effect, Fiber, Ref, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { LIVE_STREAM_MAX_MS, LIVE_TICKET_TTL_MS, decodeLiveFrameChunk } from '../domain/device-live.ts'
 import type { DeviceCockpitState } from '../domain/device-state.ts'
@@ -427,6 +427,44 @@ describe('FakeDeviceService', () => {
     }),
   )
 
+  it.effect('clears starting when open is interrupted after boot and before the final publish', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      yield* service.setStartBehavior({ delayMs: 1000 })
+      const clock = yield* Clock.Clock
+      const reached = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      let timeReads = 0
+      const gatedClock: Clock.Clock = {
+        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+        currentTimeMillis: Effect.suspend(() => {
+          timeReads += 1
+          if (timeReads === 2) {
+            return Deferred.succeed(reached, undefined).pipe(Effect.andThen(Deferred.await(gate)), Effect.andThen(clock.currentTimeMillis))
+          }
+          return clock.currentTimeMillis
+        }),
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+        currentTimeNanos: clock.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+        sleep: duration => clock.sleep(duration),
+      }
+      const opening = yield* Effect.forkChild(
+        service.open({ threadId: thread, deviceId: iosTablet, platform: 'ios', openedBy: 'person' }).pipe(Effect.provideService(Clock.Clock, gatedClock)),
+      )
+      yield* TestClock.adjust(Duration.millis(100))
+      expect((yield* service.state).starting).toHaveLength(1)
+      yield* TestClock.adjust(Duration.millis(1000))
+      yield* Deferred.await(reached)
+      expect((yield* service.state).starting).toHaveLength(1)
+      yield* Fiber.interrupt(opening)
+      const state = yield* service.state
+      expect(state.starting).toEqual([])
+      expect(state.sessions).toEqual([])
+    }),
+  )
+
   it.effect('clears a pending tool install when the install fiber is interrupted', () =>
     Effect.gen(function* () {
       const service = yield* makeFakeDeviceService()
@@ -561,7 +599,30 @@ describe('FakeDeviceService', () => {
       yield* TestClock.adjust(Duration.millis(FAKE_LIVE_FRAME_INTERVAL_MS + 1))
       const frames = framesOf(Array.from(yield* Fiber.join(collecting)))
       expect(frames.map(frame => frame._tag)).toEqual(['screen', 'end'])
-      expect(frames[1]).toMatchObject({ reason: 'viewer-ended' })
+      expect(frames[1]).toMatchObject({ reason: 'device-closed' })
+    }),
+  )
+
+  it.effect('ends a live stream with devices-off when devices are switched off', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      yield* openIos(service)
+      const ticket = yield* service.liveTicket({ threadId: thread, deviceId: iosPhone, media: 'h264' })
+      const firstFrame = yield* Deferred.make<void>()
+      const collecting = yield* Effect.forkChild(
+        Stream.runCollect(
+          service.liveVideo(ticket.ticket).pipe(
+            Stream.tap(() => Deferred.succeed(firstFrame, undefined).pipe(Effect.asVoid)),
+            Stream.take(2),
+          ),
+        ),
+      )
+      yield* Deferred.await(firstFrame)
+      yield* service.saveSettings({ useDevices: false })
+      yield* TestClock.adjust(Duration.millis(FAKE_LIVE_FRAME_INTERVAL_MS + 1))
+      const frames = framesOf(Array.from(yield* Fiber.join(collecting)))
+      expect(frames.map(frame => frame._tag)).toEqual(['screen', 'end'])
+      expect(frames[1]).toMatchObject({ reason: 'devices-off' })
     }),
   )
 
