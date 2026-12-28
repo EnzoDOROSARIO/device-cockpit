@@ -1,0 +1,315 @@
+import { Story } from '@effect/ui/testing'
+import { describe, expect, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import { IslandEvents } from '@notrecode/web-plugin'
+import { DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
+import type { DeviceCockpitState, DeviceSession } from '../../domain/device-state.ts'
+import { asDeviceId } from '../../domain/device-values.ts'
+import { makeFakeDeviceService } from '../../testing/fake-device-service.ts'
+import { DeviceFloating, ReadFloatingParams, ReadFloatingSettings, WaitFloatingReconnect } from './device-floating.ts'
+import { DeviceFloatingMessage } from './device-floating-message.ts'
+import { resetDeviceFloatingStores } from './device-floating-store.ts'
+
+const configured = (threadId: string) =>
+  Effect.gen(function* () {
+    const s = yield* Story.make(DeviceFloating, {})
+    s.resolve(ReadFloatingParams, DeviceFloatingMessage.Configured({ threadId }))
+    return s
+  })
+
+const threadSession = (state: DeviceCockpitState, threadId: string, deviceId: string): DeviceSession => {
+  const session = state.sessions.find(candidate => candidate.threadId === threadId && candidate.deviceId === deviceId)
+  if (session === undefined) {
+    throw new Error(`Missing session for ${threadId} ${deviceId}`)
+  }
+  return session
+}
+
+const withPageWidth = <A, E, R>(width: number | undefined, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
+  const holder = globalThis as { innerWidth?: number }
+  const previous = holder.innerWidth
+  if (width === undefined) {
+    delete holder.innerWidth
+  } else {
+    holder.innerWidth = width
+  }
+  return effect.pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        if (previous === undefined) {
+          delete holder.innerWidth
+        } else {
+          holder.innerWidth = previous
+        }
+      }),
+    ),
+  )
+}
+
+describe('DeviceFloating story', () => {
+  it.effect('takes the first state as a baseline, shows a new agent device when the setting is on, and places it at the lower right', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-1'
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const first = yield* fake.state
+      const s = yield* configured(threadId)
+      expect(s.subscriptions).toEqual(['device-floating-state'])
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: first }))
+      expect(s.model.memory.baseline).toBe(true)
+      expect(s.model.memory.known).toEqual(['ios:fake-ios-phone'])
+      expect(s.model.active).toBeNull()
+      expect(s.pending).toEqual([])
+
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-tablet'), openedBy: 'agent' })
+      const second = yield* fake.state
+      const tablet = threadSession(second, threadId, 'fake-ios-tablet')
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: second }))
+      expect(s.pending).toHaveLength(1)
+      expect(s.model.pendingSettingsRequest).toBe(1)
+      s.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 1, sessions: [tablet], autoShowFloating: true }))
+      expect(s.model.active).toMatchObject({
+        key: 'ios:fake-ios-tablet',
+        platform: 'ios',
+        deviceId: 'fake-ios-tablet',
+        name: 'Fake iPad mini',
+        version: 'Fake iOS 1.0',
+      })
+      expect(s.model.rect).toBeNull()
+      expect(s.model.measured).toBe(false)
+      s.send(DeviceFloatingMessage.WindowBounds({ bounds: { left: 100, top: 50, width: 1000, height: 800 } }))
+      expect(s.model.measured).toBe(true)
+      expect(s.model.rect).toEqual({ left: 938, top: 513, width: 150, height: 325 })
+      expect(s.pending).toEqual([])
+    }),
+  )
+
+  it.effect('does nothing when the setting is off, the page is too narrow, or the settings read fails', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-2'
+      const s = yield* configured(threadId)
+      const first = yield* fake.state
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: first }))
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const second = yield* fake.state
+      const phone = threadSession(second, threadId, 'fake-ios-phone')
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: second }))
+      s.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 1, sessions: [phone], autoShowFloating: false }))
+      expect(s.model.active).toBeNull()
+      expect(s.model.pendingSettingsRequest).toBeNull()
+
+      const narrow = yield* withPageWidth(
+        390,
+        Effect.gen(function* () {
+          const otherThread = 'thread-3'
+          const scene = yield* configured(otherThread)
+          const base = yield* fake.state
+          scene.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: base }))
+          yield* fake.open({ threadId: otherThread, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+          const next = yield* fake.state
+          const session = threadSession(next, otherThread, 'fake-ios-phone')
+          scene.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: next }))
+          scene.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 1, sessions: [session], autoShowFloating: true }))
+          return scene
+        }),
+      )
+      expect(narrow.model.active).toBeNull()
+
+      const failedThread = 'thread-4'
+      const failed = yield* configured(failedThread)
+      const base = yield* fake.state
+      failed.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: base }))
+      yield* fake.open({ threadId: failedThread, platform: 'ios', deviceId: asDeviceId('fake-ios-tablet'), openedBy: 'agent' })
+      const next = yield* fake.state
+      failed.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: next }))
+      failed.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsFailed({ requestId: 1 }))
+      expect(failed.model.pendingSettingsRequest).toBeNull()
+      expect(failed.model.active).toBeNull()
+    }),
+  )
+
+  it.effect('replaces one source with a newer one, inherits its stored place, closes when the session ends, and stays closed after the person closes it', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-5'
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const first = yield* fake.state
+      const s = yield* configured(threadId)
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: first }))
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-tablet'), openedBy: 'agent' })
+      const second = yield* fake.state
+      const tablet = threadSession(second, threadId, 'fake-ios-tablet')
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: second }))
+      s.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 1, sessions: [tablet], autoShowFloating: true }))
+      s.send(DeviceFloatingMessage.WindowBounds({ bounds: { left: 0, top: 0, width: 1000, height: 800 } }))
+      s.send(DeviceFloatingMessage.PillOpenChanged({ open: true }))
+      expect(s.model.rect).toEqual({ left: 838, top: 463, width: 150, height: 325 })
+      s.send(DeviceFloatingMessage.Resized({ rect: { left: 700, top: 300, width: 200, height: 433 } }))
+      expect(s.model.rect).toMatchObject({ left: 700, top: 300, width: 200 })
+
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-duo'), openedBy: 'agent' })
+      const third = yield* fake.state
+      const duo = threadSession(third, threadId, 'fake-ios-duo')
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: third }))
+      s.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 2, sessions: [duo], autoShowFloating: true }))
+      expect(s.model.active?.key).toBe('ios:fake-ios-duo')
+      expect(s.model.rect).toMatchObject({ left: 700, top: 300, width: 200 })
+
+      yield* fake.close({ threadId, deviceId: asDeviceId('fake-ios-duo') })
+      const ended = yield* fake.state
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: ended }))
+      expect(s.model.active).toBeNull()
+
+      const reopened = yield* configured('thread-6')
+      const empty = yield* fake.state
+      reopened.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: empty }))
+      yield* fake.open({ threadId: 'thread-6', platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const fresh = yield* fake.state
+      const phone = threadSession(fresh, 'thread-6', 'fake-ios-phone')
+      reopened.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: fresh }))
+      reopened.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 1, sessions: [phone], autoShowFloating: true }))
+      expect(reopened.model.active?.key).toBe('ios:fake-ios-phone')
+      reopened.send(DeviceFloatingMessage.WindowBounds({ bounds: { left: 0, top: 0, width: 1000, height: 800 } }))
+      reopened.send(DeviceFloatingMessage.ClickedClose())
+      expect(reopened.model.active).toBeNull()
+      expect(reopened.model.rect).toBeNull()
+      expect(reopened.model.memory.dismissed).toContain('ios:fake-ios-phone')
+      expect(reopened.pending).toEqual([])
+
+      yield* fake.close({ threadId: 'thread-6', deviceId: asDeviceId('fake-ios-phone') })
+      const gone = yield* fake.state
+      reopened.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: gone }))
+      yield* fake.open({ threadId: 'thread-6', platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const reopenedByAgent = yield* fake.state
+      reopened.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: reopenedByAgent }))
+      expect(reopened.pending).toEqual([])
+      expect(reopened.model.active).toBeNull()
+
+      yield* fake.open({ threadId: 'thread-6', platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'person' })
+      const personOpened = yield* fake.state
+      reopened.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: personOpened }))
+      expect(reopened.model.memory.dismissed).toEqual([])
+      yield* fake.close({ threadId: 'thread-6', deviceId: asDeviceId('fake-ios-phone') })
+      const personClosed = yield* fake.state
+      reopened.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: personClosed }))
+      yield* fake.open({ threadId: 'thread-6', platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const agentAgain = yield* fake.state
+      const agentAgainSession = threadSession(agentAgain, 'thread-6', 'fake-ios-phone')
+      reopened.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: agentAgain }))
+      reopened.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 2, sessions: [agentAgainSession], autoShowFloating: true }))
+      expect(reopened.model.active?.key).toBe('ios:fake-ios-phone')
+    }),
+  )
+
+  it.effect('opens a closed float in the right panel and emits the device panel without closing the device', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-7'
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const first = yield* fake.state
+      const s = yield* configured(threadId)
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: first }))
+      yield* fake.open({ threadId, platform: 'android', deviceId: asDeviceId('Fake Pixel AVD'), openedBy: 'agent' })
+      const second = yield* fake.state
+      const session = threadSession(second, threadId, 'emulator-5554')
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: second }))
+      s.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 1, sessions: [session], autoShowFloating: true }))
+      expect(s.model.active?.deviceId).toBe('Fake Pixel AVD')
+      s.send(DeviceFloatingMessage.ClickedOpenInPanel()).emitted(
+        IslandEvents.OpenPanel({
+          kind: DEVICE_PANEL_KIND,
+          params: {
+            threadId,
+            panelKey: `${threadId}:android:Fake%20Pixel%20AVD`,
+            platform: 'android',
+            deviceId: 'Fake Pixel AVD',
+          },
+          beside: true,
+        }),
+      )
+      expect(s.model.active).toBeNull()
+      expect(s.model.rect).toBeNull()
+      expect(s.pending).toEqual([])
+      expect(s.current.emitted).toEqual([])
+    }),
+  )
+
+  it.effect('resubscribes after a failed watch, keeps its baseline and shows a device opened during the gap', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-8'
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const first = yield* fake.state
+      const s = yield* configured(threadId)
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: first }))
+      expect(s.model.memory.baseline).toBe(true)
+      s.subscription('device-floating-state', DeviceFloatingMessage.StateStreamFailed())
+      expect(s.pending).toHaveLength(1)
+      expect(s.model.reconnecting).toBe(true)
+      s.resolve(WaitFloatingReconnect, DeviceFloatingMessage.ReconnectWatch())
+      expect(s.model.watchEpoch).toBe(1)
+      expect(s.model.reconnecting).toBe(false)
+      expect(s.subscriptions).toEqual(['device-floating-state-1'])
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-tablet'), openedBy: 'agent' })
+      const second = yield* fake.state
+      const tablet = threadSession(second, threadId, 'fake-ios-tablet')
+      s.subscription('device-floating-state-1', DeviceFloatingMessage.ReceivedState({ state: second }))
+      s.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 1, sessions: [tablet], autoShowFloating: true }))
+      expect(s.model.active?.key).toBe('ios:fake-ios-tablet')
+    }),
+  )
+
+  it.effect('remembers the float place and dismissal per thread in memory, but no thread keeps a second window', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-9'
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const first = yield* fake.state
+      const s = yield* configured(threadId)
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: first }))
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-tablet'), openedBy: 'agent' })
+      const second = yield* fake.state
+      const tablet = threadSession(second, threadId, 'fake-ios-tablet')
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: second }))
+      s.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 1, sessions: [tablet], autoShowFloating: true }))
+      s.send(DeviceFloatingMessage.WindowBounds({ bounds: { left: 0, top: 0, width: 1000, height: 800 } }))
+      s.send(DeviceFloatingMessage.Moved({ left: 100, top: 100 }))
+      expect(s.model.rect).toMatchObject({ left: 100, top: 100 })
+
+      const remounted = yield* configured(threadId)
+      expect(remounted.model.active?.key).toBe('ios:fake-ios-tablet')
+      expect(remounted.model.rect).toMatchObject({ left: 100, top: 100 })
+      expect(remounted.subscriptions).toEqual(['device-floating-state'])
+    }),
+  )
+
+  it.effect('never shows a device for another thread', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-10'
+      const s = yield* configured(threadId)
+      const first = yield* fake.state
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: first }))
+      yield* fake.open({ threadId: 'thread-11', platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const second = yield* fake.state
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: second }))
+      expect(s.pending).toEqual([])
+      expect(s.model.active).toBeNull()
+    }),
+  )
+})

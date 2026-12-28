@@ -608,6 +608,66 @@
           "test": "opens another booted device while a cold boot is still held"
         }
       ]
+    },
+    {
+      "id": "device-floating-preview",
+      "title": "The device floating preview over a thread",
+      "summary": "One draggable, resizable live device window per thread, shown when an agent opens a device with the floating setting on and the page wide enough, clamped inside the thread panel, remembered in memory per thread, dismissed after a person closes it, and gone when the session ends.",
+      "surfaces": ["web"],
+      "operations": [
+        "deviceCockpit.state.watch",
+        "deviceCockpit.settings.read",
+        "deviceCockpit.live.ticket",
+        "deviceCockpit.live.video",
+        "deviceCockpit.live.input"
+      ],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/domain/device-auto-show.test.ts",
+          "test": "shows new agent sessions only, and shows nothing for person-opened sessions"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-auto-show.test.ts",
+          "test": "does not reopen a device the person closed, until the person opens it again"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-floating-layout.test.ts",
+          "test": "places a new window 12 px from the lower-right corner and clamps it inside the container margins"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-floating-layout.test.ts",
+          "test": "moves by drag delta only after the 6 px tap slop and stays inside the margins"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-floating-layout.test.ts",
+          "test": "resizes with aspect kept and the opposite edge held still on each handle"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-floating-layout.test.ts",
+          "test": "uses 12 px corners except dynamic Android corners based on the short side"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-floating.scene.test.ts",
+          "test": "shows the floating screen for a new agent device with the fake service and closes it without closing the session"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/device-floating.story.test.ts",
+          "test": "takes the first state as a baseline, shows a new agent device when the setting is on, and places it at the lower right"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/device-floating.story.test.ts",
+          "test": "replaces one source with a newer one, inherits its stored place, closes when the session ends, and stays closed after the person closes it"
+        }
+      ]
     }
   ]
 }
