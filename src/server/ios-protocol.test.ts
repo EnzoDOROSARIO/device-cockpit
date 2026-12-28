@@ -287,6 +287,38 @@ describe('iOS protocol helpers', () => {
       }
     }
 
+    const metaModifiers = { alt: false, ctrl: false, meta: true, shift: false }
+    const chord = translateIosInputEvents(
+      initialIosInputState(),
+      [{ _tag: 'key', action: 'down', code: 'KeyR', key: 'r', modifiers: metaModifiers }],
+      'portrait',
+    )
+    expect(chord.ok).toBe(true)
+    if (chord.ok) {
+      expect(chord.messages.map(message => parseTaggedMessage(message)?.payload)).toEqual([
+        { type: 'down', usage: 0xe3 },
+        { type: 'down', usage: 0x15 },
+        { type: 'up', usage: 0x15 },
+        { type: 'up', usage: 0xe3 },
+      ])
+      expect(Array.from(chord.state.pressedUsages)).toEqual([])
+      const laterUp = translateIosInputEvents(chord.state, [{ _tag: 'key', action: 'up', code: 'KeyR', key: 'r', modifiers: metaModifiers }], 'portrait')
+      expect(laterUp.ok && laterUp.messages.length).toBe(0)
+    }
+    const heldCommand = translateIosInputEvents(
+      { ...initialIosInputState(), pressedUsages: new Set([0xe3]) },
+      [{ _tag: 'key', action: 'down', code: 'KeyA', key: 'a', modifiers: metaModifiers }],
+      'portrait',
+    )
+    expect(heldCommand.ok).toBe(true)
+    if (heldCommand.ok) {
+      expect(heldCommand.messages.map(message => parseTaggedMessage(message)?.payload)).toEqual([
+        { type: 'down', usage: 0x04 },
+        { type: 'up', usage: 0x04 },
+      ])
+      expect(Array.from(heldCommand.state.pressedUsages)).toEqual([0xe3])
+    }
+
     const text = translateIosInputEvents(initialIosInputState(), [{ _tag: 'text', text: 'hello' }], 'portrait')
     expect(text.ok && text.messages.length === 0).toBe(true)
     const unavailable = translateIosInputEvents(initialIosInputState(), [{ _tag: 'button', button: 'recents' }], 'portrait')

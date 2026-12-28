@@ -178,7 +178,7 @@ const listPlatform = (platform: DevicePlatformShape) =>
     return {
       support: {
         available: true,
-        reason: availability.reason,
+        reason: listed.incomplete ? listed.detail : availability.reason,
         listIncomplete: listed.incomplete,
       } satisfies PlatformSupport,
       devices: listed.devices,
@@ -198,6 +198,7 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
     const viewerTombstonesRef = yield* Ref.make<ReadonlyMap<string, ViewerTombstone>>(new Map())
     const ticketTombstonesRef = yield* Ref.make<ReadonlyMap<string, TicketTombstone>>(new Map())
     const lifecycleLock = yield* Semaphore.make(1)
+    const settingsLock = yield* Semaphore.make(1)
     const watchScope = yield* Scope.make()
     const generationRef = yield* Ref.make(0)
     const deviceLocksRef = yield* Ref.make<ReadonlyMap<string, Semaphore.Semaphore>>(new Map())
@@ -392,8 +393,18 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
             return yield* Effect.fail(new DeviceOperationFailed({ message: 'Device support stopped while the device list was loading. Refresh again.' }))
           }
           const before = yield* SubscriptionRef.get(stateRef)
-          const iosDevices = iosResult.incomplete ? before.devices.filter(device => device.platform === 'ios') : iosResult.devices
-          const androidDevices = androidResult.incomplete ? before.devices.filter(device => device.platform === 'android') : androidResult.devices
+          const mergeIncomplete = (
+            platform: DevicePlatform,
+            result: { readonly devices: ReadonlyArray<Device>; readonly incomplete: boolean },
+          ): ReadonlyArray<Device> => {
+            if (!result.incomplete) {
+              return result.devices
+            }
+            const received = new Set(result.devices.map(device => device.id))
+            return [...result.devices, ...before.devices.filter(device => device.platform === platform && !received.has(device.id))]
+          }
+          const iosDevices = mergeIncomplete('ios', iosResult)
+          const androidDevices = mergeIncomplete('android', androidResult)
           const platforms: DevicePlatforms = {
             ios: iosResult.support,
             android: androidResult.support,
@@ -1096,8 +1107,19 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
                 deviceEvents.push(event)
               }
             } else {
+              const beforeEvent = targetState
               targetState = applyLiveInputEvents(targetState, input.batchSeq, [event])
-              deviceEvents.push(event)
+              if (event._tag === 'pointer' && event.action !== 'begin') {
+                if (beforeEvent.activePointer !== null) {
+                  deviceEvents.push(event)
+                }
+              } else if (event._tag === 'key' && event.action === 'up') {
+                if (beforeEvent.pressedKeys.some(press => press.code === event.code)) {
+                  deviceEvents.push(event)
+                }
+              } else {
+                deviceEvents.push(event)
+              }
             }
           }
           const nextRecord: ViewerRecord = { ...record, inputState: targetState }
@@ -1125,44 +1147,46 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
       })
 
     const saveSettings = (patch: DeviceCockpitSettingsPatch): Effect.Effect<DeviceCockpitSettings, DeviceCockpitOperationError> =>
-      Effect.gen(function* () {
-        const saved = yield* Semaphore.withPermit(lifecycleLock)(
-          Effect.gen(function* () {
-            const stored = yield* settingsStore.save(patch)
-            const { previous, settings: next } = stored
-            yield* Ref.set(settingsRef, next)
-            const turningOff = previous.useDevices && !next.useDevices
-            if (turningOff) {
-              yield* Ref.update(generationRef, value => value + 1)
-              yield* publish(state => ({
-                ...state,
-                service: { state: 'disabled', detail: null },
-                platforms: offPlatforms,
-                devices: [],
-                starting: [],
-                sessions: [],
-              }))
-            } else if (!previous.useDevices && next.useDevices) {
-              yield* publish(state => ({
-                ...state,
-                service: { state: 'idle', detail: null },
-              }))
-            } else {
-              yield* publish(state => state)
-            }
-            const agentRevoked = (previous.agentAccess && !next.agentAccess) || hasRevokedProjectChoice(previous, next)
-            return { next, turningOff, agentRevoked }
-          }),
-        )
-        if (saved.turningOff) {
-          yield* endAllViewers('devices-off')
-          yield* agentCommands.endAll.pipe(Effect.ignore)
-          yield* hub.stop.pipe(Effect.ignore)
-        } else if (saved.agentRevoked) {
-          yield* agentCommands.endAll.pipe(Effect.ignore)
-        }
-        return saved.next
-      })
+      Semaphore.withPermit(settingsLock)(
+        Effect.gen(function* () {
+          const saved = yield* Semaphore.withPermit(lifecycleLock)(
+            Effect.gen(function* () {
+              const stored = yield* settingsStore.save(patch)
+              const { previous, settings: next } = stored
+              yield* Ref.set(settingsRef, next)
+              const turningOff = previous.useDevices && !next.useDevices
+              if (turningOff) {
+                yield* Ref.update(generationRef, value => value + 1)
+                yield* publish(state => ({
+                  ...state,
+                  service: { state: 'disabled', detail: null },
+                  platforms: offPlatforms,
+                  devices: [],
+                  starting: [],
+                  sessions: [],
+                }))
+              } else if (!previous.useDevices && next.useDevices) {
+                yield* publish(state => ({
+                  ...state,
+                  service: { state: 'idle', detail: null },
+                }))
+              } else {
+                yield* publish(state => state)
+              }
+              const agentRevoked = (previous.agentAccess && !next.agentAccess) || hasRevokedProjectChoice(previous, next)
+              return { next, turningOff, agentRevoked }
+            }),
+          )
+          if (saved.turningOff) {
+            yield* endAllViewers('devices-off')
+            yield* agentCommands.endAll.pipe(Effect.ignore)
+            yield* hub.stop.pipe(Effect.ignore)
+          } else if (saved.agentRevoked) {
+            yield* agentCommands.endAll.pipe(Effect.ignore)
+          }
+          return saved.next
+        }),
+      )
 
     const seenToolsRef = yield* Ref.make(toolProgressKey(initialTools))
     const toolsWatcher = tools.changes.pipe(

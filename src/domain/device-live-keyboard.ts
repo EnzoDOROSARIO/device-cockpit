@@ -163,9 +163,6 @@ export const liveKeyDownDecision = (platform: DevicePlatform, event: LiveKeyInpu
 }
 
 export const liveKeyUpDecision = (platform: DevicePlatform, event: LiveKeyInput): LiveKeyDecision => {
-  if (isDeadKey(event.key)) {
-    return leaveToBrowser()
-  }
   if (platform !== 'ios' || !IOS_HID_CODES.has(event.code)) {
     return leaveToBrowser()
   }

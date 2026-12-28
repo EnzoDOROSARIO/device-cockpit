@@ -67,7 +67,7 @@ export const resolveDeviceDataDir = (path: Path.Path, override?: string): Effect
 export const makeLayerRealDeviceTools = (
   options: LayerRealDeviceToolsOptions = {},
 ): Layer.Layer<DeviceTools, DeviceOperationFailed, FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner> =>
-  Layer.effect(
+  Layer.scoped(
     DeviceTools,
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

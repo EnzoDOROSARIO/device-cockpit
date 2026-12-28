@@ -1,6 +1,6 @@
 import { ChildProcess } from 'effect/process'
 import type { ChildProcessSpawner } from 'effect/process'
-import { Deferred, Duration, Effect, Fiber, Ref, Stream, SubscriptionRef } from 'effect'
+import { Deferred, Duration, Effect, Fiber, Ref, Scope, Stream, SubscriptionRef } from 'effect'
 import type { FileSystem, Path } from 'effect'
 import { DeviceOperationFailed, DeviceToolInstallFailed } from '../domain/device-errors.ts'
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
@@ -71,9 +71,10 @@ const sha256Hex = (bytes: Uint8Array): Effect.Effect<string> =>
     return hexOf(new Uint8Array(digest))
   })
 
-export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Effect<RealDeviceToolsShape, DeviceOperationFailed> =>
+export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Effect<RealDeviceToolsShape, DeviceOperationFailed, Scope.Scope> =>
   Effect.gen(function* () {
     const { dataDir, fs, path, spawner, nodePath } = options
+    const serviceScope = yield* Effect.scope
     const toolsDir = path.join(dataDir, 'tools')
     const npmPath = options.npmPath ?? path.join(path.dirname(nodePath), 'npm')
     const packageDir = options.packageDir ?? path.join(import.meta.dirname, 'device-tool-packages')
@@ -275,6 +276,12 @@ export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Eff
               output += handle.failedToSpawn
               return { exitCode: 127 }
             }
+            yield* Effect.addFinalizer(() =>
+              handle.kill({ killSignal: 'SIGTERM', forceKillAfter: '1 second' }).pipe(
+                Effect.catch(() => Effect.void),
+                Effect.ignore,
+              ),
+            )
             yield* report('Downloading packages', 45)
             let exited = false
             const progressFiber = yield* Effect.forkScoped(
@@ -392,7 +399,7 @@ export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Eff
         yield* fs.rename(stagedFile, finalFile)
       }).pipe(Effect.catch(error => recoverToolError('androidPhoneHelper', error)))
 
-    const runInstall = (tool: DeviceToolName, cancelSignal: Deferred.Deferred<void>): Effect.Effect<DeviceToolInstallResult, DeviceCockpitOperationError> =>
+    const performInstall = (tool: DeviceToolName, cancelSignal: Deferred.Deferred<void>): Effect.Effect<DeviceToolInstallResult, DeviceCockpitOperationError> =>
       Effect.gen(function* () {
         const random = globalThis.crypto.randomUUID().replaceAll('-', '').slice(0, 10)
         yield* ensureToolsDir
@@ -460,7 +467,17 @@ export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Eff
         if (!claimed) {
           return yield* Effect.fail(new DeviceOperationFailed({ message: `Installing ${tool} is already in progress.` }))
         }
-        return yield* runInstall(tool, cancelSignal)
+        const deferred = yield* Deferred.make<DeviceToolInstallResult, DeviceCockpitOperationError>()
+        const runner = Effect.gen(function* () {
+          const outcome = yield* Effect.exit(performInstall(tool, cancelSignal))
+          yield* Deferred.done(deferred, outcome).pipe(Effect.ignore)
+        }).pipe(
+          Effect.onInterrupt(() =>
+            Deferred.fail(deferred, new DeviceOperationFailed({ message: 'Device tools closed before the installation finished.' })).pipe(Effect.ignore),
+          ),
+        )
+        yield* Effect.forkIn(runner, serviceScope)
+        return yield* Deferred.await(deferred)
       })
 
     const cancel = (tool: DeviceToolName): Effect.Effect<DeviceToolCancelResult, DeviceCockpitOperationError> =>

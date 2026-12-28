@@ -109,6 +109,11 @@ describe('live keyboard and paste rules', () => {
       preventDefault: true,
       events: [{ _tag: 'key', action: 'up', code: 'KeyA', key: 'a', modifiers: { alt: false, ctrl: false, meta: false, shift: false } }],
     })
+    expect(liveKeyUpDecision('ios', key({ code: 'KeyE', key: 'Dead' }))).toEqual({
+      preventDefault: true,
+      events: [{ _tag: 'key', action: 'up', code: 'KeyE', key: 'Dead', modifiers: { alt: false, ctrl: false, meta: false, shift: false } }],
+    })
+    expect(liveKeyUpDecision('ios', key({ code: 'KeyE', key: 'Process' })).events).toHaveLength(1)
     expect(liveKeyDownDecision('ios', key({ code: 'KeyK', key: 'k', meta: true }))).toEqual({ preventDefault: false, events: [] })
     expect(liveKeyDownDecision('ios', key({ code: 'KeyR', key: 'r', meta: true })).preventDefault).toBe(true)
     expect(liveKeyDownDecision('ios', key({ code: 'KeyV', key: 'v', ctrl: true }))).toEqual({ preventDefault: false, events: [] })

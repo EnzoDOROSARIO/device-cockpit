@@ -1085,6 +1085,23 @@ describe('live screen runtime: input batching, keyboard and paste', () => {
     await settle()
     expect(harness.rpc.sentBatches).toHaveLength(before + 1)
   })
+  it('releases a held key whose key up reports Dead', async () => {
+    const harness = setup()
+    await startStream(harness)
+    await presentH264(harness)
+    const before = harness.rpc.sentBatches.length
+    expect(harness.runtime.keyDown(keyInput({ code: 'KeyE', key: 'e' }))).toEqual({ preventDefault: true })
+    harness.scheduler.frame()
+    await settle()
+    expect(harness.rpc.sentBatches).toHaveLength(before + 1)
+    expect(harness.runtime.keyUp(keyInput({ code: 'KeyE', key: 'Dead' }))).toEqual({ preventDefault: true })
+    harness.scheduler.frame()
+    await settle()
+    expect(harness.rpc.sentBatches).toHaveLength(before + 2)
+    expect(harness.rpc.sentBatches.at(-1)?.events).toEqual([
+      { _tag: 'key', action: 'up', code: 'KeyE', key: 'Dead', modifiers: { alt: false, ctrl: false, meta: false, shift: false } },
+    ])
+  })
 })
 
 describe('live screen runtime: ticket renewal, hidden pause and reconnection', () => {
@@ -1320,6 +1337,35 @@ describe('live screen runtime: ticket renewal, hidden pause and reconnection', (
     off.scheduler.advance(20_000)
     await settle()
     expect(off.rpc.ticketRequests).toHaveLength(1)
+  })
+
+  it('flushes pending input after promoting a connection that closed its in-flight batch', async () => {
+    const harness = setup({ maxStreamMs: 1000 })
+    await startStream(harness)
+    await presentH264(harness)
+    harness.rpc.autoAck = false
+    harness.surface.rectValue = { left: 0, top: 0, width: 100, height: 100 }
+    harness.runtime.pointerDown({ pointerId: 1, button: 0, clientX: 10, clientY: 10, pointerType: 'touch' })
+    harness.scheduler.frame()
+    await settle()
+    expect(harness.rpc.inputCalls).toHaveLength(1)
+    harness.runtime.pointerUp({ pointerId: 1, clientX: 10, clientY: 10 })
+    harness.scheduler.advance(liveRenewalDelay(1000))
+    await settle()
+    const nextStream = harness.rpc.streams[1]!
+    nextStream.queue.pushFrame(screenFrame())
+    nextStream.queue.pushFrame(decoderFrame())
+    nextStream.queue.pushFrame(keyFrame())
+    await settle()
+    const nextDecoder = harness.decoders.decoders.at(-1)!
+    nextDecoder.handlers.output(harness.decoders.nextDecoded().frame)
+    await settle()
+    expect(harness.rpc.inputCalls).toHaveLength(1)
+    harness.scheduler.frame()
+    await settle()
+    expect(harness.rpc.inputCalls).toHaveLength(2)
+    expect(harness.rpc.inputCalls[1]?.batch.viewerId).toBe('viewer-2')
+    expect(harness.rpc.inputCalls[1]?.batch.events).toEqual([{ _tag: 'pointer', action: 'end', x: 0.1, y: 0.1 }])
   })
 
   it('keeps the old stream open until the held re-begin batch is answered and closes it after two seconds otherwise', async () => {

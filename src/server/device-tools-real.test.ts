@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Deferred, Duration, Effect, Fiber, Path, Stream } from 'effect'
+import { Deferred, Duration, Effect, Exit, Fiber, Path, Scope, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
-import { chmod, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { deviceToolSpecs } from '../domain/device-tools.ts'
 import { makeRealDeviceTools } from './device-tools-real.ts'
@@ -34,6 +34,31 @@ exit 1
 `
 
 const withPath = <A, E>(effect: Effect.Effect<A, E, Path.Path>) => Effect.provide(effect, Path.layer)
+
+const pidAlive = (pid: number): boolean => {
+  try {
+    globalThis.process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const waitFor = (check: Effect.Effect<boolean>, attempts = 200) =>
+  Effect.gen(function* () {
+    for (let index = 0; index < attempts; index += 1) {
+      if (yield* check) {
+        return true
+      }
+      yield* Effect.promise(
+        () =>
+          new Promise<void>(resolve => {
+            setTimeout(resolve, 25)
+          }),
+      )
+    }
+    return yield* check
+  })
 
 const makeTools = (
   dataDir: string,
@@ -319,6 +344,71 @@ fi
         const cancelled = yield* Effect.flip(Fiber.join(cancelFiber))
         expect(cancelled).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: 'cancelled' })
         expect(yield* Deferred.isDone(aborted)).toBe(true)
+      }),
+    ),
+  )
+
+  it.effect('finishes an installation after its caller is interrupted', () =>
+    withPath(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-tools-caller-'))
+        const slowNpm = `#!/bin/sh
+sleep 0.4
+if grep -q expo-device-hub package.json; then
+  mkdir -p node_modules/expo-device-hub/dist/server
+  echo "console.log('hub')" > node_modules/expo-device-hub/dist/server/cli.mjs
+else
+  mkdir -p node_modules/agent-device/bin
+  echo "console.log('agent')" > node_modules/agent-device/bin/agent-device.mjs
+fi
+`
+        const npm = yield* Effect.promise(() => scriptFile(dir, 'npm', slowNpm))
+        const tools = yield* makeTools(join(dir, 'data'), npm)
+        const fiber = yield* Effect.forkChild(tools.install('hub'))
+        yield* Stream.runHead(Stream.filter(tools.changes, progress => progress.hub._tag === 'installing'))
+        yield* Fiber.interrupt(fiber)
+        expect((yield* tools.progress).hub._tag).toBe('installing')
+        const installed = yield* waitFor(Effect.map(tools.progress, progress => progress.hub._tag === 'installed'))
+        expect(installed).toBe(true)
+        expect(yield* tools.progress).toMatchObject({ hub: { _tag: 'installed' } })
+        expect(yield* tools.entryPath('hub')).not.toBeNull()
+      }),
+    ),
+  )
+
+  it.effect('stops a running installation process when the service scope closes', () =>
+    withPath(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-tools-scope-'))
+        const pidFile = join(dir, 'npm.pid')
+        const npm = yield* Effect.promise(() =>
+          scriptFile(
+            dir,
+            'npm',
+            `#!/bin/sh
+echo $$ > ${JSON.stringify(pidFile)}
+exec sleep 30
+`,
+          ),
+        )
+        const serviceScope = yield* Scope.make()
+        const tools = yield* makeTools(join(dir, 'data'), npm).pipe(Effect.provideService(Scope.Scope, serviceScope))
+        const fiber = yield* Effect.forkChild(tools.install('hub'))
+        const wrotePid = yield* waitFor(
+          Effect.promise(() =>
+            access(pidFile).then(
+              () => true,
+              () => false,
+            ),
+          ),
+        )
+        expect(wrotePid).toBe(true)
+        const pid = Number(yield* Effect.promise(() => readFile(pidFile, 'utf8')))
+        expect(pidAlive(pid)).toBe(true)
+        yield* Scope.close(serviceScope, Exit.void)
+        const gone = yield* waitFor(Effect.sync(() => !pidAlive(pid)))
+        expect(gone).toBe(true)
+        yield* Fiber.interrupt(fiber)
       }),
     ),
   )

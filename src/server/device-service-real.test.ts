@@ -21,6 +21,8 @@ import type { Device, DeviceId } from '../domain/device-values.ts'
 import type { PlatformListResult } from '../domain/device-agent.ts'
 import type { PlatformSupport, ServiceStatus } from '../domain/device-state.ts'
 import type { LiveInputEvent } from '../domain/device-input.ts'
+import { applySettingsPatch, defaultDeviceCockpitSettings } from '../domain/device-settings.ts'
+import type { DeviceSettingsStoreShape } from './device-settings-store.ts'
 import { makeRealDeviceService } from './device-service-real.ts'
 import type { ViewerEndReason } from './device-service-real.ts'
 
@@ -289,11 +291,12 @@ describe('real DeviceService', () => {
         expect(first.devices.map(device => device.id).toSorted()).toEqual(['Pixel AVD', 'ios-1'])
         yield* Ref.update(ios.state, current => ({
           ...current,
-          listed: { devices: [], incomplete: true, detail: 'simctl timed out' },
+          listed: { devices: [iosDevice('ios-3', 'iPhone 3')], incomplete: true, detail: 'simctl timed out' },
         }))
         const second = yield* service.refresh
         expect(second.platforms.ios.listIncomplete).toBe(true)
-        expect(second.devices.filter(device => device.platform === 'ios').map(device => device.id)).toEqual(['ios-1'])
+        expect(second.platforms.ios.reason).toBe('simctl timed out')
+        expect(second.devices.filter(device => device.platform === 'ios').map(device => device.id)).toEqual(['ios-3', 'ios-1'])
         yield* Ref.update(ios.state, current => ({
           ...current,
           listed: { devices: [iosDevice('ios-2', 'iPhone 2')], incomplete: false, detail: null },
@@ -1106,6 +1109,16 @@ echo ok > node_modules/expo-device-hub/dist/server/cli.mjs
           events: [{ _tag: 'pointer', action: 'begin', x: 0.5, y: 0.6 }],
         })
         yield* service.liveInput({
+          viewerId: oldTicket.viewerId,
+          batchSeq: 1,
+          events: [{ _tag: 'pointer', action: 'move', x: 0.9, y: 0.9 }],
+        })
+        yield* service.liveInput({
+          viewerId: oldTicket.viewerId,
+          batchSeq: 2,
+          events: [{ _tag: 'pointer', action: 'end', x: 0.9, y: 0.9 }],
+        })
+        yield* service.liveInput({
           viewerId: newTicket.viewerId,
           batchSeq: 1,
           events: [{ _tag: 'pointer', action: 'move', x: 0.7, y: 0.8 }],
@@ -1170,6 +1183,11 @@ echo ok > node_modules/expo-device-hub/dist/server/cli.mjs
           viewerId: newTicket.viewerId,
           batchSeq: 0,
           events: [{ _tag: 'key', action: 'down', code: 'KeyA', key: 'a', modifiers }],
+        })
+        yield* service.liveInput({
+          viewerId: oldTicket.viewerId,
+          batchSeq: 1,
+          events: [{ _tag: 'key', action: 'up', code: 'KeyA', key: 'a', modifiers }],
         })
         yield* Fiber.interrupt(oldStream)
         yield* service.close({ threadId: 'thread-1', deviceId: asDeviceId('ios-1') })
@@ -1424,13 +1442,77 @@ echo ok > node_modules/expo-device-hub/dist/server/cli.mjs
     ),
   )
 
+  it.effect('finishes a slow stop before allowing devices to be turned on again', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-settings-serial-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const stopStarted = yield* Deferred.make<void>()
+        const stopGate = yield* Deferred.make<void>()
+        const stopCalls = yield* Ref.make(0)
+        const settingsRef = yield* Ref.make(defaultDeviceCockpitSettings)
+        const store: DeviceSettingsStoreShape = {
+          filePath: join(dir, 'settings.json'),
+          read: Effect.map(Ref.get(settingsRef), settings => ({ settings, unreadable: false })),
+          save: patch =>
+            Effect.gen(function* () {
+              const previous = yield* Ref.get(settingsRef)
+              const next = applySettingsPatch(previous, patch)
+              yield* Ref.set(settingsRef, next)
+              return { previous, settings: next }
+            }),
+        }
+        const hubShape: DeviceHubShape = {
+          ...hub.shape,
+          stop: Effect.gen(function* () {
+            const count = yield* Ref.updateAndGet(stopCalls, value => value + 1)
+            if (count === 1) {
+              yield* Deferred.succeed(stopStarted, undefined)
+              yield* Deferred.await(stopGate)
+            }
+            yield* SubscriptionRef.set(hub.statusRef, { state: 'disabled', detail: null })
+          }),
+        }
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: (yield* makeFakeTools()).shape,
+          hub: hubShape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+          settingsStore: store,
+        })
+        yield* service.saveSettings({ useDevices: true })
+        const off = yield* Effect.forkChild(service.saveSettings({ useDevices: false }))
+        yield* Deferred.await(stopStarted)
+        const on = yield* Effect.forkChild(service.saveSettings({ useDevices: true }))
+        for (let index = 0; index < 50; index += 1) {
+          yield* Effect.yieldNow
+        }
+        expect(on.pollUnsafe()).toBeUndefined()
+        expect((yield* service.state).service.state).toBe('disabled')
+        yield* Deferred.succeed(stopGate, undefined)
+        yield* Fiber.join(off)
+        yield* Fiber.join(on)
+        expect((yield* service.state).service).toEqual({ state: 'idle', detail: null })
+        expect(yield* Ref.get(stopCalls)).toBe(1)
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
   it.effect('refuses only the documented end reasons at the type level', () =>
     Effect.sync(() => {
-      const reason: ViewerEndReason = 'viewer-left'
-      // @ts-expect-error a sixth end reason must not compile
-      const sixth: ViewerEndReason = 'stream-ended'
-      expect(reason).toBe('viewer-left')
-      expect(sixth).toBe('stream-ended')
+      type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
+      type Exact<A extends true> = A
+      const exact: Exact<Equal<ViewerEndReason, 'max-lifetime' | 'device-closed' | 'devices-off' | 'viewer-left' | 'stream-failed'>> = true
+      expect(exact).toBe(true)
     }),
   )
 

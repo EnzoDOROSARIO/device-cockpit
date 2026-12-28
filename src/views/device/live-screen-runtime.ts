@@ -1062,6 +1062,9 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       pendingEvents = [...rebegin.events.filter(event => liveInputEventSupportedOn(platform, event)), ...pendingEvents]
       pumpImmediate()
     }
+    if (pendingEvents.length > 0) {
+      scheduleFlush()
+    }
     scheduleRenewal(connection)
     publish()
   }

@@ -258,6 +258,23 @@ export const translateIosInputEvents = (state: IosInputState, events: ReadonlyAr
           break
         }
         if (event.action === 'down') {
+          if (event.modifiers.meta) {
+            const commandUsage = 0xe3
+            const commandHeld = pressedUsages.has(commandUsage)
+            if (!commandHeld) {
+              messages.push(taggedMessage(6, { type: 'down', usage: commandUsage }))
+            }
+            if (pressedUsages.has(usage)) {
+              messages.push(taggedMessage(6, { type: 'up', usage }))
+            }
+            messages.push(taggedMessage(6, event.modifiers.shift ? { type: 'down', usage, shifted: true } : { type: 'down', usage }))
+            messages.push(taggedMessage(6, { type: 'up', usage }))
+            if (!commandHeld) {
+              messages.push(taggedMessage(6, { type: 'up', usage: commandUsage }))
+            }
+            pressedUsages.delete(usage)
+            break
+          }
           if (pressedUsages.has(usage)) {
             messages.push(taggedMessage(6, { type: 'up', usage }))
           }
@@ -273,6 +290,9 @@ export const translateIosInputEvents = (state: IosInputState, events: ReadonlyAr
           messages.push(taggedMessage(6, payload))
           pressedUsages.add(usage)
         } else {
+          if (!pressedUsages.has(usage)) {
+            break
+          }
           messages.push(taggedMessage(6, { type: 'up', usage }))
           pressedUsages.delete(usage)
         }
