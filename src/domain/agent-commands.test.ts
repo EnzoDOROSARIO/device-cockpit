@@ -188,6 +188,8 @@ describe('agent instructions document', () => {
 
   it('states every agent rule in its own words', () => {
     const text = agentInstructionsText()
+    expect(text).toContain('tools_call')
+    expect(text).toContain('device.list')
     expect(text).toContain('device_list')
     expect(text).toContain('device_open')
     expect(text).toContain('device_screenshot')

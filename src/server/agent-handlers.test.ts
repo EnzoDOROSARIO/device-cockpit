@@ -197,6 +197,9 @@ describe('agent device operations', () => {
     Effect.gen(function* () {
       const off = makeHost()
       yield* expectRefusedList(off, { useDevices: true }, agentInThread('thread-1', projectA), 'AgentAccessOff')
+      const offWithoutThread = makeHost()
+      yield* expectRefusedList(offWithoutThread, { useDevices: true }, { ...agentInvocation(), scope: {} }, 'AgentAccessOff')
+      yield* expectRefusedList(offWithoutThread, { useDevices: true }, { ...agentInvocation(), scope: { thread: '' } }, 'AgentAccessOff')
       const projectOff = makeHost()
       yield* expectRefusedList(
         projectOff,
@@ -565,6 +568,27 @@ describe('agent device operations', () => {
       expect((yield* visibleFor({ ...enabled, projectAgentAccess: { [projectB]: false } })).map(entry => entry.operation).toSorted()).toEqual(
         deviceAgentOperations.map(operation => operation.id).toSorted(),
       )
+    }),
+  )
+
+  it.effect('keeps every agent tool entry for a caller without a thread, whatever the settings', () =>
+    Effect.gen(function* () {
+      const host = makeHost()
+      const enabled = { ...defaultDeviceCockpitSettings, useDevices: true, agentAccess: true }
+      const invocations = [
+        { ...agentInvocation(), scope: {} },
+        { ...agentInvocation(), scope: { thread: '' } },
+      ]
+      const settingsList = [defaultDeviceCockpitSettings, { ...enabled, useDevices: false }, { ...enabled, agentAccess: false }, enabled]
+      for (const invocation of invocations) {
+        const visibleFor = (settings: DeviceCockpitSettings) =>
+          filterDeviceAgentExposuresForCaller(deviceAgentExposures, settings).pipe(withInvocation(invocation), Effect.provide(host.layer))
+        for (const settings of settingsList) {
+          expect((yield* visibleFor(settings)).map(entry => entry.operation).toSorted()).toEqual(
+            deviceAgentOperations.map(operation => operation.id).toSorted(),
+          )
+        }
+      }
     }),
   )
 })

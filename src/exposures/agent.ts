@@ -3,7 +3,6 @@ import type { Exposure, ToolChannelOmission } from '@notrecode/runtime-contracts
 const agentToolOmissions: ReadonlyArray<ToolChannelOmission> = [
   { channel: 'cli', reason: 'Agent device tools are reached through the agent MCP server.' },
   { channel: 'palette', reason: 'Agent device tools are not palette actions for the person.' },
-  { channel: 'tools', reason: 'Agent device tools are reached through the agent MCP server, not tools.call.' },
 ]
 
 export const deviceAgentExposures: ReadonlyArray<Exposure> = [

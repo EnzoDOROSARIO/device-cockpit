@@ -12,6 +12,7 @@ export const agentInstructionsText = (): string =>
     `## ${deviceCockpitPluginName}: driving iOS simulators and Android emulators`,
     '',
     'For an iOS Simulator or an Android emulator on this computer, use the device tools so the person can watch the device in the Device panel:',
+    'If these tools are not in your tool list, call them through `tools_call` with the operation id: `device.list`, `device.open`, `device.screenshot`, `device.close`.',
     '1. Call `device_list` unless you already know the device id from an earlier `device_list` in this thread.',
     '2. Call `device_open` with the device id, and the platform when you need to choose one. It returns a bound `agent-device` command. If you lose the command, call `device_open` again. Run that exact command for every app launch or relaunch, deep link, tap, text entry, alert, setting, screenshot and recording. Snapshots, screenshots and input need `open <app>` first. `help <command>` lists the options of a subcommand.',
     '3. Call `device_screenshot` to look at the screen. To see the picture, open the returned `path` with your image reading tool (Read, view_image); without such a tool, call `artifacts_put` with `{ path }` and the picture is attached to your next step. A picture written by the bound `screenshot <file>` command must be inside the workspace, or a tool confined to the workspace cannot open it.',

@@ -16,12 +16,16 @@ export const filterDeviceAgentExposures = (entries: ReadonlyArray<Exposure>, vis
 export const filterDeviceAgentExposuresForCaller = (entries: ReadonlyArray<Exposure>, settings: DeviceCockpitSettings) =>
   Effect.gen(function* () {
     const invocation = yield* CurrentInvocation
+    const thread = invocation.scope.thread
+    if (thread === undefined || thread === '') {
+      return entries
+    }
     const scopeProject = invocation.scope.project
     const projectId =
       scopeProject !== undefined && scopeProject !== ''
         ? scopeProject
-        : Object.keys(settings.projectAgentAccess).length > 0 && invocation.scope.thread !== undefined
-          ? ((yield* lookupDeviceAgentThread(invocation.scope.thread))?.project ?? null)
+        : Object.keys(settings.projectAgentAccess).length > 0
+          ? ((yield* lookupDeviceAgentThread(thread))?.project ?? null)
           : null
     return filterDeviceAgentExposures(entries, deviceAgentToolsVisible(settings, projectId))
   })
