@@ -18,6 +18,7 @@ const EFFECT_MODULES = /^(?:effect(?:\/.+)?|@effect\/platform-node\/NodeSocket)$
 const HOST_MODULE_STAND_INS: Readonly<Record<string, string>> = {
   '@notrecode/kernel/contribution': `${root}test/notrecode-host/kernel-contribution.ts`,
   '@notrecode/kernel/invocation': `${root}test/notrecode-host/invocation.ts`,
+  '@notrecode/kernel/kernel-service': `${root}test/notrecode-host/kernel-service.ts`,
   '@notrecode/kernel/operation': `${root}test/notrecode-host/kernel-operation.ts`,
   '@notrecode/kernel/plugin': `${root}test/notrecode-host/kernel-plugin.ts`,
   '@notrecode/kernel/when-loaded': `${root}test/notrecode-host/kernel-when-loaded.ts`,

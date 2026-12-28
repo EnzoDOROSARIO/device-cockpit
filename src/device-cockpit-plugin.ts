@@ -1,6 +1,7 @@
+import { contribute } from '@notrecode/kernel/contribution'
 import { definePlugin } from '@notrecode/kernel/plugin'
 import { whenLoaded } from '@notrecode/kernel/when-loaded'
-import { exposeTools } from '@notrecode/runtime-contracts/exposure'
+import { exposeTools, toolsExposed } from '@notrecode/runtime-contracts/exposure'
 import { contributeHttpStream } from '@notrecode/runtime-contracts/http-streams'
 import { contributeUi } from '@notrecode/runtime-contracts/ui'
 import type { UiContribution } from '@notrecode/runtime-contracts/ui'
@@ -10,9 +11,10 @@ import { deviceAgentOperations } from './contracts/device-agent-operations.ts'
 import { deviceCockpitOperations } from './contracts/device-cockpit-operations.ts'
 import { deviceCockpitLiveVideo } from './contracts/operations/live-video.ts'
 import { deviceCockpitPluginId } from './domain/device-cockpit-identity.ts'
-import { deviceCockpitViewExposures } from './exposures.ts'
-import { pageHandlerEntries } from './server/handlers/index.ts'
 import { agentInstructionsContribution } from './server/agent-instructions-contribution.ts'
+import { filterDeviceAgentExposuresForCaller } from './server/device-agent-exposure.ts'
+import { deviceAgentExposures, deviceCockpitViewExposures } from './exposures.ts'
+import { deviceAgentHandlerEntries, pageHandlerEntries } from './server/handlers/index.ts'
 import { pageContributions } from './server/plugin-contributions.ts'
 import { DeviceService } from './server/device-service.ts'
 import { threadCleanupContributions } from './server/thread-observers.ts'
@@ -39,11 +41,22 @@ export const buildDeviceCockpitPlugin = <E = never, R = never>(options: DeviceCo
           yield* deviceService.agentCommands.endAll.pipe(Effect.ignore)
         }),
       )
+      const agentEntries = yield* deviceAgentHandlerEntries(deviceService)
       return [
-        ...pageContributions(pageHandlerEntries(deviceService)),
-        ...threadCleanupContributions(deviceService),
+        ...pageContributions([...pageHandlerEntries(deviceService), ...threadCleanupContributions(deviceService), ...agentEntries]),
         whenLoaded(exposeTools({ name: deviceCockpitPluginId, entries: deviceCockpitViewExposures })),
         whenLoaded(agentInstructionsContribution(deviceService)),
+        whenLoaded(exposeTools({ name: `${deviceCockpitPluginId}-agent`, entries: deviceAgentExposures })),
+        whenLoaded(
+          contribute(toolsExposed).finalize({
+            name: 'device-agent-access',
+            map: entries =>
+              Effect.gen(function* () {
+                const settings = yield* deviceService.readSettings
+                return yield* filterDeviceAgentExposuresForCaller(entries, settings)
+              }),
+          }),
+        ),
         contributeHttpStream({
           plugin: deviceCockpitPluginId,
           entries: [

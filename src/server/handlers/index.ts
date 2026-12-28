@@ -14,6 +14,8 @@ import { settingsHandlers } from './settings.ts'
 import { stateHandlers } from './state.ts'
 import { toolsHandlers } from './tools.ts'
 
+export { deviceAgentHandlerEntries } from './device-agent.ts'
+
 export const pageHandlerEntries = (deviceService: DeviceServiceShape): ReadonlyArray<PageHandlerEntry> => [
   ...stateHandlers(deviceService),
   ...sessionHandlers(deviceService),

@@ -3,9 +3,10 @@ import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from '@effect/vitest'
 import { Schema } from 'effect'
+import { deviceAgentOperations } from '../src/contracts/device-agent-operations.ts'
 import { deviceCockpitOperations } from '../src/contracts/device-cockpit-operations.ts'
 import { deviceCockpitPluginId, deviceCockpitPluginName } from '../src/domain/device-cockpit-identity.ts'
-import { deviceCockpitViewExposures } from '../src/exposures.ts'
+import { deviceAgentExposures, deviceCockpitViewExposures } from '../src/exposures.ts'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
@@ -96,11 +97,19 @@ describe('operations', () => {
     expect(exposed.toSorted()).toEqual(deviceCockpitOperations.map(operation => operation.id).toSorted())
     expect(new Set(exposed).size).toBe(exposed.length)
   })
-
   it('lists exactly the exposed operations in the plugin manifest capabilities', () => {
     const Manifest = Schema.Struct({ capabilities: Schema.Struct({ operations: Schema.Array(Schema.String) }) })
     const manifest = Schema.decodeUnknownSync(Manifest)(JSON.parse(readFileSync(`${root}notrecode.plugin.json`, 'utf8')))
     expect(manifest.capabilities.operations.toSorted()).toEqual(deviceCockpitViewExposures.map(exposure => exposure.operation).toSorted())
+  })
+
+  it('exposes every device.* operation to agents only, never as a view or a person’s channel', () => {
+    expect(deviceAgentExposures.every(exposure => exposure._tag === 'Tool')).toBe(true)
+    const tools = deviceAgentExposures.filter(exposure => exposure._tag === 'Tool')
+    expect(tools.every(exposure => exposure.audience === 'agents')).toBe(true)
+    expect(tools.every(exposure => ['cli', 'palette', 'tools'].every(channel => exposure.omit?.some(entry => entry.channel === channel) === true))).toBe(true)
+    expect(deviceAgentExposures.map(exposure => exposure.operation).toSorted()).toEqual(deviceAgentOperations.map(operation => operation.id).toSorted())
+    expect(new Set(deviceAgentExposures.map(exposure => exposure.operation)).size).toBe(deviceAgentExposures.length)
   })
 })
 
@@ -124,7 +133,7 @@ describe('features.json', () => {
   const features = Schema.decodeUnknownSync(Features)(JSON.parse(readFileSync(`${root}features.json`, 'utf8')))
 
   it('names only operations the plugin defines', () => {
-    const defined = new Set(deviceCockpitOperations.map(operation => operation.id))
+    const defined = new Set([...deviceCockpitOperations, ...deviceAgentOperations].map(operation => operation.id))
     expect(features.features.flatMap(feature => feature.operations.filter(operation => !defined.has(operation)))).toEqual([])
   })
 

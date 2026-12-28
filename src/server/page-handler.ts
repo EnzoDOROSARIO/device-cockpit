@@ -4,19 +4,19 @@ import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 import { DeviceInputInvalid } from '../domain/device-errors.ts'
 import { guardPerson, guardPersonOrServiceStream, guardPersonStream } from './person-guard.ts'
 
-export interface UnaryPageHandlerEntry {
+export interface UnaryPageHandlerEntry<R = never> {
   readonly kind: 'unary'
   readonly operation: OperationDef<unknown, unknown, DeviceCockpitOperationError, 'query' | 'mutation'>
-  readonly invoke: (input: unknown) => Effect.Effect<unknown, DeviceCockpitOperationError, never>
+  readonly invoke: (input: unknown) => Effect.Effect<unknown, DeviceCockpitOperationError, R>
 }
 
-export interface StreamPageHandlerEntry {
+export interface StreamPageHandlerEntry<R = never> {
   readonly kind: 'stream'
   readonly operation: OperationDef<unknown, unknown, DeviceCockpitOperationError, 'stream' | 'subscription'>
-  readonly stream: (input: unknown) => Stream.Stream<unknown, DeviceCockpitOperationError, never>
+  readonly stream: (input: unknown) => Stream.Stream<unknown, DeviceCockpitOperationError, R>
 }
 
-export type PageHandlerEntry = UnaryPageHandlerEntry | StreamPageHandlerEntry
+export type PageHandlerEntry<R = never> = UnaryPageHandlerEntry<R> | StreamPageHandlerEntry<R>
 
 type UnaryOperation<I, O> = OperationDef<I, O, DeviceCockpitOperationError, 'query' | 'mutation'>
 type StreamingOperation<I, O> = OperationDef<I, O, DeviceCockpitOperationError, 'stream' | 'subscription'>

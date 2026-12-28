@@ -534,6 +534,45 @@
           "test": "ends one session, a thread, a device and all twice without harm, closing sessions and stopping the daemon once"
         }
       ]
+    },
+    {
+      "id": "device-agent-access",
+      "title": "The four agent device tools, the server refusal, screenshots and shared-device claims",
+      "summary": "Agents list, open, screenshot and close devices only in their own thread, choose a device by the documented rule, store screenshots through artifacts, warn about other holders and settle idle claims. Every operation is refused on the server when devices, agent access or the project choice is off, and the tools disappear live.",
+      "surfaces": ["web", "mcp"],
+      "operations": ["device.list", "device.open", "device.screenshot", "device.close"],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/domain/device-agent.test.ts",
+          "test": "refuses devices off, agent access off, the project choice off and an unknown project"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-agent.test.ts",
+          "test": "refuses two platforms without a choice, filters by platform and prefers a booted device"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-handlers.test.ts",
+          "test": "refuses every agent operation when agent access or the project choice is off, or the project is unknown"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-handlers.test.ts",
+          "test": "takes a screenshot, stores it through artifacts.put and answers its reference, absolute path and size"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-handlers.test.ts",
+          "test": "settles claims between two agents: keeps a running holder, releases an idle one and warns about the rest"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-handlers.test.ts",
+          "test": "hides and restores the agent tool entries as settings change"
+        }
+      ]
     }
   ]
 }

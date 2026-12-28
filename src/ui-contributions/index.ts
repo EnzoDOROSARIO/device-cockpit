@@ -1,5 +1,6 @@
 import type { UiContribution } from '@notrecode/runtime-contracts/ui'
 import { controlsContributions } from './controls.ts'
+import { deviceAgentToolViews } from './agent-tools.ts'
 import { deviceHeaderContributions } from './device-header.ts'
 import { deviceListenerContributions } from './device-listener.ts'
 import { devicePanelContributions } from './device-panel.ts'
@@ -10,6 +11,7 @@ import { setupContributions } from './setup.ts'
 
 export const deviceCockpitUiContributions: ReadonlyArray<UiContribution> = [
   ...devicePanelContributions,
+  ...deviceAgentToolViews,
   ...deviceHeaderContributions,
   ...deviceListenerContributions,
   ...liveScreenContributions,

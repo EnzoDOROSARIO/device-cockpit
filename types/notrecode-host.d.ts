@@ -137,7 +137,7 @@ declare module '@notrecode/kernel/contribution' {
   ) => {
     readonly impl: (spec: { readonly name: string; readonly run: (input: I) => RunOf<K, O, E | InvokeError, Kernel> }) => Contribution
     readonly observe: (spec: { readonly name: string; readonly tap: (event: ObserveEvent<I, O, E>) => Effect.Effect<void, never, Kernel> }) => Contribution
-    readonly finalize: (spec: { readonly name: string; readonly map: (output: O, input: I) => Effect.Effect<O, unknown, unknown> }) => Contribution
+    readonly finalize: (spec: { readonly name: string; readonly map: (output: O, input: I) => Effect.Effect<O, E | InvokeError, Kernel> }) => Contribution
   }
 }
 
@@ -248,6 +248,7 @@ declare module '@notrecode/storage' {
 
 declare module '@notrecode/runtime-contracts/exposure' {
   import type { Contribution } from '@notrecode/kernel/contribution'
+  import type { OperationDef } from '@notrecode/kernel/operation'
 
   /**
    * An operation a plugin's own views call and nothing else does: listed by `tools.ids` under `views`, never offered as a
@@ -289,8 +290,9 @@ declare module '@notrecode/runtime-contracts/exposure' {
 
   export type Exposure = ViewExposure | ToolExposure | InternalExposure
 
-  /** Adds entries to `tools.exposed` (a `finalize` contribution); this plugin passes only `View` entries. */
+  /** Adds entries to `tools.exposed` (a `finalize` contribution) for the plugin's views and agent tools. */
   export const exposeTools: (options: { readonly name: string; readonly entries: ReadonlyArray<Exposure>; readonly defaults?: boolean }) => Contribution
+  export const toolsExposed: OperationDef<Readonly<Record<string, never>>, ReadonlyArray<Exposure>, never, 'query'>
 }
 
 declare module '@notrecode/runtime-contracts/ui' {
@@ -421,7 +423,29 @@ declare module '@notrecode/runtime-contracts/ui' {
     readonly source: UiSource
   }
 
-  export type UiContribution = PanelKind | SlotItem | SettingsSection
+  export interface ToolViewActivity {
+    readonly verb: string
+    readonly one: string
+    readonly many: string
+    readonly counted?: false
+  }
+
+  export interface ToolView {
+    readonly _tag: 'ToolView'
+    readonly plugin: string
+    readonly id: string
+    readonly tool: string
+    readonly label: string
+    readonly icon?: string
+    readonly summary?: ReadonlyArray<string>
+    readonly result?: ReadonlyArray<string>
+    readonly title?: 'summary'
+    readonly outcome?: 'meta'
+    readonly row?: 'hidden'
+    readonly activity?: ToolViewActivity
+  }
+
+  export type UiContribution = PanelKind | SlotItem | SettingsSection | ToolView
 
   export const contributeUi: (options: { readonly plugin: string; readonly entries: ReadonlyArray<UiContribution>; readonly part?: string }) => EachContribution
 }
