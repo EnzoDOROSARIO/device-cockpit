@@ -14,7 +14,7 @@ import { LIVE_FRAME_MAX_BYTES } from '../domain/device-live.ts'
 import type { LiveFrame, LiveScreenInfo } from '../domain/device-live.ts'
 import type { PlatformSupport } from '../domain/device-state.ts'
 import { asDeviceId } from '../domain/device-values.ts'
-import type { Device, DeviceId, DeviceOrientation, PermissionName } from '../domain/device-values.ts'
+import type { Device, DeviceId, DeviceOrientation, PermissionName, TextSize } from '../domain/device-values.ts'
 import {
   ANDROID_EMULATOR_TOO_OLD_MESSAGE,
   commandEnvironmentOf,
@@ -31,12 +31,9 @@ import type { AndroidInputMessage } from './android-input.ts'
 import {
   adjustOrientationForNaturalLandscape,
   androidVersionFromRelease,
-  decodeJsonBytes,
   foldSensorUnsupported,
   gravityForOrientation,
   isEmulatorProps,
-  isJsonObject,
-  jsonArrayOf,
   lockRotationForOrientation,
   nextAndroidOrientation,
   orientationForRotation,
@@ -49,7 +46,6 @@ import {
   parseForegroundPackage,
   parseGetprop,
   parseHingeAngle,
-  parseJsonLine,
   parseNetworkEnabled,
   parseNightMode,
   parseReduceMotion,
@@ -61,6 +57,7 @@ import {
   versionFromProps,
 } from './android-protocol.ts'
 import type { FoldStatus } from './android-protocol.ts'
+import { decodeJsonBytes, isJsonObject, jsonArrayOf, parseJsonLine } from './json.ts'
 import { hubErrorText } from './hub-error.ts'
 import { findPngStart, parsePng } from './png.ts'
 import { DeviceHub } from './device-hub.ts'
@@ -127,6 +124,17 @@ const permissionGroups: Readonly<Partial<Record<PermissionName, ReadonlyArray<st
   motion: ['android.permission.ACTIVITY_RECOGNITION'],
 }
 
+const textSizeFromFontScale = (fontRaw: string | null): TextSize | null => {
+  if (fontRaw === null) {
+    return null
+  }
+  const raw = fontRaw.trim()
+  if (raw === '' || raw === 'null') {
+    return 'default'
+  }
+  return parseTextSize(raw)
+}
+
 const textSizeScale = (textSize: Extract<DeviceAction, { _tag: 'setTextSize' }>['value']): string => {
   switch (textSize) {
     case 'small':
@@ -160,9 +168,9 @@ const isAvdmanagerListDiagnostic = (text: string): boolean => {
   return lower.includes('avdmanager') && /list[\s_-]?avd/u.test(lower)
 }
 
-const bootExplanation = (diagnostics: string, platform: NodeJS.Platform): string => {
+const bootExplanation = (diagnostics: string): string => {
   const lowered = diagnostics.toLowerCase()
-  if (platform === 'win32' && isAndroidEmulatorNoMetricsRefusal(diagnostics)) {
+  if (isAndroidEmulatorNoMetricsRefusal(diagnostics)) {
     return ANDROID_EMULATOR_TOO_OLD_MESSAGE
   }
   if (/disk|space|enospc/u.test(lowered)) {
@@ -1086,8 +1094,8 @@ const buildAndroidPlatform = (
           if (serial !== undefined && !alreadyEndedDiagnostic(diagnostics)) {
             yield* cleanupFailedBoot(sdk, serial)
           }
-          const explanation = bootExplanation(diagnostics, hostPlatform)
-          if (hostPlatform === 'win32' && explanation === ANDROID_EMULATOR_TOO_OLD_MESSAGE) {
+          const explanation = bootExplanation(diagnostics)
+          if (explanation === ANDROID_EMULATOR_TOO_OLD_MESSAGE) {
             return yield* Effect.fail(new DeviceBootFailed({ message: ANDROID_EMULATOR_TOO_OLD_MESSAGE }))
           }
           return yield* Effect.fail(
@@ -1282,7 +1290,7 @@ const buildAndroidPlatform = (
           platform: 'android',
           foregroundApp: windowRaw === null ? null : parseForegroundPackage(windowRaw),
           appearance: parseNightMode(nightRaw),
-          textSize: parseTextSize(fontRaw) ?? 'default',
+          textSize: textSizeFromFontScale(fontRaw),
           reduceMotion: parseReduceMotion(animatorRaw),
           increaseContrast: null,
           reduceTransparency: null,

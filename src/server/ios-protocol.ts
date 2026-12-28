@@ -6,9 +6,6 @@ import type { DeviceOrientation } from '../domain/device-values.ts'
 import { isJsonObject, jsonArrayOf, parseJsonLine } from './json.ts'
 import type { Json, JsonObject } from './json.ts'
 
-export { isJsonObject, jsonArrayOf, parseJsonLine }
-export type { Json, JsonObject }
-
 const textDecoder = new TextDecoder()
 const textEncoder = new TextEncoder()
 

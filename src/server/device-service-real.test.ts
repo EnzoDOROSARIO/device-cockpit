@@ -267,6 +267,38 @@ describe('real DeviceService', () => {
     ),
   )
 
+  it.effect('leaves running simulators and emulators on when devices are switched off', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-switch-off-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [androidDevice('emulator-5554', 'Pixel AVD', true, false)])
+        const hub = yield* makeFakeHub()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: (yield* makeFakeTools()).shape,
+          hub: hub.shape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* service.refresh
+        expect(yield* Ref.get(ios.shutdownCalls)).toEqual([])
+        expect(yield* Ref.get(android.shutdownCalls)).toEqual([])
+        yield* service.saveSettings({ useDevices: false })
+        expect(yield* Ref.get(ios.shutdownCalls)).toEqual([])
+        expect(yield* Ref.get(android.shutdownCalls)).toEqual([])
+        expect(yield* Ref.get(hub.stopCalls)).toBe(1)
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
   it.effect('keeps known devices when a list is incomplete and replaces them on a complete list', () =>
     Effect.provide(
       Effect.gen(function* () {

@@ -18,6 +18,7 @@ import {
   prepareAndroidHubSdkRoot,
 } from './android-sdk.ts'
 import { makeSpawnCommandRunner } from './command-runner.ts'
+import type { CommandRunner } from './command-runner.ts'
 
 const withTemp = <A, E, R>(run: (dir: string) => Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   Effect.acquireUseRelease(
@@ -405,6 +406,32 @@ fs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
         expect(root).toBe(sdk.root)
         expect(existsSync(join(hubDir, 'android-sdk'))).toBe(false)
         expect(Date.now() - started).toBeLessThan(2000)
+      }),
+    ).pipe(Effect.provide(Path.layer)),
+  )
+
+  it.effect('waits ten seconds for the emulator check by default', () =>
+    withTemp(dir =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path
+        const sdk = makeHubSdk(dir, 'default-timeout-sdk')
+        let observedTimeoutMs: number | null = null
+        const runner: CommandRunner = {
+          run: (_command, _args, options) => {
+            observedTimeoutMs = options.timeoutMs
+            return Effect.succeed({ stdout: new Uint8Array(), stderr: '', exitCode: 0, signal: null })
+          },
+        }
+        const root = yield* prepareAndroidHubSdkRoot({
+          fs: nodeFileSystem,
+          path,
+          runner,
+          platform: 'darwin',
+          sdk: { root: sdk.root, emulatorPath: sdk.emulatorPath, hasAdb: true },
+          hubDir: join(dir, 'data', 'hub'),
+        })
+        expect(root).toBe(sdk.root)
+        expect(observedTimeoutMs).toBe(10_000)
       }),
     ).pipe(Effect.provide(Path.layer)),
   )

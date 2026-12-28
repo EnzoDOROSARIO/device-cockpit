@@ -87,7 +87,9 @@ in the real entry can switch the fake on. The plugin loads with the default `plu
 3. On **Simulators**, check the iOS card (Xcode and iOS Simulator) and the Android card. The Android card says exactly
    what is missing and how to fix it: the SDK, Platform-Tools, the Emulator program, a virtual device, `ffmpeg`, or
    `ffmpeg` with libx264. When an Android phone is connected, setup also offers the Android phone helper download.
-   **Check again** re-lists. Press **Continue**.
+   **Check again** re-lists. Press **Continue**. The hub reads the Android SDK and `ffmpeg` when it starts; after
+   installing or updating the Android SDK or `ffmpeg` while devices are on, switch **Enable the device hub** off and on
+   again in Device setup, then press **Check again**.
 4. On **Agent access**, turn on **Agents can use devices** if new agent sessions may control devices; after consent
    this downloads `agent-device` 0.22.0. Leave it off for manual control. Press **Done**.
 5. In the list press **Start** beside a Simulator or Android emulator. The first cold start can take around half a
@@ -104,7 +106,8 @@ section of Settings, or with the page operation:
 notre ops run deviceCockpit.settings.save '{"useDevices":false}' --remote-url http://127.0.0.1:<port>
 ```
 
-That ends open streams, stops the hub (and any simulator capture helper it started) and keeps the saved settings. The
+That ends open streams, stops the hub (and any simulator capture helper it started) and keeps the saved settings.
+Switching off leaves running simulators and emulators on; use **Stop** or **Stop all devices** to power a device off. The
 hub package and the plugin's data stay in `<NOTRECODE_HOME>/plugins/device-cockpit/data` (`tools/`, `hub/`, `settings/`,
 `npm-cache/`); delete that folder after stopping NOTREcode to remove everything the plugin saved.
 
@@ -121,6 +124,9 @@ To attach `device.screenshot` pictures directly to the next model step, set `plu
 - A hub stream sends decoder and key frames only when it starts, not periodically; if a frame is lost the page waits one
   second for a key and then reconnects (a slow server viewer ends with `stream-failed` and reconnects).
 - Android emulator video needs `ffmpeg` with libx264, and Android phone input needs the checksummed helper.
+- Older Android emulators that refuse the `-no-metrics` option are handled on macOS and Linux with a small folder of
+  our own; nothing is written in the Android SDK, and their camera shows no hub picture. On Windows the emulator must
+  be updated in Android Studio's SDK Manager.
 - The plugin data folder is readable by the same user and is wiped by `notre plugins remove`; do not store secrets there.
 
 The plugin installs outside tools on this machine after the person agrees: `expo-device-hub` 0.26.1 (MIT,

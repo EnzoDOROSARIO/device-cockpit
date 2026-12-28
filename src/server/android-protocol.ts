@@ -1,10 +1,7 @@
 import type { AccessibilityElement, AccessibilitySnapshot } from '../domain/device-info.ts'
 import type { FoldPosture, DeviceOrientation, TextSize } from '../domain/device-values.ts'
-import { decodeJsonBytes, isJsonObject, jsonArrayOf, parseJsonLine } from './json.ts'
+import { isJsonObject, jsonArrayOf } from './json.ts'
 import type { Json } from './json.ts'
-
-export { decodeJsonBytes, isJsonObject, jsonArrayOf, parseJsonLine }
-export type { Json }
 
 export const ANDROID_ORIENTATION_ORDER: ReadonlyArray<DeviceOrientation> = ['portrait', 'landscape_left', 'portrait_upside_down', 'landscape_right']
 

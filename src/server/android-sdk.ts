@@ -224,7 +224,7 @@ interface AndroidFfmpegCheckOptions extends FfmpegPathOptions {
   readonly runner: CommandRunner
 }
 
-const EMULATOR_NO_METRICS_CHECK_TIMEOUT_MS = 2000
+const EMULATOR_NO_METRICS_CHECK_TIMEOUT_MS = 10_000
 
 export const isAndroidEmulatorNoMetricsRefusal = (text: string): boolean => text.toLowerCase().includes('unknown option: -no-metrics')
 

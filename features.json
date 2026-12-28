@@ -102,6 +102,21 @@
         },
         {
           "kind": "unit",
+          "file": "src/domain/device-setup.test.ts",
+          "test": "keeps listed devices ready when discovery reported an incomplete list"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-setup.test.ts",
+          "test": "names a missing Android emulator or ffmpeg when only emulators or no devices are listed"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-setup.test.ts",
+          "test": "accepts a connected Android phone without the emulator program or ffmpeg"
+        },
+        {
+          "kind": "unit",
           "file": "src/views/queries/device-setup.test.ts",
           "test": "installs with confirm true, maps a typed tool failure with its hint, and cancels a tool"
         },
@@ -238,6 +253,11 @@
         {
           "kind": "unit",
           "file": "src/server/device-hub-real.test.ts",
+          "test": "passes a shim Android SDK to the hub when the emulator refuses -no-metrics and rebuilds it on each start"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-hub-real.test.ts",
           "test": "never lets the hub download the Android phone helper itself"
         },
         {
@@ -254,6 +274,11 @@
           "kind": "unit",
           "file": "src/server/device-service-real.test.ts",
           "test": "keeps known devices when a list is incomplete and replaces them on a complete list"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-service-real.test.ts",
+          "test": "leaves running simulators and emulators on when devices are switched off"
         },
         {
           "kind": "unit",
@@ -444,6 +469,11 @@
           "kind": "unit",
           "file": "src/domain/device-3d.test.ts",
           "test": "decides the 3D switch, its exact reasons and the default for the Duo"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-3d.test.ts",
+          "test": "keeps Android pictures upright while iOS pictures follow the reported turn"
         },
         {
           "kind": "story",
@@ -780,6 +810,51 @@
           "kind": "unit",
           "file": "src/server/device-platform-android.test.ts",
           "test": "ends a slow viewer with stream-failed when its queue is full"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/android-sdk.test.ts",
+          "test": "keeps the real SDK folder when the emulator accepts the option or fails the check another way"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/android-sdk.test.ts",
+          "test": "uses a shim SDK folder when the emulator refuses -no-metrics and keeps the real SDK untouched"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/android-sdk.test.ts",
+          "test": "provides an avdmanager shim for an SDK without command-line tools"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/android-sdk.test.ts",
+          "test": "keeps the real SDK folder when the emulator check hangs"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/android-sdk.test.ts",
+          "test": "waits ten seconds for the emulator check by default"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "tells Windows users to update an emulator that refuses -no-metrics"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "tells users on every system to update an emulator whose boot answer refuses -no-metrics"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "drops avdmanager listing noise from the boot failure message"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "treats empty or null Android font scale output as the default text size and keeps a failed read null"
         }
       ]
     }

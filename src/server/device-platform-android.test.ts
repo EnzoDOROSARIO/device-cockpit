@@ -691,6 +691,22 @@ describe('DevicePlatformAndroid', () => {
     ),
   )
 
+  it.effect('tells users on every system to update an emulator whose boot answer refuses -no-metrics', () =>
+    scenario({ fastRunner: true }, ({ platform, hub, setRules }) =>
+      Effect.gen(function* () {
+        hub.setBootResponse(200, {
+          ok: false,
+          error: 'The emulator process exited with code 1 before coming online.',
+          errors: [{ message: 'unknown option: -no-metrics' }],
+        })
+        setRules([{ match: ['devices', '-l'], stdout: 'List of devices attached\n' }])
+        const failed = yield* Effect.flip(drive(platform.start({ deviceId: STOPPED_AVD, name: 'Stopped AVD', booted: false })))
+        expect(failed).toMatchObject({ _tag: 'DeviceBootFailed' })
+        expect(failed.message).toBe(ANDROID_EMULATOR_TOO_OLD_MESSAGE)
+      }),
+    ),
+  )
+
   it.effect('drops avdmanager listing noise from the boot failure message', () =>
     scenario({ hub: { deviceId: 'emulator-5557' }, fastRunner: true }, ({ platform, hub, setRules }) =>
       Effect.gen(function* () {
@@ -1035,12 +1051,17 @@ describe('DevicePlatformAndroid', () => {
     ),
   )
 
-  it.effect('treats an unset Android font scale as the default text size', () =>
+  it.effect('treats empty or null Android font scale output as the default text size and keeps a failed read null', () =>
     scenario({}, ({ platform, setRules }) =>
       Effect.gen(function* () {
-        setRules(baseCommands().map(rule => (rule.match.includes('font_scale') ? { ...rule, stdout: 'null\n' } : rule)))
-        const detail = yield* platform.detail(SERIAL)
-        expect(detail.textSize).toBe('default')
+        for (const output of ['', 'null\n']) {
+          setRules(baseCommands().map(rule => (rule.match.includes('font_scale') ? { ...rule, stdout: output } : rule)))
+          const detail = yield* platform.detail(SERIAL)
+          expect(detail.textSize).toBe('default')
+        }
+        setRules(baseCommands().map(rule => (rule.match.includes('font_scale') ? { ...rule, stdout: '', exitCode: 1 } : rule)))
+        const failed = yield* platform.detail(SERIAL)
+        expect(failed.textSize).toBeNull()
       }),
     ),
   )

@@ -103,21 +103,52 @@ describe('device setup rules', () => {
       ),
     ).toEqual({
       ready: false,
-      message: "No Android virtual device was found. Create one in Android Studio's Device Manager, or connect a phone with USB debugging on.",
+      message:
+        'The Android SDK is installed, but no Android device was found. Connect a phone with USB debugging on, or create a virtual device in Android Studio → Device Manager.',
     })
   })
 
-  it('passes an available Android reason through so setup names the missing part', () => {
-    expect(
-      simulatorReadiness(
-        'android',
-        { available: true, reason: 'The Android Emulator program is missing. Install it in Android Studio.', listIncomplete: false },
-        devices,
-      ),
-    ).toEqual({
-      ready: false,
-      message: 'The Android Emulator program is missing. Install it in Android Studio.',
+  it('keeps listed devices ready when discovery reported an incomplete list', () => {
+    expect(simulatorReadiness('ios', { available: true, reason: 'simctl timed out', listIncomplete: true }, devices)).toEqual({
+      ready: true,
+      message: 'Xcode and iOS Simulator are available.',
     })
+    expect(simulatorReadiness('android', { available: true, reason: 'adb devices timed out', listIncomplete: true }, devices)).toEqual({
+      ready: true,
+      message: 'The Android SDK is available.',
+    })
+  })
+
+  it('names a missing Android emulator or ffmpeg when only emulators or no devices are listed', () => {
+    const emulatorOnly = devices.filter(device => device.platform === 'android' && !device.physical)
+    const noAndroidDevices = devices.filter(device => device.platform !== 'android')
+    const missingReasons = [
+      "The Android Emulator program is missing from /fake/sdk. Install it in Android Studio's SDK Manager.",
+      'Android emulator video needs working ffmpeg, but it was not found on PATH, in /opt/homebrew/bin, or in /usr/local/bin.',
+    ]
+    for (const reason of missingReasons) {
+      expect(simulatorReadiness('android', { available: true, reason, listIncomplete: false }, emulatorOnly)).toEqual({
+        ready: false,
+        message: reason,
+      })
+      expect(simulatorReadiness('android', { available: true, reason, listIncomplete: false }, noAndroidDevices)).toEqual({
+        ready: false,
+        message: reason,
+      })
+    }
+  })
+
+  it('accepts a connected Android phone without the emulator program or ffmpeg', () => {
+    const phoneOnly = devices.filter(device => device.platform === 'android' && device.physical)
+    for (const reason of [
+      "The Android Emulator program is missing from /fake/sdk. Install it in Android Studio's SDK Manager.",
+      'Android emulator video needs working ffmpeg.',
+    ]) {
+      expect(simulatorReadiness('android', { available: true, reason, listIncomplete: false }, phoneOnly)).toEqual({
+        ready: true,
+        message: 'The Android SDK is available.',
+      })
+    }
   })
 
   it('calls out incomplete discovery when a platform lists no devices', () => {

@@ -126,8 +126,6 @@ const crashDelayMs = (base: number, max: number, crashes: number): number => Mat
 
 const isArrayBuffer = (value: unknown): value is ArrayBuffer => Object.prototype.toString.call(value) === '[object ArrayBuffer]'
 
-const fileExists = (fs: FileSystem.FileSystem, candidate: string) => fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))
-
 const hasArrayBuffer = (value: unknown): value is { readonly arrayBuffer: () => Promise<ArrayBuffer> } =>
   typeof value === 'object' && value !== null && 'arrayBuffer' in value && typeof value.arrayBuffer === 'function'
 
@@ -395,8 +393,9 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
             pushPath(path.join(sdk.root, 'emulator'))
           }
         }
-        if (yield* fileExists(fs, '/opt/homebrew/bin')) {
+        if (globalThis.process.platform === 'darwin') {
           pushPath('/opt/homebrew/bin')
+          pushPath('/usr/local/bin')
         }
         const env: Record<string, string> = {
           HOME: home,
