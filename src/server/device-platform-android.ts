@@ -15,7 +15,14 @@ import type { LiveFrame, LiveScreenInfo } from '../domain/device-live.ts'
 import type { PlatformSupport } from '../domain/device-state.ts'
 import { asDeviceId } from '../domain/device-values.ts'
 import type { Device, DeviceId, DeviceOrientation, PermissionName } from '../domain/device-values.ts'
-import { commandEnvironmentOf, discoverAndroidSdk, ensureAndroidEmulatorFfmpeg, missingAndroidEmulatorMessage } from './android-sdk.ts'
+import {
+  ANDROID_EMULATOR_TOO_OLD_MESSAGE,
+  commandEnvironmentOf,
+  discoverAndroidSdk,
+  ensureAndroidEmulatorFfmpeg,
+  isAndroidEmulatorNoMetricsRefusal,
+  missingAndroidEmulatorMessage,
+} from './android-sdk.ts'
 import type { AndroidEnvironment, AndroidSdkDiscovery } from './android-sdk.ts'
 import { makeSpawnCommandRunner } from './command-runner.ts'
 import type { CommandResult, CommandRunner } from './command-runner.ts'
@@ -106,6 +113,7 @@ const decodeText = (bytes: Uint8Array): string => textDecoder.decode(bytes)
 export interface AndroidPlatformOptions extends AndroidEnvironment {
   readonly runner?: CommandRunner
   readonly extraBinaryDirs?: ReadonlyArray<string>
+  readonly exists?: (path: string) => boolean
 }
 
 const permissionGroups: Readonly<Partial<Record<PermissionName, ReadonlyArray<string>>>> = {
@@ -147,8 +155,16 @@ const alreadyEndedDiagnostic = (text: string): boolean =>
     text,
   )
 
-const bootExplanation = (diagnostics: string): string => {
+const isAvdmanagerListDiagnostic = (text: string): boolean => {
+  const lower = text.toLowerCase()
+  return lower.includes('avdmanager') && /list[\s_-]?avd/u.test(lower)
+}
+
+const bootExplanation = (diagnostics: string, platform: NodeJS.Platform): string => {
   const lowered = diagnostics.toLowerCase()
+  if (platform === 'win32' && isAndroidEmulatorNoMetricsRefusal(diagnostics)) {
+    return ANDROID_EMULATOR_TOO_OLD_MESSAGE
+  }
   if (/disk|space|enospc/u.test(lowered)) {
     return 'There is not enough free disk space on its device host.'
   }
@@ -436,7 +452,13 @@ const buildAndroidPlatform = (
     const runner = options.runner ?? makeSpawnCommandRunner(commandEnvironmentOf(env))
     const cachedDevicesRef = yield* Ref.make<ReadonlyMap<string, Device>>(new Map())
 
-    const sdkNow = (): AndroidSdkDiscovery => discoverAndroidSdk({ env, platform: hostPlatform, homeDir })
+    const sdkNow = (): AndroidSdkDiscovery =>
+      discoverAndroidSdk({
+        env,
+        platform: hostPlatform,
+        homeDir,
+        ...(options.exists === undefined ? null : { exists: options.exists }),
+      })
 
     const requireSdk = (): Effect.Effect<AvailableSdk, DeviceCockpitOperationError> =>
       Effect.gen(function* () {
@@ -1029,6 +1051,14 @@ const buildAndroidPlatform = (
           )
         }
         yield* ensureEmulatorVideo()
+        if (hostPlatform === 'win32' && sdk.emulatorPath !== null) {
+          const probe = yield* runner
+            .run(sdk.emulatorPath, ['-no-metrics', '-version'], { timeoutMs: BOOT_PROBE_TIMEOUT_MS })
+            .pipe(Effect.catch(() => Effect.succeed(null)))
+          if (probe !== null && isAndroidEmulatorNoMetricsRefusal(`${decodeText(probe.stdout)}\n${probe.stderr}`)) {
+            return yield* Effect.fail(new DeviceBootFailed({ message: ANDROID_EMULATOR_TOO_OLD_MESSAGE }))
+          }
+        }
         const bootCall = yield* Effect.timeoutOption(
           hub.call({ method: 'POST', path: '/api/devices/boot', body: { platform: 'android', id: input.deviceId, name: input.name } }),
           Duration.millis(BOOT_REQUEST_TIMEOUT_MS),
@@ -1045,7 +1075,7 @@ const buildAndroidPlatform = (
         const succeeded = response.status >= 200 && response.status < 300 && isJsonObject(body) && body['ok'] === true
         if (!succeeded) {
           const diagnostics =
-            hubErrorText(body) ||
+            hubErrorText(body, { omit: isAvdmanagerListDiagnostic }) ||
             (response.status < 200 || response.status >= 300
               ? `The device hub answered HTTP ${response.status}.`
               : 'The device hub could not boot the emulator.')
@@ -1056,7 +1086,10 @@ const buildAndroidPlatform = (
           if (serial !== undefined && !alreadyEndedDiagnostic(diagnostics)) {
             yield* cleanupFailedBoot(sdk, serial)
           }
-          const explanation = bootExplanation(diagnostics)
+          const explanation = bootExplanation(diagnostics, hostPlatform)
+          if (hostPlatform === 'win32' && explanation === ANDROID_EMULATOR_TOO_OLD_MESSAGE) {
+            return yield* Effect.fail(new DeviceBootFailed({ message: ANDROID_EMULATOR_TOO_OLD_MESSAGE }))
+          }
           return yield* Effect.fail(
             new DeviceBootFailed({
               message: `Device ${input.deviceId} failed to boot: ${explanation}${diagnostics === '' ? '' : ` ${diagnostics}`}`,

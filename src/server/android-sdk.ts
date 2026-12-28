@@ -2,8 +2,10 @@ import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, posix, win32 } from 'node:path'
 import { Effect } from 'effect'
+import type { FileSystem, Path } from 'effect'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
+import { shellQuote } from '../domain/shell-quote.ts'
 import { pickCommandEnvironment } from './command-runner.ts'
 import type { CommandEnvironment, CommandRunner } from './command-runner.ts'
 
@@ -46,6 +48,8 @@ export const ANDROID_EMULATOR_FFMPEG_NOT_FOUND_MESSAGE =
 
 export const ANDROID_EMULATOR_FFMPEG_NO_LIBX264_MESSAGE =
   'Android emulator video needs a working ffmpeg with the libx264 encoder. Install an ffmpeg build that includes libx264 or set SERVE_EMU_FFMPEG, then try opening the emulator again.'
+
+export const ANDROID_EMULATOR_TOO_OLD_MESSAGE = "The Android Emulator is too old for the device hub. Update it in Android Studio's SDK Manager."
 
 export interface AndroidSdkDiscovery {
   readonly available: boolean
@@ -219,6 +223,67 @@ export const findAndroidFfmpegPath = (options: FfmpegPathOptions): string | null
 interface AndroidFfmpegCheckOptions extends FfmpegPathOptions {
   readonly runner: CommandRunner
 }
+
+const EMULATOR_NO_METRICS_CHECK_TIMEOUT_MS = 2000
+
+export const isAndroidEmulatorNoMetricsRefusal = (text: string): boolean => text.toLowerCase().includes('unknown option: -no-metrics')
+
+const emulatorShimScript = (sdkRoot: string, emulatorPath: string): string => `#!/bin/sh
+ANDROID_HOME=${shellQuote(sdkRoot)}
+ANDROID_SDK_ROOT=${shellQuote(sdkRoot)}
+export ANDROID_HOME ANDROID_SDK_ROOT
+remaining=$#
+while [ "$remaining" -gt 0 ]; do
+  arg=$1
+  shift
+  remaining=$((remaining - 1))
+  if [ "$arg" != "-no-metrics" ]; then
+    set -- "$@" "$arg"
+  fi
+done
+exec ${shellQuote(emulatorPath)} "$@"
+`
+
+export interface AndroidHubSdkInput {
+  readonly fs: FileSystem.FileSystem
+  readonly path: Path.Path
+  readonly runner: CommandRunner
+  readonly platform?: NodeJS.Platform
+  readonly sdk: Pick<AndroidSdkDiscovery, 'root' | 'emulatorPath' | 'hasAdb'>
+  readonly hubDir: string
+  readonly timeoutMs?: number
+}
+
+export const prepareAndroidHubSdkRoot = (input: AndroidHubSdkInput): Effect.Effect<string | null> =>
+  Effect.gen(function* () {
+    const platform = input.platform ?? process.platform
+    const root = input.sdk.root
+    if ((platform !== 'darwin' && platform !== 'linux') || root === null || root === '' || input.sdk.emulatorPath === null || !input.sdk.hasAdb) {
+      return root
+    }
+    const check = yield* input.runner
+      .run(input.sdk.emulatorPath, ['-no-metrics', '-version'], { timeoutMs: input.timeoutMs ?? EMULATOR_NO_METRICS_CHECK_TIMEOUT_MS })
+      .pipe(Effect.catch(() => Effect.succeed(null)))
+    if (check === null) {
+      return root
+    }
+    const output = `${new TextDecoder().decode(check.stdout)}\n${check.stderr}`
+    if (!isAndroidEmulatorNoMetricsRefusal(output)) {
+      return root
+    }
+    const emulatorPath = input.sdk.emulatorPath
+    const shimRoot = input.path.join(input.hubDir, 'android-sdk')
+    const scriptPath = input.path.join(shimRoot, 'emulator', 'emulator')
+    const prepared = yield* Effect.gen(function* () {
+      yield* input.fs.remove(shimRoot, { recursive: true, force: true })
+      yield* input.fs.makeDirectory(input.path.join(shimRoot, 'emulator'), { recursive: true, mode: 0o700 })
+      yield* input.fs.symlink(input.path.join(root, 'platform-tools'), input.path.join(shimRoot, 'platform-tools'))
+      yield* input.fs.writeFileString(scriptPath, emulatorShimScript(root, emulatorPath), { mode: 0o755 })
+      yield* input.fs.chmod(scriptPath, 0o755)
+      return true
+    }).pipe(Effect.catch(() => Effect.succeed(false)))
+    return prepared ? shimRoot : root
+  })
 
 export const androidHubEnvironment = (input: {
   readonly sdk: Pick<AndroidSdkDiscovery, 'available' | 'root'>

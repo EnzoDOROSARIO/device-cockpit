@@ -1,21 +1,27 @@
 import { isJsonObject, jsonArrayOf } from './json.ts'
 import type { Json } from './json.ts'
 
-export const hubErrorText = (body: Json | null): string => {
+export interface HubErrorTextOptions {
+  readonly omit?: (text: string) => boolean
+}
+
+export const hubErrorText = (body: Json | null, options: HubErrorTextOptions = {}): string => {
   if (!isJsonObject(body)) {
     return ''
   }
   const pieces: Array<string> = []
   const add = (value: Json | undefined): void => {
+    let text: string | null = null
     if (typeof value === 'string' && value.trim() !== '') {
-      pieces.push(value.trim())
-      return
-    }
-    if (isJsonObject(value)) {
+      text = value.trim()
+    } else if (isJsonObject(value)) {
       const message = value['message']
       if (typeof message === 'string' && message.trim() !== '') {
-        pieces.push(message.trim())
+        text = message.trim()
       }
+    }
+    if (text !== null && options.omit?.(text) !== true) {
+      pieces.push(text)
     }
   }
   add(body['error'])

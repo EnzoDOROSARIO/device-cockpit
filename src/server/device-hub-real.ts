@@ -5,7 +5,8 @@ import type { Cause, FileSystem, Path } from 'effect'
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
 import type { ServiceStatus } from '../domain/device-state.ts'
-import { androidHubEnvironment, discoverAndroidSdk, findAndroidFfmpegPath } from './android-sdk.ts'
+import { androidHubEnvironment, commandEnvironmentOf, discoverAndroidSdk, findAndroidFfmpegPath, prepareAndroidHubSdkRoot } from './android-sdk.ts'
+import { makeSpawnCommandRunner } from './command-runner.ts'
 import { isOurHelperProcess, isOurHubProcess, parseProcessTable } from './device-processes.ts'
 import type { ProcessRow } from './device-processes.ts'
 import type { DeviceHubShape, HubRequest, HubResponse, HubSocket, HubSocketRequest, HubStreamResponse } from './device-hub.ts'
@@ -417,7 +418,15 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
           env['DEVELOPER_DIR'] = developerDir
         }
         const ffmpegPath = findAndroidFfmpegPath({ env: baseEnv, platform: globalThis.process.platform })
-        Object.assign(env, androidHubEnvironment({ sdk, ffmpegPath, env: baseEnv }))
+        const hubSdkRoot = yield* prepareAndroidHubSdkRoot({
+          fs,
+          path,
+          runner: makeSpawnCommandRunner(commandEnvironmentOf(baseEnv)),
+          platform: globalThis.process.platform,
+          sdk,
+          hubDir,
+        })
+        Object.assign(env, androidHubEnvironment({ sdk: { ...sdk, root: hubSdkRoot }, ffmpegPath, env: baseEnv }))
         return env
       })
 

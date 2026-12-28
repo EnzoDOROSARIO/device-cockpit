@@ -1,9 +1,11 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import { describe, expect, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Path, Schema } from 'effect'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
+import { nodeFileSystem } from '../../test/node-platform.ts'
 import {
   ANDROID_EMULATOR_FFMPEG_NO_LIBX264_MESSAGE,
   ANDROID_EMULATOR_FFMPEG_NOT_FOUND_MESSAGE,
@@ -13,10 +15,11 @@ import {
   discoverAndroidSdk,
   ensureAndroidEmulatorFfmpeg,
   missingPlatformToolsMessage,
+  prepareAndroidHubSdkRoot,
 } from './android-sdk.ts'
 import { makeSpawnCommandRunner } from './command-runner.ts'
 
-const withTemp = <A, E>(run: (dir: string) => Effect.Effect<A, E>): Effect.Effect<A, E> =>
+const withTemp = <A, E, R>(run: (dir: string) => Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   Effect.acquireUseRelease(
     Effect.sync(() => mkdtempSync(join(tmpdir(), 'android-sdk-test-'))),
     run,
@@ -192,6 +195,169 @@ describe('Android command environment', () => {
         }),
       ).toEqual({})
     }),
+  )
+})
+
+const makeHubSdk = (dir: string, name: string): { readonly root: string; readonly emulatorPath: string } => {
+  const root = join(dir, name)
+  mkdirSync(join(root, 'platform-tools'), { recursive: true })
+  writeFileSync(join(root, 'platform-tools', 'adb'), '')
+  mkdirSync(join(root, 'emulator'), { recursive: true })
+  return { root, emulatorPath: join(root, 'emulator', 'emulator') }
+}
+
+const LoggedEmulatorSchema = Schema.Struct({
+  args: Schema.Array(Schema.String),
+  androidHome: Schema.String,
+  androidSdkRoot: Schema.String,
+})
+
+describe('Android hub SDK preparation', () => {
+  it.effect('keeps the real SDK folder when the emulator accepts the option or fails the check another way', () =>
+    withTemp(dir =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path
+        const sdk = makeHubSdk(dir, 'sdk')
+        writeExecutable(sdk.emulatorPath, `process.stdout.write('Android emulator version 35.0.0\\n')`)
+        const hubDir = join(dir, 'data', 'hub')
+        const accepted = yield* prepareAndroidHubSdkRoot({
+          fs: nodeFileSystem,
+          path,
+          runner: makeSpawnCommandRunner({}),
+          platform: 'darwin',
+          sdk: { root: sdk.root, emulatorPath: sdk.emulatorPath, hasAdb: true },
+          hubDir,
+          timeoutMs: 1000,
+        })
+        expect(accepted).toBe(sdk.root)
+        expect(existsSync(join(hubDir, 'android-sdk'))).toBe(false)
+
+        writeExecutable(sdk.emulatorPath, `process.stderr.write('some other failure\\n'); process.exit(7)`)
+        const failed = yield* prepareAndroidHubSdkRoot({
+          fs: nodeFileSystem,
+          path,
+          runner: makeSpawnCommandRunner({}),
+          platform: 'darwin',
+          sdk: { root: sdk.root, emulatorPath: sdk.emulatorPath, hasAdb: true },
+          hubDir,
+          timeoutMs: 1000,
+        })
+        expect(failed).toBe(sdk.root)
+        expect(existsSync(join(hubDir, 'android-sdk'))).toBe(false)
+
+        const windowsRoot = join(dir, 'windows-sdk')
+        const marker = join(dir, 'windows-check-ran')
+        mkdirSync(join(windowsRoot, 'emulator'), { recursive: true })
+        writeExecutable(
+          join(windowsRoot, 'emulator', 'emulator'),
+          `require('node:fs').writeFileSync(${JSON.stringify(marker)}, ''); process.stderr.write('unknown option: -no-metrics\\n'); process.exit(1)`,
+        )
+        const windows = yield* prepareAndroidHubSdkRoot({
+          fs: nodeFileSystem,
+          path,
+          runner: makeSpawnCommandRunner({}),
+          platform: 'win32',
+          sdk: { root: windowsRoot, emulatorPath: join(windowsRoot, 'emulator', 'emulator'), hasAdb: true },
+          hubDir,
+          timeoutMs: 1000,
+        })
+        expect(windows).toBe(windowsRoot)
+        expect(existsSync(marker)).toBe(false)
+      }),
+    ).pipe(Effect.provide(Path.layer)),
+  )
+
+  it.effect('uses a shim SDK folder when the emulator refuses -no-metrics and keeps the real SDK untouched', () =>
+    withTemp(dir =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path
+        const sdk = makeHubSdk(dir, "Android SDK 'Quoted'")
+        const logPath = join(dir, 'received.json')
+        writeExecutable(
+          sdk.emulatorPath,
+          `const fs = require('node:fs')
+const args = process.argv.slice(2)
+if (args.includes('-version')) {
+  process.stderr.write('unknown option: -no-metrics\\n')
+  process.exit(1)
+}
+fs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
+  args,
+  androidHome: process.env.ANDROID_HOME ?? null,
+  androidSdkRoot: process.env.ANDROID_SDK_ROOT ?? null,
+}))`,
+        )
+        const before = readdirSync(sdk.root).sort()
+        const hubDir = join(dir, 'data', 'hub')
+        const shimRoot =
+          (yield* prepareAndroidHubSdkRoot({
+            fs: nodeFileSystem,
+            path,
+            runner: makeSpawnCommandRunner({}),
+            platform: 'darwin',
+            sdk: { root: sdk.root, emulatorPath: sdk.emulatorPath, hasAdb: true },
+            hubDir,
+            timeoutMs: 1000,
+          })) ?? ''
+        expect(shimRoot).toBe(join(hubDir, 'android-sdk'))
+        expect(readlinkSync(join(shimRoot, 'platform-tools'))).toBe(join(sdk.root, 'platform-tools'))
+        const scriptPath = join(shimRoot, 'emulator', 'emulator')
+        expect(statSync(scriptPath).isFile()).toBe(true)
+        expect(statSync(scriptPath).mode & 0o111).not.toBe(0)
+        expect(readdirSync(sdk.root).sort()).toEqual(before)
+        expect(readdirSync(join(sdk.root, 'emulator'))).toEqual(['emulator'])
+        expect(readdirSync(join(sdk.root, 'platform-tools'))).toEqual(['adb'])
+
+        const hubArgs = [
+          '-avd',
+          'Demo Phone',
+          '-no-audio',
+          '-no-window',
+          '-no-metrics',
+          '-gpu',
+          'auto',
+          '-no-boot-anim',
+          '-port',
+          '5554',
+          '-camera-back',
+          'imagefile:/tmp/camera back.png',
+        ]
+        const received = spawnSync(scriptPath, hubArgs, {
+          env: { ...process.env, ANDROID_HOME: shimRoot, ANDROID_SDK_ROOT: shimRoot },
+          encoding: 'utf8',
+        })
+        expect(received.status).toBe(0)
+        expect(received.stderr).toBe('')
+        const logged = Schema.decodeUnknownSync(Schema.fromJsonString(LoggedEmulatorSchema))(readFileSync(logPath, 'utf8'))
+        expect(logged.args).toEqual(hubArgs.filter(arg => arg !== '-no-metrics'))
+        expect(logged.androidHome).toBe(sdk.root)
+        expect(logged.androidSdkRoot).toBe(sdk.root)
+      }),
+    ).pipe(Effect.provide(Path.layer)),
+  )
+
+  it.effect('keeps the real SDK folder when the emulator check hangs', () =>
+    withTemp(dir =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path
+        const sdk = makeHubSdk(dir, 'slow-sdk')
+        writeExecutable(sdk.emulatorPath, `setInterval(() => {}, 1000)`)
+        const hubDir = join(dir, 'data', 'hub')
+        const started = Date.now()
+        const root = yield* prepareAndroidHubSdkRoot({
+          fs: nodeFileSystem,
+          path,
+          runner: makeSpawnCommandRunner({}),
+          platform: 'darwin',
+          sdk: { root: sdk.root, emulatorPath: sdk.emulatorPath, hasAdb: true },
+          hubDir,
+          timeoutMs: 150,
+        })
+        expect(root).toBe(sdk.root)
+        expect(existsSync(join(hubDir, 'android-sdk'))).toBe(false)
+        expect(Date.now() - started).toBeLessThan(2000)
+      }),
+    ).pipe(Effect.provide(Path.layer)),
   )
 })
 

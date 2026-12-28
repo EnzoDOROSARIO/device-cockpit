@@ -12,6 +12,7 @@ import type { DevicePlatformShape } from './device-platform.ts'
 import {
   ANDROID_EMULATOR_FFMPEG_NO_LIBX264_MESSAGE,
   ANDROID_EMULATOR_FFMPEG_NOT_FOUND_MESSAGE,
+  ANDROID_EMULATOR_TOO_OLD_MESSAGE,
   missingAndroidEmulatorMessage,
   missingPlatformToolsMessage,
 } from './android-sdk.ts'
@@ -147,6 +148,7 @@ interface ScenarioOptions {
   readonly hub?: FakeAndroidHubOptions
   readonly sdk?: { readonly adb?: boolean; readonly emulator?: boolean; readonly ffmpeg?: boolean }
   readonly fastRunner?: boolean
+  readonly platform?: NodeJS.Platform
 }
 
 const scenario = <A>(options: ScenarioOptions, run: (context: ScenarioContext) => Effect.Effect<A, unknown, never>): Effect.Effect<A, unknown, never> =>
@@ -170,15 +172,16 @@ const scenario = <A>(options: ScenarioOptions, run: (context: ScenarioContext) =
         mkdirSync(join(sdkDir, 'emulator'), { recursive: true })
         mkdirSync(binDir, { recursive: true })
         mkdirSync(homeDir, { recursive: true })
+        const suffix = options.platform === 'win32' ? '.exe' : ''
         const script = scriptSource(logPath, behaviorPath)
         if (options.sdk?.adb !== false) {
-          writeExecutable(join(sdkDir, 'platform-tools', 'adb'), script)
+          writeExecutable(join(sdkDir, 'platform-tools', `adb${suffix}`), script)
         }
         if (options.sdk?.emulator !== false) {
-          writeExecutable(join(sdkDir, 'emulator', 'emulator'), script)
+          writeExecutable(join(sdkDir, 'emulator', `emulator${suffix}`), script)
         }
         if (options.sdk?.ffmpeg !== false) {
-          writeExecutable(join(binDir, 'ffmpeg'), script)
+          writeExecutable(join(binDir, `ffmpeg${suffix}`), script)
         }
         writeFileSync(logPath, '')
         writeFileSync(behaviorPath, JSON.stringify({ rules: [] }))
@@ -225,12 +228,16 @@ const scenario = <A>(options: ScenarioOptions, run: (context: ScenarioContext) =
         entryPath: (tool: 'androidPhoneHelper' | 'hub' | 'agent') =>
           Effect.succeed(tool === 'androidPhoneHelper' && helperAvailable ? join(tempDir, 'helper', 'scrcpy-server-v4.0') : null),
       }
-      const env = { PATH: binDir, HOME: homeDir, ANDROID_HOME: sdkDir }
+      const env =
+        options.platform === 'win32'
+          ? { PATH: binDir, HOME: homeDir, ANDROID_HOME: sdkDir, SERVE_EMU_FFMPEG: join(binDir, 'ffmpeg.exe') }
+          : { PATH: binDir, HOME: homeDir, ANDROID_HOME: sdkDir }
       const basePlatformOptions: AndroidPlatformOptions = {
-        platform: 'darwin',
+        platform: options.platform ?? 'darwin',
         env,
         homeDir,
         extraBinaryDirs: [],
+        ...(options.platform === 'win32' ? { exists: (candidate: string) => candidate.endsWith('adb.exe') || candidate.endsWith('emulator.exe') } : null),
       }
       const platformOptions: AndroidPlatformOptions = options.fastRunner === true ? { ...basePlatformOptions, runner: fastRunner } : basePlatformOptions
       const platform = yield* makeDevicePlatformAndroid(createAndroidLoopbackHub(hub.baseUrl), tools, platformOptions)
@@ -655,6 +662,49 @@ describe('DevicePlatformAndroid', () => {
         expect(hub.requests.filter(request => request.path === '/vendor/serve-emu/health')).toHaveLength(3)
         const bootPolls = commands().filter(entry => norm(entry.args).join(' ') === `-s emulator-5556 shell getprop sys.boot_completed`)
         expect(bootPolls.length).toBeGreaterThanOrEqual(2)
+      }),
+    ),
+  )
+
+  it.effect('tells Windows users to update an emulator that refuses -no-metrics', () =>
+    scenario({ platform: 'win32', fastRunner: true }, ({ platform, hub, setRules }) =>
+      Effect.gen(function* () {
+        setRules([{ match: ['-no-metrics', '-version'], stderr: 'unknown option: -no-metrics\n', exitCode: 1 }])
+        const refused = yield* Effect.flip(drive(platform.start({ deviceId: STOPPED_AVD, name: 'Stopped AVD', booted: false })))
+        expect(refused).toMatchObject({ _tag: 'DeviceBootFailed' })
+        expect(refused.message).toBe(ANDROID_EMULATOR_TOO_OLD_MESSAGE)
+        expect(hub.requests).toEqual([])
+
+        hub.setBootResponse(200, {
+          ok: false,
+          error: 'The emulator process exited with code 1 before coming online.',
+          errors: [{ message: 'unknown option: -no-metrics' }],
+        })
+        setRules([
+          { match: ['-no-metrics', '-version'], stderr: 'different error', exitCode: 2 },
+          { match: ['devices', '-l'], stdout: 'List of devices attached\n' },
+        ])
+        const failed = yield* Effect.flip(drive(platform.start({ deviceId: STOPPED_AVD, name: 'Stopped AVD', booted: false })))
+        expect(failed).toMatchObject({ _tag: 'DeviceBootFailed' })
+        expect(failed.message).toBe(ANDROID_EMULATOR_TOO_OLD_MESSAGE)
+      }),
+    ),
+  )
+
+  it.effect('drops avdmanager listing noise from the boot failure message', () =>
+    scenario({ hub: { deviceId: 'emulator-5557' }, fastRunner: true }, ({ platform, hub, setRules }) =>
+      Effect.gen(function* () {
+        hub.setBootResponse(200, {
+          ok: false,
+          error: 'Failed while waiting for Stopped AVD to come online',
+          errors: [{ message: '[android-utils] Failed to run `avdmanager list avd`: Error: missing' }, { message: 'Emulator exited with code 1.' }],
+        })
+        setRules([{ match: ['devices', '-l'], stdout: 'List of devices attached\n' }])
+        const failed = yield* Effect.flip(drive(platform.start({ deviceId: STOPPED_AVD, name: 'Stopped AVD', booted: false })))
+        expect(failed).toMatchObject({ _tag: 'DeviceBootFailed' })
+        expect(failed.message).toContain('Failed while waiting for Stopped AVD to come online')
+        expect(failed.message).toContain('Emulator exited with code 1.')
+        expect(failed.message).not.toContain('avdmanager')
       }),
     ),
   )

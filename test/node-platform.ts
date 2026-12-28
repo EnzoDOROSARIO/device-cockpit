@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { access, chmod, mkdir, readFile, realpath as fsRealPath, rename, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, readFile, realpath as fsRealPath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { Effect, FileSystem, PlatformError, Redacted, Sink, Stream } from 'effect'
 import { ChildProcessSpawner } from 'effect/process'
 
@@ -60,6 +60,7 @@ export const nodeFileSystem = FileSystem.makeNoop({
         ...(options?.mode === undefined ? null : { mode: options.mode }),
       }),
     ),
+  symlink: (fromPath, toPath) => fsMethod('symlink', toPath, () => symlink(fromPath, toPath)),
   rename: (from, to) => fsMethod('rename', from, () => rename(from, to)),
   realPath: path => fsMethod('realPath', path, () => fsRealPath(path)),
   remove: (path, options) =>

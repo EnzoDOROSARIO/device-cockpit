@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Deferred, Duration, Effect, Fiber, Path, Ref, Stream } from 'effect'
-import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readlink, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ChildProcessSpawner } from 'effect/process'
 import { makeNodeSpawner, nodeFileSystem } from '../../test/node-platform.ts'
@@ -227,6 +227,81 @@ describe('real DeviceHub', () => {
               ).toBe(false)
               expect(yield* hub.ensureReady).toEqual({ state: 'ready', detail: null })
               expect(spawns.filter(call => call.program === globalThis.process.execPath && call.args[0]?.endsWith('cli.mjs'))).toHaveLength(2)
+            }),
+            hub.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
+    30_000,
+  )
+
+  it.live(
+    'passes a shim Android SDK to the hub when the emulator refuses -no-metrics and rebuilds it on each start',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-shim-'))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
+          const androidHome = join(dir, 'Android SDK')
+          const platformTools = join(androidHome, 'platform-tools')
+          const emulatorPath = join(androidHome, 'emulator', 'emulator')
+          yield* Effect.promise(async () => {
+            await mkdir(platformTools, { recursive: true })
+            await writeFile(join(platformTools, 'adb'), '')
+            await mkdir(join(androidHome, 'emulator'), { recursive: true })
+            await writeFile(emulatorPath, "#!/bin/sh\nprintf 'unknown option: -no-metrics\\n' >&2\nexit 1\n", { mode: 0o755 })
+            await chmod(emulatorPath, 0o755)
+          })
+          const path = yield* Path.Path
+          const spawns: Array<{ readonly program: string; readonly args: ReadonlyArray<string>; readonly env: Readonly<Record<string, string>> }> = []
+          const spawner = makeNodeSpawner({
+            record: call => {
+              spawns.push({ program: call.program, args: call.args, env: call.env })
+            },
+          })
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            env: {
+              ...globalThis.process.env,
+              PATH: '/usr/bin:/bin',
+              ANDROID_HOME: androidHome,
+            },
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              expect(yield* hub.ensureReady).toEqual({ state: 'ready', detail: null })
+              const firstSpawns = spawns.filter(call => call.program === globalThis.process.execPath && call.args[0]?.endsWith('cli.mjs'))
+              expect(firstSpawns).toHaveLength(1)
+              const shimRoot = join(dataDir, 'hub', 'android-sdk')
+              expect(firstSpawns[0]?.env['ANDROID_HOME']).toBe(shimRoot)
+              expect(yield* Effect.promise(() => readlink(join(shimRoot, 'platform-tools')))).toBe(platformTools)
+              expect(yield* Effect.promise(() => readlink(join(shimRoot, 'emulator', 'emulator')).catch(() => null))).toBeNull()
+              expect((yield* Effect.promise(() => stat(join(shimRoot, 'emulator', 'emulator')))).isFile()).toBe(true)
+              yield* Effect.promise(() => writeFile(emulatorPath, '#!/bin/sh\nprintf "Android emulator version 99.0.0\\n"\nexit 0\n', { mode: 0o755 }))
+              yield* hub.stop
+              expect(yield* hub.ensureReady).toEqual({ state: 'ready', detail: null })
+              const allSpawns = spawns.filter(call => call.program === globalThis.process.execPath && call.args[0]?.endsWith('cli.mjs'))
+              expect(allSpawns).toHaveLength(2)
+              expect(allSpawns[1]?.env['ANDROID_HOME']).toBe(androidHome)
             }),
             hub.stop.pipe(Effect.ignore),
           )
