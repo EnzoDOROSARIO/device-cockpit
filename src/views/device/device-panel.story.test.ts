@@ -7,7 +7,15 @@ import type { DeviceCockpitState } from '../../domain/device-state.ts'
 import type { DeviceId } from '../../domain/device-values.ts'
 import { asDeviceId } from '../../domain/device-values.ts'
 import { androidAvd, androidPhone, iosPhone, iosTablet, pickerParams, readyState, sessionOf, targetParams } from '../testing/device-fixtures.ts'
-import { DevicePanel, OpenPanelDevice, ReadPanelConfig, RefreshDeviceState, RestoreFocusBeforeClose, ShutdownPanelDevice } from './device-panel.ts'
+import {
+  DevicePanel,
+  OpenPanelDevice,
+  ReadPanelConfig,
+  RefreshDeviceState,
+  RestoreFocusBeforeClose,
+  ShutdownPanelDevice,
+  WaitBeforeReconnect,
+} from './device-panel.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
 
 const configure = <S extends Story.Steps<typeof DevicePanel>>(s: S, params: Readonly<Record<string, string>>, instance = 'p17') =>
@@ -90,6 +98,19 @@ describe('DevicePanel story', () => {
       expect(s.model).toMatchObject({ refreshing: true, state: { revision: 1 } })
       s.resolve(RefreshDeviceState, DevicePanelMessage.Refreshed({ state: readyState({ revision: 4 }) }))
       expect(s.model).toMatchObject({ connectionError: null, refreshing: false, state: { revision: 4, service: { state: 'ready' } } })
+    }),
+  )
+
+  it.effect('reconnects after a state stream failure with the last state still in place', () =>
+    Effect.gen(function* () {
+      const s = yield* mounted()
+      s.subscription('device-panel-state', pushed('device-panel-state', readyState({ revision: 3 })))
+      s.subscription('device-panel-state', DevicePanelMessage.StateStreamFailed({ message: 'The connection dropped.' })).expectExact(WaitBeforeReconnect.make())
+      expect(s.model).toMatchObject({ connectionError: null, reconnecting: true, state: { revision: 3 } })
+      expect(s.subscriptions).toEqual(['device-panel-state'])
+      s.resolve(WaitBeforeReconnect, DevicePanelMessage.ReconnectWatch())
+      expect(s.model).toMatchObject({ connectionError: null, reconnecting: false, watchEpoch: 1, state: { revision: 3 } })
+      expect(s.subscriptions).toEqual(['device-panel-state-1'])
     }),
   )
 

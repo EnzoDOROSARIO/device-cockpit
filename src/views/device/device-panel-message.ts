@@ -16,6 +16,7 @@ export const DevicePanelMessage = UiSchema.TaggedEnum({
   },
   StateReceived: { state: DeviceCockpitState },
   StateStreamFailed: { message: Schema.String },
+  ReconnectWatch: {},
   ClickedRetryLoad: {},
   ClickedRefresh: {},
   Refreshed: { state: DeviceCockpitState },

@@ -323,7 +323,7 @@ export const DeviceSetupDialogNoDeps = DeviceSetupDef.make({
     StateStreamFailed: ($, { message }) => $.evolve({ stateWatchError: message }),
     PressedRetrySettings: $ => $.evolve({ settings: readingAnswer($.model.settings) }).run(ReadSetupSettings.make()),
     PressedRetryPlan: $ => $.evolve({ plan: readingAnswer($.model.plan) }).run(ReadSetupPlan.make()),
-    PressedRetryStateWatch: $ => $.evolve({ stateWatchError: null, stateWatchEpoch: $.model.stateWatchEpoch + 1 }),
+    PressedRetryStateWatch: $ => $.evolve({ state: initialDeviceCockpitState(), stateWatchError: null, stateWatchEpoch: $.model.stateWatchEpoch + 1 }),
     PressedClose: $ => (isBusy($.model) ? $.evolve({}) : $.evolve({ hidden: true })),
     PressedToggleHub: $ => {
       if (isBusy($.model)) {

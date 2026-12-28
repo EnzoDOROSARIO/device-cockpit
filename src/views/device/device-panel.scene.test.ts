@@ -6,7 +6,15 @@ import { IslandEvents } from '@notrecode/web-plugin'
 import { DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
 import type { DeviceId } from '../../domain/device-values.ts'
 import { androidAvd, iosPhone, iosTablet, pickerParams, readyState, sessionOf, targetParams } from '../testing/device-fixtures.ts'
-import { DevicePanel, OpenPanelDevice, ReadPanelConfig, RefreshDeviceState, RestoreFocusBeforeClose, ShutdownPanelDevice } from './device-panel.ts'
+import {
+  DevicePanel,
+  OpenPanelDevice,
+  ReadPanelConfig,
+  RefreshDeviceState,
+  RestoreFocusBeforeClose,
+  ShutdownPanelDevice,
+  WaitBeforeReconnect,
+} from './device-panel.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
 import { DeviceSetupDialog } from './device-setup.ts'
 import { LiveScreen } from './live-screen.ts'
@@ -277,6 +285,25 @@ describe('DevicePanel scene', () => {
       s.resolve(RestoreFocusBeforeClose, DevicePanelMessage.PanelCloseReady()).emitted(
         IslandEvents.RunCommand({ command: 'tab.close', input: { panel: 'p17' } }),
       )
+    }),
+  )
+
+  it.effect('keeps the live screen during a stream reconnect and only resubscribes after the wait', () =>
+    Effect.gen(function* () {
+      const s = yield* scene(targetParams('thread-1', 'ios', iosPhone))
+      const open = readyState({
+        revision: 1,
+        sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
+      })
+      s.subscription('device-panel-state', pushed(open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.expect(Locator.attr('data-device-screen')).toExist()
+      s.subscription('device-panel-state', DevicePanelMessage.StateStreamFailed({ message: 'The connection dropped.' })).expectExact(WaitBeforeReconnect.make())
+      s.expect(Locator.attr('data-device-screen')).toExist()
+      s.expect(Locator.attr('data-device-load-error')).toBeAbsent()
+      s.expect(HtmlLocator.role('alert')).toBeAbsent()
+      s.resolve(WaitBeforeReconnect, DevicePanelMessage.ReconnectWatch())
+      expect(s.subscriptions).toEqual(['device-panel-state-1'])
+      s.expect(Locator.attr('data-device-screen')).toExist()
     }),
   )
 

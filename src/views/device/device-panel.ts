@@ -3,7 +3,7 @@ import { Html } from '@effect/ui/html'
 import { IslandEvents, IslandInstance, IslandParams } from '@notrecode/web-plugin'
 import type { IslandModule } from '@notrecode/web-plugin'
 import { KernelClient } from '@notrecode/web-plugin/client'
-import { Effect, Option, Schema, Stream } from 'effect'
+import { Duration, Effect, Option, Schema, Stream } from 'effect'
 import { buildDevicePanelParams, DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
 import type { DevicePanelParams } from '../../contracts/device-cockpit-panels.ts'
 import { deviceCockpitPluginId } from '../../domain/device-cockpit-identity.ts'
@@ -162,6 +162,17 @@ export class RestoreFocusBeforeClose extends Command.Service<RestoreFocusBeforeC
   )
 }
 
+export const PANEL_RECONNECT_DELAY_MS = 3000
+
+export class WaitBeforeReconnect extends Command.Service<WaitBeforeReconnect>()(`${deviceCockpitPluginId}/WaitBeforePanelReconnect`, {
+  args: {},
+  success: DevicePanelMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.succeed(() => Effect.sleep(Duration.millis(PANEL_RECONNECT_DELAY_MS)).pipe(Effect.as(DevicePanelMessage.ReconnectWatch()))),
+  )
+}
+
 export const DevicePanelModel = Schema.Struct({
   restored: Schema.Boolean,
   threadId: Schema.NullOr(Schema.String),
@@ -170,6 +181,7 @@ export const DevicePanelModel = Schema.Struct({
   instanceId: Schema.String,
   state: Schema.NullOr(DeviceCockpitStateSchema),
   connectionError: Schema.NullOr(Schema.String),
+  reconnecting: Schema.Boolean,
   watchEpoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   refreshing: Schema.Boolean,
   pendingOpen: Schema.NullOr(Schema.Struct({ platform: DevicePlatform, deviceId: DeviceId })),
@@ -195,6 +207,7 @@ const initialModel: DevicePanelModel = {
   instanceId: '',
   state: null,
   connectionError: null,
+  reconnecting: false,
   watchEpoch: 0,
   refreshing: false,
   pendingOpen: null,
@@ -319,8 +332,14 @@ export const DevicePanelNoDeps = DevicePanelDef.make({
         .emit(...events)
         .run(...commands)
     },
-    StateStreamFailed: ($, { message }) => $.evolve({ connectionError: message, refreshing: false }),
-    ClickedRetryLoad: $ => $.evolve({ state: null, connectionError: null, refreshing: false, watchEpoch: $.model.watchEpoch + 1 }),
+    StateStreamFailed: ($, { message }) => {
+      if ($.model.state === null) {
+        return $.evolve({ connectionError: message, refreshing: false })
+      }
+      return $.model.reconnecting ? $.evolve({}) : $.evolve({ reconnecting: true }).run(WaitBeforeReconnect.make())
+    },
+    ReconnectWatch: $ => $.evolve({ watchEpoch: $.model.watchEpoch + 1, reconnecting: false }),
+    ClickedRetryLoad: $ => $.evolve({ state: null, connectionError: null, reconnecting: false, refreshing: false, watchEpoch: $.model.watchEpoch + 1 }),
     ClickedRefresh: $ => ($.model.refreshing ? $.evolve({}) : $.evolve({ refreshing: true }).run(RefreshDeviceState.make())),
     Refreshed: ($, { state }) => {
       const current: DevicePanelModel = { ...$.model, refreshing: false, connectionError: null }
@@ -427,9 +446,17 @@ export const DevicePanelNoDeps = DevicePanelDef.make({
 })
 
 export const DevicePanel = DevicePanelNoDeps.pipe(
-  Component.provide([ReadPanelConfig.layer, RefreshDeviceState.layer, OpenPanelDevice.layer, ShutdownPanelDevice.layer, RestoreFocusBeforeClose.layer], {
-    local: true,
-  }),
+  Component.provide(
+    [
+      ReadPanelConfig.layer,
+      RefreshDeviceState.layer,
+      OpenPanelDevice.layer,
+      ShutdownPanelDevice.layer,
+      RestoreFocusBeforeClose.layer,
+      WaitBeforeReconnect.layer,
+    ],
+    { local: true },
+  ),
 )
 
 export default { component: DevicePanel, events: IslandEvents } satisfies IslandModule

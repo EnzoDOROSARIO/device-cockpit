@@ -193,6 +193,28 @@ describe('DeviceSetup story', () => {
     }),
   )
 
+  it.effect('restarts the state watch from the initial state after a stream failure', () =>
+    Effect.gen(function* () {
+      const s = yield* opened()
+      expect(s.subscriptions.filter(name => name.startsWith('device-setup-state'))).toEqual(['device-setup-state'])
+      s.subscription(
+        'device-setup-state',
+        DeviceSetupMessage.ReceivedState({ state: { ...initialDeviceCockpitState(), revision: 5, service: { state: 'idle', detail: null } } }),
+      )
+      expect(s.model.state.revision).toBe(5)
+      s.subscription('device-setup-state', DeviceSetupMessage.StateStreamFailed({ message: 'The connection dropped.' }))
+      expect(s.model.stateWatchError).toBe('The connection dropped.')
+      s.send(DeviceSetupMessage.PressedRetryStateWatch())
+      expect(s.model).toMatchObject({ stateWatchError: null, stateWatchEpoch: 1, state: { revision: 0 } })
+      expect(s.subscriptions.filter(name => name.startsWith('device-setup-state'))).toEqual(['device-setup-state-1'])
+      s.subscription(
+        'device-setup-state-1',
+        DeviceSetupMessage.ReceivedState({ state: { ...initialDeviceCockpitState(), revision: 3, service: { state: 'idle', detail: null } } }),
+      )
+      expect(s.model.state.revision).toBe(3)
+    }),
+  )
+
   it.effect('stays hidden when setup is already complete', () =>
     Effect.gen(function* () {
       const s = yield* Story.make(DeviceSetupDialog, props)
