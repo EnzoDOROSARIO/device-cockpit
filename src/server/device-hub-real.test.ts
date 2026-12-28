@@ -1,7 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Deferred, Duration, Effect, Fiber, Path, Stream } from 'effect'
+import { Deferred, Duration, Effect, Fiber, Path, Ref, Stream } from 'effect'
 import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { ChildProcessSpawner } from 'effect/process'
 import { makeNodeSpawner, nodeFileSystem } from '../../test/node-platform.ts'
 import { nodeHttpRequest, nodeHttpStreamRequest } from '../../test/node-http.ts'
 import { deviceToolSpecs } from '../domain/device-tools.ts'
@@ -109,274 +110,291 @@ server.listen(0, '127.0.0.1', () => {
 `
 
 describe('real DeviceHub', () => {
-  it.live('starts one hub with the fixed flags and allow-listed env, requires token readiness, and stops it', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => tempDir('device-hub-start-'))
-        const dataDir = join(dir, 'data')
-        yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
-        const path = yield* Path.Path
-        const spawns: Array<{ readonly program: string; readonly args: ReadonlyArray<string>; readonly env: Readonly<Record<string, string>> }> = []
-        const spawner = makeNodeSpawner({
-          record: call => {
-            spawns.push({ program: call.program, args: call.args, env: call.env })
-          },
-        })
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-        })
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          env: { ...globalThis.process.env, NOTRECODE_HOME: '/secret/home', NOTRECODE_SECRET_KEY: 'shh', PATH: '/usr/bin:/bin' },
-          httpRequest: nodeHttpRequest,
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 5000,
-          pollIntervalMs: 25,
-        })
-        yield* Effect.ensuring(
-          Effect.gen(function* () {
-            const [first, second] = yield* Effect.all([hub.ensureReady, hub.ensureReady], { concurrency: 'unbounded' })
-            expect(first).toEqual({ state: 'ready', detail: null })
-            expect(second).toEqual({ state: 'ready', detail: null })
-            const hubSpawns = spawns.filter(call => call.program === globalThis.process.execPath && call.args[0]?.endsWith('cli.mjs'))
-            expect(hubSpawns).toHaveLength(1)
-            const launched = hubSpawns[0]
-            expect(launched?.args).toEqual([
-              join(dataDir, deviceToolSpecs.hub.folder, deviceToolSpecs.hub.entry),
-              '--port',
-              '0',
-              '--host',
-              '127.0.0.1',
-              '--require-token',
-              '--hide-sidebar',
-              '--hide-boot-device',
-            ])
-            expect(launched?.args.join(' ')).not.toContain('test-token-secret-123')
-            expect(launched?.env['NOTRECODE_HOME']).toBeUndefined()
-            expect(launched?.env['NOTRECODE_SECRET_KEY']).toBeUndefined()
-            expect(launched?.env['NO_COLOR']).toBe('1')
-            expect(launched?.env['FORCE_COLOR']).toBe('0')
-            expect(launched?.env['EXPO_DEVICE_HUB_STATE_DIR']).toContain(join(dataDir, 'hub', 'state'))
-            expect(launched?.env['SERVE_SIM_STATE_DIR']).toContain(join(dataDir, 'hub', 'serve-sim'))
-            expect(launched?.env['ARGENT_MCP_LOG']).toContain('argent-empty.log')
-            expect(launched?.env['PATH']).toContain('/opt/homebrew/bin')
-            const argent = yield* Effect.promise(() => readFile(launched?.env['ARGENT_MCP_LOG'] ?? '', 'utf8'))
-            expect(argent).toBe('')
-            const answer = yield* hub.call({ method: 'GET', path: '/api/devices' })
-            expect(answer.status).toBe(200)
-            const stateFile = yield* Effect.promise(() => readFile(join(dataDir, 'hub', 'process.json'), 'utf8'))
-            expect(stateFile).not.toContain('test-token-secret-123')
-            const pid = Number(JSON.parse(stateFile).pid)
-            expect(pidAlive(pid)).toBe(true)
-            yield* hub.stop
-            expect(pidAlive(pid)).toBe(false)
-            expect(
-              yield* Effect.promise(() =>
-                stat(join(dataDir, 'hub', 'process.json'))
-                  .then(() => true)
-                  .catch(() => false),
-              ),
-            ).toBe(false)
-            expect(yield* hub.ensureReady).toEqual({ state: 'ready', detail: null })
-            expect(spawns.filter(call => call.program === globalThis.process.execPath && call.args[0]?.endsWith('cli.mjs'))).toHaveLength(2)
-          }),
-          hub.stop.pipe(Effect.ignore),
-        )
-      }),
-      Path.layer,
-    ),
+  it.live(
+    'starts one hub with the fixed flags and allow-listed env, requires token readiness, and stops it',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-start-'))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
+          const path = yield* Path.Path
+          const spawns: Array<{ readonly program: string; readonly args: ReadonlyArray<string>; readonly env: Readonly<Record<string, string>> }> = []
+          const spawner = makeNodeSpawner({
+            record: call => {
+              spawns.push({ program: call.program, args: call.args, env: call.env })
+            },
+          })
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            env: {
+              ...globalThis.process.env,
+              NOTRECODE_HOME: '/secret/home',
+              NOTRECODE_SECRET_KEY: 'shh',
+              DEVELOPER_DIR: '/opt/fake-xcode/Contents/Developer',
+              PATH: '/usr/bin:/bin',
+            },
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              const [first, second] = yield* Effect.all([hub.ensureReady, hub.ensureReady], { concurrency: 'unbounded' })
+              expect(first).toEqual({ state: 'ready', detail: null })
+              expect(second).toEqual({ state: 'ready', detail: null })
+              const hubSpawns = spawns.filter(call => call.program === globalThis.process.execPath && call.args[0]?.endsWith('cli.mjs'))
+              expect(hubSpawns).toHaveLength(1)
+              const launched = hubSpawns[0]
+              expect(launched?.args).toEqual([
+                join(dataDir, deviceToolSpecs.hub.folder, deviceToolSpecs.hub.entry),
+                '--port',
+                '0',
+                '--host',
+                '127.0.0.1',
+                '--require-token',
+                '--hide-sidebar',
+                '--hide-boot-device',
+              ])
+              expect(launched?.args.join(' ')).not.toContain('test-token-secret-123')
+              expect(launched?.env['NOTRECODE_HOME']).toBeUndefined()
+              expect(launched?.env['NOTRECODE_SECRET_KEY']).toBeUndefined()
+              expect(launched?.env['NO_COLOR']).toBe('1')
+              expect(launched?.env['FORCE_COLOR']).toBe('0')
+              expect(launched?.env['DEVELOPER_DIR']).toBe('/opt/fake-xcode/Contents/Developer')
+              expect(launched?.env['EXPO_DEVICE_HUB_STATE_DIR']).toContain(join(dataDir, 'hub', 'state'))
+              expect(launched?.env['SERVE_SIM_STATE_DIR']).toContain(join(dataDir, 'hub', 'serve-sim'))
+              expect(launched?.env['ARGENT_MCP_LOG']).toContain('argent-empty.log')
+              expect(launched?.env['PATH']).toContain('/opt/homebrew/bin')
+              const argent = yield* Effect.promise(() => readFile(launched?.env['ARGENT_MCP_LOG'] ?? '', 'utf8'))
+              expect(argent).toBe('')
+              const answer = yield* hub.call({ method: 'GET', path: '/api/devices' })
+              expect(answer.status).toBe(200)
+              const stateFile = yield* Effect.promise(() => readFile(join(dataDir, 'hub', 'process.json'), 'utf8'))
+              expect(stateFile).not.toContain('test-token-secret-123')
+              const pid = Number(JSON.parse(stateFile).pid)
+              expect(pidAlive(pid)).toBe(true)
+              yield* hub.stop
+              expect(pidAlive(pid)).toBe(false)
+              expect(
+                yield* Effect.promise(() =>
+                  stat(join(dataDir, 'hub', 'process.json'))
+                    .then(() => true)
+                    .catch(() => false),
+                ),
+              ).toBe(false)
+              expect(yield* hub.ensureReady).toEqual({ state: 'ready', detail: null })
+              expect(spawns.filter(call => call.program === globalThis.process.execPath && call.args[0]?.endsWith('cli.mjs'))).toHaveLength(2)
+            }),
+            hub.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
     30_000,
   )
 
-  it.live('refuses to stay ready when the hub answers without a token', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => tempDir('device-hub-insecure-'))
-        const dataDir = join(dir, 'data')
-        yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript(true)))
-        const path = yield* Path.Path
-        const spawner = makeNodeSpawner()
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-        })
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          httpRequest: nodeHttpRequest,
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 5000,
-          pollIntervalMs: 25,
-        })
-        yield* Effect.ensuring(
-          Effect.gen(function* () {
-            const status = yield* hub.ensureReady
-            expect(status.state).toBe('failed')
-            expect(status.detail).toContain('without its token')
-            const error = yield* Effect.flip(hub.call({ method: 'GET', path: '/api/devices' }))
-            expect(error).toMatchObject({ _tag: 'DeviceOperationFailed' })
-          }),
-          hub.stop.pipe(Effect.ignore),
-        )
-      }),
-      Path.layer,
-    ),
+  it.live(
+    'refuses to stay ready when the hub answers without a token',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-insecure-'))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript(true)))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              const status = yield* hub.ensureReady
+              expect(status.state).toBe('failed')
+              expect(status.detail).toContain('without its token')
+              const error = yield* Effect.flip(hub.call({ method: 'GET', path: '/api/devices' }))
+              expect(error).toMatchObject({ _tag: 'DeviceOperationFailed' })
+            }),
+            hub.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
     30_000,
   )
 
-  it.live('never lets the hub download the Android phone helper itself', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => tempDir('device-hub-no-download-'))
-        const dataDir = join(dir, 'data')
-        yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
-        const path = yield* Path.Path
-        const spawner = makeNodeSpawner()
-        const fetched: Array<string> = []
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-          fetchImpl: async url => {
-            fetched.push(url)
-            return new Response('', { status: 500 })
-          },
-        })
-        const requestedUrls: Array<string> = []
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          httpRequest: request => {
-            requestedUrls.push(request.url)
-            return nodeHttpRequest(request)
-          },
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 5000,
-          pollIntervalMs: 25,
-        })
-        yield* Effect.ensuring(
-          Effect.gen(function* () {
-            expect((yield* hub.ensureReady).state).toBe('ready')
-            expect((yield* hub.call({ method: 'GET', path: '/api/devices' })).status).toBe(200)
-            expect(yield* tools.entryPath('androidPhoneHelper')).toBeNull()
-            expect(fetched).toEqual([])
-            expect(requestedUrls.every(url => url.startsWith('http://127.0.0.1:'))).toBe(true)
-            const helperFile = join(
-              dataDir,
-              'tools',
-              'expo-device-hub-0.26.1',
-              'node_modules',
-              'expo-device-hub',
-              'vendor',
-              'serve-emu',
-              'vendor',
-              'scrcpy-server-v4.0',
-            )
-            expect(
-              yield* Effect.promise(() =>
-                stat(helperFile)
-                  .then(() => true)
-                  .catch(() => false),
-              ),
-            ).toBe(false)
-          }),
-          hub.stop.pipe(Effect.ignore),
-        )
-      }),
-      Path.layer,
-    ),
+  it.live(
+    'never lets the hub download the Android phone helper itself',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-no-download-'))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const fetched: Array<string> = []
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+            fetchImpl: async url => {
+              fetched.push(url)
+              return new Response('', { status: 500 })
+            },
+          })
+          const requestedUrls: Array<string> = []
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: request => {
+              requestedUrls.push(request.url)
+              return nodeHttpRequest(request)
+            },
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              expect((yield* hub.ensureReady).state).toBe('ready')
+              expect((yield* hub.call({ method: 'GET', path: '/api/devices' })).status).toBe(200)
+              expect(yield* tools.entryPath('androidPhoneHelper')).toBeNull()
+              expect(fetched).toEqual([])
+              expect(requestedUrls.every(url => url.startsWith('http://127.0.0.1:'))).toBe(true)
+              const helperFile = join(
+                dataDir,
+                'tools',
+                'expo-device-hub-0.26.1',
+                'node_modules',
+                'expo-device-hub',
+                'vendor',
+                'serve-emu',
+                'vendor',
+                'scrcpy-server-v4.0',
+              )
+              expect(
+                yield* Effect.promise(() =>
+                  stat(helperFile)
+                    .then(() => true)
+                    .catch(() => false),
+                ),
+              ).toBe(false)
+            }),
+            hub.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
     30_000,
   )
 
-  it.live('stops the detached helper it started with certainty', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => tempDir('device-hub-helper-'))
-        const dataDir = join(dir, 'data')
-        const pidFile = join(dir, 'helper.pid')
-        const packageRoot = yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript(false, pidFile), pidFile))
-        const path = yield* Path.Path
-        const spawner = makeNodeSpawner()
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-        })
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          httpRequest: nodeHttpRequest,
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 5000,
-          pollIntervalMs: 25,
-        })
-        yield* Effect.ensuring(
-          Effect.gen(function* () {
-            expect((yield* hub.ensureReady).state).toBe('ready')
-            const exists = yield* waitUntil(async () => {
-              try {
-                await readFile(pidFile, 'utf8')
-                return true
-              } catch {
-                return false
-              }
-            })
-            expect(exists).toBe(true)
-            const helperPid = Number(yield* Effect.promise(() => readFile(pidFile, 'utf8')))
-            expect(pidAlive(helperPid)).toBe(true)
-            const hubRoot = join(packageRoot)
-            yield* hub.stop
-            const gone = yield* waitUntil(async () => !pidAlive(helperPid))
-            expect(gone).toBe(true)
-            expect(hubRoot).toContain('expo-device-hub')
-          }),
-          hub.stop.pipe(Effect.ignore),
-        )
-      }),
-      Path.layer,
-    ),
+  it.live(
+    'stops the detached helper it started with certainty',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-helper-'))
+          const dataDir = join(dir, 'data')
+          const pidFile = join(dir, 'helper.pid')
+          const packageRoot = yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript(false, pidFile), pidFile))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              expect((yield* hub.ensureReady).state).toBe('ready')
+              const exists = yield* waitUntil(async () => {
+                try {
+                  await readFile(pidFile, 'utf8')
+                  return true
+                } catch {
+                  return false
+                }
+              })
+              expect(exists).toBe(true)
+              const helperPid = Number(yield* Effect.promise(() => readFile(pidFile, 'utf8')))
+              expect(pidAlive(helperPid)).toBe(true)
+              const hubRoot = join(packageRoot)
+              yield* hub.stop
+              const gone = yield* waitUntil(async () => !pidAlive(helperPid))
+              expect(gone).toBe(true)
+              expect(hubRoot).toContain('expo-device-hub')
+            }),
+            hub.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
     30_000,
   )
 
-  it.live('streams HTTP chunks until the scope closes and reports non-2xx status', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => tempDir('device-hub-stream-'))
-        const dataDir = join(dir, 'data')
-        const closedFile = join(dir, 'closed.txt')
-        const script = `import http from 'node:http'
+  it.live(
+    'streams HTTP chunks until the scope closes and reports non-2xx status',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-stream-'))
+          const dataDir = join(dir, 'data')
+          const closedFile = join(dir, 'closed.txt')
+          const script = `import http from 'node:http'
 import fs from 'node:fs'
 const token = 'stream-token'
 const server = http.createServer((req, res) => {
@@ -399,71 +417,71 @@ server.listen(0, '127.0.0.1', () => {
 })
 process.on('SIGTERM', () => server.close(() => process.exit(0)))
 `
-        yield* Effect.promise(() => prepareHubInstall(dataDir, script))
-        const path = yield* Path.Path
-        const spawner = makeNodeSpawner()
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-        })
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          httpRequest: nodeHttpRequest,
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 5000,
-          pollIntervalMs: 25,
-        })
-        yield* Effect.ensuring(
-          Effect.gen(function* () {
-            expect((yield* hub.ensureReady).state).toBe('ready')
-            const chunks = yield* Effect.scoped(
-              Effect.gen(function* () {
-                const answer = yield* hub.openStream({ method: 'GET', path: '/vendor/serve-sim/helper/stream.avcc' })
-                expect(answer.status).toBe(200)
-                const decoder = new TextDecoder()
-                return yield* answer.chunks.pipe(
-                  Stream.take(2),
-                  Stream.map(chunk => decoder.decode(chunk)),
-                  Stream.mkString,
-                )
-              }),
-            )
-            expect(chunks).toBe('firstsecond')
-            const aborted = yield* Effect.scoped(
-              Effect.gen(function* () {
-                const answer = yield* hub.openStream({ method: 'GET', path: '/vendor/serve-sim/helper/stream.avcc' })
-                const first = yield* answer.chunks.pipe(Stream.take(1), Stream.runCollect)
-                expect(new TextDecoder().decode(first[0])).toBe('first')
-                return true
-              }),
-            )
-            expect(aborted).toBe(true)
-            const closed = yield* waitUntil(async () => {
-              try {
-                await stat(closedFile)
-                return true
-              } catch {
-                return false
-              }
-            })
-            expect(closed).toBe(true)
-            const refused = yield* Effect.scoped(hub.openStream({ method: 'GET', path: '/not-allowed' }))
-            expect(refused.status).toBe(403)
-          }),
-          hub.stop.pipe(Effect.ignore),
-        )
-      }),
-      Path.layer,
-    ),
+          yield* Effect.promise(() => prepareHubInstall(dataDir, script))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              expect((yield* hub.ensureReady).state).toBe('ready')
+              const chunks = yield* Effect.scoped(
+                Effect.gen(function* () {
+                  const answer = yield* hub.openStream({ method: 'GET', path: '/vendor/serve-sim/helper/stream.avcc' })
+                  expect(answer.status).toBe(200)
+                  const decoder = new TextDecoder()
+                  return yield* answer.chunks.pipe(
+                    Stream.take(2),
+                    Stream.map(chunk => decoder.decode(chunk)),
+                    Stream.mkString,
+                  )
+                }),
+              )
+              expect(chunks).toBe('firstsecond')
+              const aborted = yield* Effect.scoped(
+                Effect.gen(function* () {
+                  const answer = yield* hub.openStream({ method: 'GET', path: '/vendor/serve-sim/helper/stream.avcc' })
+                  const first = yield* answer.chunks.pipe(Stream.take(1), Stream.runCollect)
+                  expect(new TextDecoder().decode(first[0])).toBe('first')
+                  return true
+                }),
+              )
+              expect(aborted).toBe(true)
+              const closed = yield* waitUntil(async () => {
+                try {
+                  await stat(closedFile)
+                  return true
+                } catch {
+                  return false
+                }
+              })
+              expect(closed).toBe(true)
+              const refused = yield* Effect.scoped(hub.openStream({ method: 'GET', path: '/not-allowed' }))
+              expect(refused.status).toBe(403)
+            }),
+            hub.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
     30_000,
   )
 
@@ -500,369 +518,693 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)))
     expect(isOurHelperProcess(helperRow, 'node ... SERVE_SIM_STATE_DIR=/other/serve-sim', helperIdentity)).toBe(false)
   })
 
-  it.live('leaves an unrelated process recorded in stale state alone', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => tempDir('device-hub-stale-'))
-        const dataDir = join(dir, 'data')
-        yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
-        const path = yield* Path.Path
-        const spawner = makeNodeSpawner()
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-        })
-        const unrelated = yield* Effect.promise(async () => {
-          const { spawn } = await import('node:child_process')
-          return spawn('/bin/sleep', ['30'], { detached: true, stdio: 'ignore' })
-        })
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
+  it.live(
+    'leaves an unrelated process recorded in stale state alone',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-stale-'))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const unrelated = yield* Effect.promise(async () => {
+            const { spawn } = await import('node:child_process')
+            return spawn('/bin/sleep', ['30'], { detached: true, stdio: 'ignore' })
+          })
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              try {
+                unrelated.kill('SIGKILL')
+              } catch {
+                return
+              }
+            }),
+          )
+          const pid = unrelated.pid ?? 0
+          const started = yield* Effect.promise(async () => {
+            const { execFileSync } = await import('node:child_process')
+            return String(execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8' })).trim()
+          })
+          yield* Effect.promise(() =>
+            mkdir(join(dataDir, 'hub'), { recursive: true }).then(() =>
+              writeFile(
+                join(dataDir, 'hub', 'process.json'),
+                JSON.stringify({
+                  pid,
+                  started,
+                  entryPath: join(dataDir, deviceToolSpecs.hub.folder, deviceToolSpecs.hub.entry),
+                  hubRoot: join(dataDir, deviceToolSpecs.hub.folder, 'node_modules/expo-device-hub'),
+                  hubStateDir: join(dataDir, 'hub', 'state'),
+                  serveSimStateDir: join(dataDir, 'hub', 'serve-sim'),
+                }),
+              ),
+            ),
+          )
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              expect((yield* hub.ensureReady).state).toBe('ready')
+              expect(pidAlive(pid)).toBe(true)
+              expect(yield* Effect.promise(() => stat(join(dataDir, 'hub', 'process.json')).then(() => true))).toBe(true)
+            }),
+            hub.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
+    30_000,
+  )
+
+  it.live(
+    'restarts with growing delay and then fails after the restart limit',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-restart-'))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubCrashScript))
+          const path = yield* Path.Path
+          let spawns = 0
+          const spawner = makeNodeSpawner({
+            record: call => {
+              if (call.program === globalThis.process.execPath && call.args[0]?.endsWith('cli.mjs')) {
+                spawns += 1
+              }
+            },
+          })
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 30_000,
+            pollIntervalMs: 25,
+            restartBaseDelayMs: 40,
+            restartMaxDelayMs: 80,
+            maxRestarts: 2,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              expect((yield* hub.ensureReady).state).toBe('ready')
+              const failed = yield* Stream.runHead(Stream.filter(hub.statusChanges, status => status.state === 'failed'))
+              expect(failed._tag).toBe('Some')
+              if (failed._tag === 'Some') {
+                expect(failed.value.detail).toContain('stopped 2 times in a row')
+              }
+              expect(spawns).toBe(3)
+            }),
+            hub.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
+    30_000,
+  )
+
+  it.live(
+    'kills the child when ensureReady is interrupted and writes process state right after spawn',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-interrupt-start-'))
+          const dataDir = join(dir, 'data')
+          const pidFile = join(dir, 'hub.pid')
+          const script = `import fs from 'node:fs'
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
+setInterval(() => {}, 1000)
+`
+          yield* Effect.promise(() => prepareHubInstall(dataDir, script))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          const fiber = yield* Effect.forkChild(hub.ensureReady)
+          const hasPid = yield* waitUntil(async () => {
             try {
-              unrelated.kill('SIGKILL')
+              await stat(pidFile)
+              return true
             } catch {
-              return
+              return false
             }
-          }),
-        )
-        const pid = unrelated.pid ?? 0
-        const started = yield* Effect.promise(async () => {
-          const { execFileSync } = await import('node:child_process')
-          return String(execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8' })).trim()
-        })
-        yield* Effect.promise(() =>
-          mkdir(join(dataDir, 'hub'), { recursive: true }).then(() =>
-            writeFile(
-              join(dataDir, 'hub', 'process.json'),
-              JSON.stringify({
-                pid,
-                started,
-                entryPath: join(dataDir, deviceToolSpecs.hub.folder, deviceToolSpecs.hub.entry),
-                hubRoot: join(dataDir, deviceToolSpecs.hub.folder, 'node_modules/expo-device-hub'),
-                hubStateDir: join(dataDir, 'hub', 'state'),
-                serveSimStateDir: join(dataDir, 'hub', 'serve-sim'),
+          })
+          expect(hasPid).toBe(true)
+          const pid = Number(yield* Effect.promise(() => readFile(pidFile, 'utf8')))
+          expect(pidAlive(pid)).toBe(true)
+          const stateExists = yield* waitUntil(async () => {
+            try {
+              await stat(join(dataDir, 'hub', 'process.json'))
+              return true
+            } catch {
+              return false
+            }
+          })
+          expect(stateExists).toBe(true)
+          yield* Fiber.interrupt(fiber)
+          const gone = yield* waitUntil(async () => !pidAlive(pid))
+          expect(gone).toBe(true)
+          expect(
+            yield* Effect.promise(() =>
+              stat(join(dataDir, 'hub', 'process.json'))
+                .then(() => true)
+                .catch(() => false),
+            ),
+          ).toBe(false)
+          yield* hub.stop
+        }),
+        Path.layer,
+      ),
+    30_000,
+  )
+
+  it.live(
+    'stop cancels a hub start that is still waiting for readiness',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-stop-starting-'))
+          const dataDir = join(dir, 'data')
+          const pidFile = join(dir, 'hub.pid')
+          const script = `import fs from 'node:fs'
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
+setInterval(() => {}, 1000)
+`
+          yield* Effect.promise(() => prepareHubInstall(dataDir, script))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 30_000,
+            pollIntervalMs: 25,
+          })
+          const fiber = yield* Effect.forkChild(hub.ensureReady)
+          const hasPid = yield* waitUntil(async () => {
+            try {
+              await stat(pidFile)
+              return true
+            } catch {
+              return false
+            }
+          })
+          expect(hasPid).toBe(true)
+          const pid = Number(yield* Effect.promise(() => readFile(pidFile, 'utf8')))
+          const startedAt = Date.now()
+          yield* hub.stop
+          const elapsed = Date.now() - startedAt
+          expect(elapsed).toBeLessThan(1500)
+          const gone = yield* waitUntil(async () => !pidAlive(pid))
+          expect(gone).toBe(true)
+          const status = yield* Fiber.join(fiber)
+          expect(status.state).toBe('disabled')
+        }),
+        Path.layer,
+      ),
+    30_000,
+  )
+
+  it.live(
+    'stop during the restart wait prevents the hub from starting again',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-stop-restart-'))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubCrashScript))
+          const path = yield* Path.Path
+          let spawns = 0
+          const spawner = makeNodeSpawner({
+            record: call => {
+              if (call.program === globalThis.process.execPath && call.args[0]?.endsWith('cli.mjs')) {
+                spawns += 1
+              }
+            },
+          })
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+            restartBaseDelayMs: 300,
+            restartMaxDelayMs: 600,
+            maxRestarts: 3,
+          })
+          expect((yield* hub.ensureReady).state).toBe('ready')
+          const restarting = yield* Stream.runHead(Stream.filter(hub.statusChanges, status => status.detail?.includes('Restarting') === true))
+          expect(restarting._tag).toBe('Some')
+          yield* hub.stop
+          yield* Effect.sleep(Duration.millis(700))
+          expect(spawns).toBe(1)
+        }),
+        Path.layer,
+      ),
+    30_000,
+  )
+
+  it.live(
+    'call aborts its HTTP request when the caller is interrupted',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-call-abort-'))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const signalSeen = yield* Deferred.make<AbortSignal>()
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: async request => {
+              if (request.url.endsWith('/slow')) {
+                return new Promise((_resolve, reject) => {
+                  if (request.signal !== undefined) {
+                    void Effect.runPromise(Deferred.succeed(signalSeen, request.signal))
+                    request.signal.addEventListener('abort', () => reject(new Error('aborted')))
+                  }
+                })
+              }
+              return nodeHttpRequest(request)
+            },
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              expect((yield* hub.ensureReady).state).toBe('ready')
+              const fiber = yield* Effect.forkChild(hub.call({ method: 'GET', path: '/slow' }))
+              const signal = yield* Deferred.await(signalSeen)
+              expect(signal.aborted).toBe(false)
+              yield* Fiber.interrupt(fiber)
+              expect(signal.aborted).toBe(true)
+            }),
+            hub.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
+    30_000,
+  )
+
+  it.live(
+    'limits a readiness probe to the remaining start time and aborts the request',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-probe-deadline-'))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const signalSeen = yield* Deferred.make<AbortSignal>()
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: request => {
+              if (request.signal !== undefined) {
+                void Effect.runPromise(Deferred.succeed(signalSeen, request.signal))
+              }
+              return new Promise(() => {})
+            },
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 300,
+            pollIntervalMs: 25,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              const status = yield* hub.ensureReady.pipe(Effect.timeoutOption(Duration.seconds(2)))
+              expect(status._tag).toBe('Some')
+              if (status._tag === 'Some') {
+                expect(status.value.state).toBe('failed')
+              }
+              const signal = yield* Deferred.await(signalSeen)
+              expect(signal.aborted).toBe(true)
+            }),
+            hub.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
+    30_000,
+  )
+
+  it.live(
+    'keeps the first socket message that arrives together with open',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-socket-early-'))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          type Listener = (event: { readonly data?: unknown }) => void
+          class FakeWebSocket {
+            static instances: Array<FakeWebSocket> = []
+            binaryType = 'blob'
+            readyState = 0
+            readonly listeners = new Map<string, Array<Listener>>()
+            constructor(readonly url: string) {
+              FakeWebSocket.instances.push(this)
+            }
+            addEventListener(type: string, listener: Listener) {
+              const list = this.listeners.get(type) ?? []
+              list.push(listener)
+              this.listeners.set(type, list)
+            }
+            removeEventListener(type: string, listener: Listener) {
+              this.listeners.set(
+                type,
+                (this.listeners.get(type) ?? []).filter(existing => existing !== listener),
+              )
+            }
+            emit(type: string, event: { readonly data?: unknown } = {}) {
+              for (const listener of [...(this.listeners.get(type) ?? [])]) {
+                listener(event)
+              }
+            }
+            openWithMessage(data: unknown) {
+              this.readyState = 1
+              this.emit('open')
+              this.emit('message', { data })
+              this.emit('close')
+            }
+            send() {}
+            close() {
+              this.readyState = 3
+            }
+          }
+          const originalWebSocket = globalThis.WebSocket
+          const restoreWebSocket = Effect.sync(() => {
+            Object.defineProperty(globalThis, 'WebSocket', {
+              value: originalWebSocket,
+              configurable: true,
+              writable: true,
+            })
+          })
+          const installFakeWebSocket = Effect.sync(() => {
+            FakeWebSocket.instances = []
+            Object.defineProperty(globalThis, 'WebSocket', {
+              value: FakeWebSocket,
+              configurable: true,
+              writable: true,
+            })
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              yield* installFakeWebSocket
+              expect((yield* hub.ensureReady).state).toBe('ready')
+              const socketFiber = yield* Effect.forkChild(hub.openSocket({ method: 'GET', path: '/vendor/serve-sim/helper/ws' }))
+              const made = yield* waitUntil(async () => FakeWebSocket.instances.length > 0)
+              expect(made).toBe(true)
+              FakeWebSocket.instances[0]?.openWithMessage('first')
+              const socket = yield* Fiber.join(socketFiber)
+              const first = yield* socket.messages.pipe(Stream.take(1), Stream.runCollect, Effect.timeoutOption(Duration.millis(500)))
+              expect(first._tag).toBe('Some')
+              if (first._tag === 'Some') {
+                expect(Array.from(first.value)).toEqual(['first'])
+              }
+            }),
+            restoreWebSocket.pipe(Effect.andThen(hub.stop.pipe(Effect.ignore))),
+          )
+        }),
+        Path.layer,
+      ),
+    30_000,
+  )
+
+  it.live(
+    'cleans up after a crash under the hub lock before a stop can sweep helpers',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-crash-lock-'))
+          const dataDir = join(dir, 'data')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubCrashScript))
+          const path = yield* Path.Path
+          const spawner = makeNodeSpawner()
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const sweepStarted = yield* Deferred.make<void>()
+          const sweepGate = yield* Deferred.make<void>()
+          const active = yield* Ref.make(0)
+          const maxActive = yield* Ref.make(0)
+          const blocking = yield* Ref.make(false)
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            listProcesses: () =>
+              Effect.gen(function* () {
+                if (!(yield* Ref.get(blocking))) {
+                  return ''
+                }
+                const current = yield* Ref.updateAndGet(active, value => value + 1)
+                yield* Ref.update(maxActive, value => Math.max(value, current))
+                yield* Deferred.succeed(sweepStarted, undefined).pipe(Effect.ignore)
+                yield* Deferred.await(sweepGate)
+                yield* Ref.update(active, value => value - 1)
+                return ''
+              }),
+            readEnvironment: () => Effect.succeed(''),
+            killProcessGroup: () => Effect.void,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+            restartBaseDelayMs: 1000,
+            restartMaxDelayMs: 2000,
+            maxRestarts: 3,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              expect((yield* hub.ensureReady).state).toBe('ready')
+              yield* Ref.set(blocking, true)
+              yield* Deferred.await(sweepStarted)
+              const stopping = yield* Effect.forkChild(hub.stop)
+              yield* Effect.sleep(Duration.millis(150))
+              expect(yield* Ref.get(active)).toBe(1)
+              yield* Deferred.succeed(sweepGate, undefined)
+              yield* Fiber.join(stopping)
+              expect(yield* Ref.get(maxActive)).toBe(1)
+            }),
+            Effect.gen(function* () {
+              yield* Deferred.succeed(sweepGate, undefined).pipe(Effect.ignore)
+              yield* hub.stop.pipe(Effect.ignore)
+            }),
+          )
+        }),
+        Path.layer,
+      ),
+    30_000,
+  )
+
+  it.live(
+    'sweeps detached helpers when ensureReady replaces a dead hub',
+    () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          const dir = yield* Effect.promise(() => tempDir('device-hub-dead-sweep-'))
+          const dataDir = join(dir, 'data')
+          const pidFile = join(dir, 'helper.pid')
+          yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript(false, pidFile), pidFile))
+          const path = yield* Path.Path
+          const baseSpawner = makeNodeSpawner()
+          const hubBoxes: Array<{ alive: boolean }> = []
+          const spawner = ChildProcessSpawner.make(command =>
+            baseSpawner.spawn(command).pipe(
+              Effect.map(handle => {
+                const isHub =
+                  command._tag === 'StandardCommand' &&
+                  command.command === globalThis.process.execPath &&
+                  typeof command.args[0] === 'string' &&
+                  command.args[0].endsWith('cli.mjs')
+                if (!isHub) {
+                  return handle
+                }
+                const box = { alive: true }
+                hubBoxes.push(box)
+                return { ...handle, isRunning: Effect.sync(() => box.alive) }
               }),
             ),
-          ),
-        )
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          httpRequest: nodeHttpRequest,
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 5000,
-          pollIntervalMs: 25,
-        })
-        yield* Effect.ensuring(
-          Effect.gen(function* () {
-            expect((yield* hub.ensureReady).state).toBe('ready')
-            expect(pidAlive(pid)).toBe(true)
-            expect(yield* Effect.promise(() => stat(join(dataDir, 'hub', 'process.json')).then(() => true))).toBe(true)
-          }),
-          hub.stop.pipe(Effect.ignore),
-        )
-      }),
-      Path.layer,
-    ),
-    30_000,
-  )
-
-  it.live('restarts with growing delay and then fails after the restart limit', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => tempDir('device-hub-restart-'))
-        const dataDir = join(dir, 'data')
-        yield* Effect.promise(() => prepareHubInstall(dataDir, hubCrashScript))
-        const path = yield* Path.Path
-        let spawns = 0
-        const spawner = makeNodeSpawner({
-          record: call => {
-            if (call.program === globalThis.process.execPath && call.args[0]?.endsWith('cli.mjs')) {
-              spawns += 1
-            }
-          },
-        })
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-        })
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          httpRequest: nodeHttpRequest,
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 30_000,
-          pollIntervalMs: 25,
-          restartBaseDelayMs: 40,
-          restartMaxDelayMs: 80,
-          maxRestarts: 2,
-        })
-        yield* Effect.ensuring(
-          Effect.gen(function* () {
-            expect((yield* hub.ensureReady).state).toBe('ready')
-            const failed = yield* Stream.runHead(Stream.filter(hub.statusChanges, status => status.state === 'failed'))
-            expect(failed._tag).toBe('Some')
-            if (failed._tag === 'Some') {
-              expect(failed.value.detail).toContain('stopped 2 times in a row')
-            }
-            expect(spawns).toBe(3)
-          }),
-          hub.stop.pipe(Effect.ignore),
-        )
-      }),
-      Path.layer,
-    ),
-    30_000,
-  )
-
-  it.live('kills the child when ensureReady is interrupted and writes process state right after spawn', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => tempDir('device-hub-interrupt-start-'))
-        const dataDir = join(dir, 'data')
-        const pidFile = join(dir, 'hub.pid')
-        const script = `import fs from 'node:fs'
-fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
-setInterval(() => {}, 1000)
-`
-        yield* Effect.promise(() => prepareHubInstall(dataDir, script))
-        const path = yield* Path.Path
-        const spawner = makeNodeSpawner()
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-        })
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          httpRequest: nodeHttpRequest,
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 5000,
-          pollIntervalMs: 25,
-        })
-        const fiber = yield* Effect.forkChild(hub.ensureReady)
-        const hasPid = yield* waitUntil(async () => {
-          try {
-            await stat(pidFile)
-            return true
-          } catch {
-            return false
-          }
-        })
-        expect(hasPid).toBe(true)
-        const pid = Number(yield* Effect.promise(() => readFile(pidFile, 'utf8')))
-        expect(pidAlive(pid)).toBe(true)
-        const stateExists = yield* waitUntil(async () => {
-          try {
-            await stat(join(dataDir, 'hub', 'process.json'))
-            return true
-          } catch {
-            return false
-          }
-        })
-        expect(stateExists).toBe(true)
-        yield* Fiber.interrupt(fiber)
-        const gone = yield* waitUntil(async () => !pidAlive(pid))
-        expect(gone).toBe(true)
-        expect(
-          yield* Effect.promise(() =>
-            stat(join(dataDir, 'hub', 'process.json'))
-              .then(() => true)
-              .catch(() => false),
-          ),
-        ).toBe(false)
-        yield* hub.stop
-      }),
-      Path.layer,
-    ),
-    30_000,
-  )
-
-  it.live('stop cancels a hub start that is still waiting for readiness', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => tempDir('device-hub-stop-starting-'))
-        const dataDir = join(dir, 'data')
-        const pidFile = join(dir, 'hub.pid')
-        const script = `import fs from 'node:fs'
-fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
-setInterval(() => {}, 1000)
-`
-        yield* Effect.promise(() => prepareHubInstall(dataDir, script))
-        const path = yield* Path.Path
-        const spawner = makeNodeSpawner()
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-        })
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          httpRequest: nodeHttpRequest,
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 30_000,
-          pollIntervalMs: 25,
-        })
-        const fiber = yield* Effect.forkChild(hub.ensureReady)
-        const hasPid = yield* waitUntil(async () => {
-          try {
-            await stat(pidFile)
-            return true
-          } catch {
-            return false
-          }
-        })
-        expect(hasPid).toBe(true)
-        const pid = Number(yield* Effect.promise(() => readFile(pidFile, 'utf8')))
-        const startedAt = Date.now()
-        yield* hub.stop
-        const elapsed = Date.now() - startedAt
-        expect(elapsed).toBeLessThan(1500)
-        const gone = yield* waitUntil(async () => !pidAlive(pid))
-        expect(gone).toBe(true)
-        const status = yield* Fiber.join(fiber)
-        expect(status.state).toBe('disabled')
-      }),
-      Path.layer,
-    ),
-    30_000,
-  )
-
-  it.live('stop during the restart wait prevents the hub from starting again', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => tempDir('device-hub-stop-restart-'))
-        const dataDir = join(dir, 'data')
-        yield* Effect.promise(() => prepareHubInstall(dataDir, hubCrashScript))
-        const path = yield* Path.Path
-        let spawns = 0
-        const spawner = makeNodeSpawner({
-          record: call => {
-            if (call.program === globalThis.process.execPath && call.args[0]?.endsWith('cli.mjs')) {
-              spawns += 1
-            }
-          },
-        })
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-        })
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          httpRequest: nodeHttpRequest,
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 5000,
-          pollIntervalMs: 25,
-          restartBaseDelayMs: 300,
-          restartMaxDelayMs: 600,
-          maxRestarts: 3,
-        })
-        expect((yield* hub.ensureReady).state).toBe('ready')
-        const restarting = yield* Stream.runHead(Stream.filter(hub.statusChanges, status => status.detail?.includes('Restarting') === true))
-        expect(restarting._tag).toBe('Some')
-        yield* hub.stop
-        yield* Effect.sleep(Duration.millis(700))
-        expect(spawns).toBe(1)
-      }),
-      Path.layer,
-    ),
-    30_000,
-  )
-
-  it.live('call aborts its HTTP request when the caller is interrupted', () =>
-    Effect.provide(
-      Effect.gen(function* () {
-        const dir = yield* Effect.promise(() => tempDir('device-hub-call-abort-'))
-        const dataDir = join(dir, 'data')
-        yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
-        const path = yield* Path.Path
-        const spawner = makeNodeSpawner()
-        const tools = yield* makeRealDeviceTools({
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          npmPath: join(dir, 'missing-npm'),
-        })
-        const signalSeen = yield* Deferred.make<AbortSignal>()
-        const hub = yield* makeRealDeviceHub({
-          tools,
-          dataDir,
-          fs: nodeFileSystem,
-          path,
-          spawner,
-          nodePath: globalThis.process.execPath,
-          httpRequest: async request => {
-            if (request.url.endsWith('/slow')) {
-              return new Promise((_resolve, reject) => {
-                if (request.signal !== undefined) {
-                  void Effect.runPromise(Deferred.succeed(signalSeen, request.signal))
-                  request.signal.addEventListener('abort', () => reject(new Error('aborted')))
+          )
+          const tools = yield* makeRealDeviceTools({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+          })
+          const hub = yield* makeRealDeviceHub({
+            tools,
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner,
+            nodePath: globalThis.process.execPath,
+            httpRequest: nodeHttpRequest,
+            httpStreamRequest: nodeHttpStreamRequest,
+            readyTimeoutMs: 5000,
+            pollIntervalMs: 25,
+          })
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              expect((yield* hub.ensureReady).state).toBe('ready')
+              const exists = yield* waitUntil(async () => {
+                try {
+                  await readFile(pidFile, 'utf8')
+                  return true
+                } catch {
+                  return false
                 }
               })
-            }
-            return nodeHttpRequest(request)
-          },
-          httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 5000,
-          pollIntervalMs: 25,
-        })
-        yield* Effect.ensuring(
-          Effect.gen(function* () {
-            expect((yield* hub.ensureReady).state).toBe('ready')
-            const fiber = yield* Effect.forkChild(hub.call({ method: 'GET', path: '/slow' }))
-            const signal = yield* Deferred.await(signalSeen)
-            expect(signal.aborted).toBe(false)
-            yield* Fiber.interrupt(fiber)
-            expect(signal.aborted).toBe(true)
-          }),
-          hub.stop.pipe(Effect.ignore),
-        )
-      }),
-      Path.layer,
-    ),
+              expect(exists).toBe(true)
+              const helperPid = Number(yield* Effect.promise(() => readFile(pidFile, 'utf8')))
+              expect(pidAlive(helperPid)).toBe(true)
+              if (hubBoxes[0] !== undefined) {
+                hubBoxes[0].alive = false
+              }
+              expect((yield* hub.ensureReady).state).toBe('ready')
+              const gone = yield* waitUntil(async () => !pidAlive(helperPid))
+              expect(gone).toBe(true)
+            }),
+            hub.stop.pipe(Effect.ignore),
+          )
+        }),
+        Path.layer,
+      ),
     30_000,
   )
 })

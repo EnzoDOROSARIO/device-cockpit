@@ -244,6 +244,12 @@ export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Eff
           npm_config_loglevel: 'error',
           npm_config_fetch_retries: '0',
         }
+        for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS'] as const) {
+          const value = globalThis.process.env[key]
+          if (value !== undefined && value !== '') {
+            childEnv[key] = value
+          }
+        }
 
         let output = ''
         const collect = (chunk: string) =>

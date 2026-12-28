@@ -1,6 +1,6 @@
 import { ChildProcess } from 'effect/process'
 import type { ChildProcessSpawner } from 'effect/process'
-import { Clock, Deferred, Duration, Effect, Exit, Fiber, Queue, Ref, Scope, Semaphore, Stream, SubscriptionRef } from 'effect'
+import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Queue, Ref, Scope, Semaphore, Stream, SubscriptionRef } from 'effect'
 import type { Cause, FileSystem, Path } from 'effect'
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
@@ -410,26 +410,44 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
         if (baseEnv['LANG'] !== undefined) {
           env['LANG'] = baseEnv['LANG']
         }
+        const developerDir = baseEnv['DEVELOPER_DIR']
+        if (developerDir !== undefined && developerDir !== '') {
+          env['DEVELOPER_DIR'] = developerDir
+        }
         return env
       })
 
-    const probeReady = (port: number, token: string): Effect.Effect<'ready' | 'waiting' | 'insecure' | 'failed'> =>
+    const probeReady = (port: number, token: string, deadline: number): Effect.Effect<'ready' | 'waiting' | 'insecure' | 'failed'> =>
       Effect.gen(function* () {
         const url = `http://127.0.0.1:${port}/api/devices`
-        const authorised = yield* Effect.tryPromise({
-          try: () => httpRequest({ url, method: 'GET', headers: { Authorization: `Bearer ${token}` } }),
-          catch: error => error,
-        }).pipe(Effect.catch(() => Effect.succeed(null)))
+        const request = (headers: Readonly<Record<string, string>>) =>
+          Effect.gen(function* () {
+            const remaining = deadline - (yield* Clock.currentTimeMillis)
+            if (remaining <= 0) {
+              return null
+            }
+            const controller = new AbortController()
+            const outcome = yield* Effect.timeoutOption(
+              Effect.tryPromise({
+                try: () => httpRequest({ url, method: 'GET', headers, signal: controller.signal }),
+                catch: error => error,
+              }).pipe(Effect.catch(() => Effect.succeed(null))),
+              Duration.millis(remaining),
+            )
+            if (Option.isNone(outcome)) {
+              controller.abort()
+              return null
+            }
+            return outcome.value
+          }).pipe(Effect.onInterrupt(() => Effect.sync(() => controller.abort())))
+        const authorised = yield* request({ Authorization: `Bearer ${token}` })
         if (authorised === null) {
           return 'waiting' as const
         }
         if (authorised.status < 200 || authorised.status >= 300) {
           return 'waiting' as const
         }
-        const unauthorised = yield* Effect.tryPromise({
-          try: () => httpRequest({ url, method: 'GET', headers: {} }),
-          catch: error => error,
-        }).pipe(Effect.catch(() => Effect.succeed(null)))
+        const unauthorised = yield* request({})
         if (unauthorised === null) {
           return 'waiting' as const
         }
@@ -564,7 +582,7 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
               }
               const parsed = yield* Ref.get(parsedRef)
               if (parsed !== null) {
-                const probe = yield* probeReady(parsed.port, parsed.token)
+                const probe = yield* probeReady(parsed.port, parsed.token, deadline)
                 if (probe === 'ready') {
                   ready = parsed
                   break
@@ -597,31 +615,40 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
               return { status: failed, committed: false }
             }
 
+            type CrashOutcome = { readonly _tag: 'skip' } | { readonly _tag: 'failed' } | { readonly _tag: 'restart'; readonly delay: number }
             const watcherEffect: Effect.Effect<void> = Effect.gen(function* () {
               yield* handle.exitStatus.pipe(Effect.ignore)
-              const currentId = yield* Ref.get(runIdRef)
-              if (currentId !== runId) {
+              const outcome: CrashOutcome = yield* Semaphore.withPermit(lock)(
+                Effect.gen(function* () {
+                  const currentId = yield* Ref.get(runIdRef)
+                  if (currentId !== runId) {
+                    return { _tag: 'skip' } as const
+                  }
+                  yield* Ref.set(runningRef, null)
+                  yield* Scope.close(childScope, Exit.void).pipe(Effect.ignore)
+                  yield* removeProcessState
+                  yield* sweepHelpers(hubRoot).pipe(Effect.ignore)
+                  const uptime = (yield* Clock.currentTimeMillis) - startedAt
+                  const crashes = yield* Ref.updateAndGet(crashesRef, value => (uptime >= 60_000 ? 1 : value + 1))
+                  if (crashes > maxRestarts) {
+                    yield* publish({
+                      state: 'failed',
+                      detail: `The device hub stopped ${maxRestarts} times in a row. Check the device tools and try again.`,
+                    })
+                    return { _tag: 'failed' } as const
+                  }
+                  const delay = crashDelayMs(restartBaseDelayMs, restartMaxDelayMs, crashes)
+                  yield* publish({
+                    state: 'starting',
+                    detail: `The device hub stopped unexpectedly. Restarting in ${Math.round(delay / 1000)} seconds…`,
+                  })
+                  return { _tag: 'restart', delay } as const
+                }),
+              )
+              if (outcome._tag !== 'restart') {
                 return
               }
-              yield* Ref.set(runningRef, null)
-              yield* Scope.close(childScope, Exit.void).pipe(Effect.ignore)
-              yield* removeProcessState
-              yield* sweepHelpers(hubRoot).pipe(Effect.ignore)
-              const uptime = (yield* Clock.currentTimeMillis) - startedAt
-              const crashes = yield* Ref.updateAndGet(crashesRef, value => (uptime >= 60_000 ? 1 : value + 1))
-              if (crashes > maxRestarts) {
-                yield* publish({
-                  state: 'failed',
-                  detail: `The device hub stopped ${maxRestarts} times in a row. Check the device tools and try again.`,
-                })
-                return
-              }
-              const delay = crashDelayMs(restartBaseDelayMs, restartMaxDelayMs, crashes)
-              yield* publish({
-                state: 'starting',
-                detail: `The device hub stopped unexpectedly. Restarting in ${Math.round(delay / 1000)} seconds…`,
-              })
-              yield* Effect.sleep(Duration.millis(delay))
+              yield* Effect.sleep(Duration.millis(outcome.delay))
               yield* Semaphore.withPermit(lock)(
                 Effect.gen(function* () {
                   const stillCurrent = yield* Ref.get(runIdRef)
@@ -689,6 +716,16 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
           yield* Ref.update(runIdRef, value => value + 1)
           yield* Ref.set(runningRef, null)
           yield* stopRunningInternal(current)
+          yield* tools.entryPath('hub').pipe(
+            Effect.flatMap(entryPath => {
+              if (entryPath === null) {
+                return Effect.void
+              }
+              const hubRoot = path.dirname(path.dirname(path.dirname(entryPath)))
+              return sweepHelpers(hubRoot)
+            }),
+            Effect.ignore,
+          )
           yield* removeProcessState
         }
         const status = yield* SubscriptionRef.get(statusRef)
@@ -824,6 +861,7 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
             ? `ws://127.0.0.1:${running.port}${pathWithSlash}`
             : `ws://127.0.0.1:${running.port}${pathWithSlash}${separator}token=${running.token}`
         const protocol = isVendorSim ? `serve-sim.token.${running.token}` : isVendorEmu ? `serve-emu.token.${running.token}` : undefined
+        const queue = yield* Queue.unbounded<Uint8Array | string, Cause.Done>()
         let pendingSocket: WebSocket | null = null
         const closePending = Effect.sync(() => {
           try {
@@ -832,12 +870,38 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
             return
           }
         })
+        const attachMessages = (ws: WebSocket) => {
+          ws.addEventListener('message', event => {
+            const data: unknown = event.data
+            if (typeof data === 'string') {
+              Queue.offerUnsafe(queue, data)
+              return
+            }
+            if (isArrayBuffer(data)) {
+              Queue.offerUnsafe(queue, new Uint8Array(data))
+              return
+            }
+            if (ArrayBuffer.isView(data)) {
+              Queue.offerUnsafe(queue, new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
+              return
+            }
+            if (hasArrayBuffer(data)) {
+              void data.arrayBuffer().then(buffer => {
+                Queue.offerUnsafe(queue, new Uint8Array(buffer))
+              })
+            }
+          })
+          ws.addEventListener('close', () => {
+            Queue.endUnsafe(queue)
+          })
+        }
         const connected = yield* Effect.tryPromise({
           try: () =>
             new Promise<WebSocket>((resolve, reject) => {
               const ws = protocol === undefined ? new WebSocket(url) : new WebSocket(url, [protocol])
               pendingSocket = ws
               ws.binaryType = 'arraybuffer'
+              attachMessages(ws)
               const onOpen = () => {
                 ws.removeEventListener('error', onError)
                 resolve(ws)
@@ -859,30 +923,6 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
           return yield* new DeviceOperationFailed({ message: 'The device hub socket did not open in time.' })
         }
         const socket = connected.value
-        const queue = yield* Queue.unbounded<Uint8Array | string, Cause.Done>()
-        socket.addEventListener('message', event => {
-          const data: unknown = event.data
-          if (typeof data === 'string') {
-            Queue.offerUnsafe(queue, data)
-            return
-          }
-          if (isArrayBuffer(data)) {
-            Queue.offerUnsafe(queue, new Uint8Array(data))
-            return
-          }
-          if (ArrayBuffer.isView(data)) {
-            Queue.offerUnsafe(queue, new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
-            return
-          }
-          if (hasArrayBuffer(data)) {
-            void data.arrayBuffer().then(buffer => {
-              Queue.offerUnsafe(queue, new Uint8Array(buffer))
-            })
-          }
-        })
-        socket.addEventListener('close', () => {
-          Queue.endUnsafe(queue)
-        })
         return {
           send: (message: Uint8Array | string) =>
             Effect.gen(function* () {

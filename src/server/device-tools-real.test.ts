@@ -412,4 +412,73 @@ exec sleep 30
       }),
     ),
   )
+
+  it.effect('passes proxy and certificate settings to npm without showing them in a failure', () =>
+    withPath(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-tools-proxy-'))
+        const npm = yield* Effect.promise(() =>
+          scriptFile(
+            dir,
+            'npm',
+            `#!/bin/sh
+echo "$HTTPS_PROXY" >&2
+echo "$NODE_EXTRA_CA_CERTS" >&2
+exit 1
+`,
+          ),
+        )
+        const path = yield* Path.Path
+        const values = {
+          HTTPS_PROXY: 'http://user:proxy-secret@proxy.example:8080',
+          HTTP_PROXY: 'http://proxy.example:8080',
+          NO_PROXY: 'localhost,127.0.0.1',
+          https_proxy: 'http://user:proxy-secret@proxy.example:8080',
+          http_proxy: 'http://proxy.example:8080',
+          no_proxy: 'localhost,127.0.0.1',
+          NODE_EXTRA_CA_CERTS: '/tmp/fake-cert.pem',
+        } as const
+        const extraKey = 'DEVICE_TOOLS_TEST_SECRET'
+        const saved = new Map<string, string | undefined>()
+        const restore = () => {
+          for (const [key, value] of saved) {
+            if (value === undefined) {
+              delete globalThis.process.env[key]
+            } else {
+              globalThis.process.env[key] = value
+            }
+          }
+        }
+        for (const [key, value] of [...Object.entries(values), [extraKey, 'not-for-child'] as const]) {
+          saved.set(key, globalThis.process.env[key])
+          globalThis.process.env[key] = value
+        }
+        const spawned: Array<Readonly<Record<string, string>>> = []
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            const tools = yield* makeRealDeviceTools({
+              dataDir: join(dir, 'data'),
+              fs: nodeFileSystem,
+              path,
+              spawner: makeNodeSpawner({
+                record: call => {
+                  spawned.push(call.env)
+                },
+              }),
+              nodePath: globalThis.process.execPath,
+              npmPath: npm,
+            })
+            const error = yield* Effect.flip(tools.install('hub'))
+            expect(spawned).toHaveLength(1)
+            expect(spawned[0]).toMatchObject(values)
+            expect(spawned[0]?.[extraKey]).toBeUndefined()
+            const shown = JSON.stringify({ error, progress: yield* tools.progress })
+            expect(shown).not.toContain('proxy-secret')
+            expect(shown).not.toContain('fake-cert')
+          }),
+          Effect.sync(restore),
+        )
+      }),
+    ),
+  )
 })

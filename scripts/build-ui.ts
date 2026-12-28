@@ -4,19 +4,9 @@ import type { Plugin } from 'vite'
 import { yumcssExtractVite } from 'yumcss/vite'
 import { deviceCockpitPluginId } from '../src/domain/device-cockpit-identity.ts'
 import { css } from '../src/views/design/css.ts'
+import { ISLANDS } from './islands.ts'
+import type { IslandEntry } from './islands.ts'
 import { IMPORT_CLAUSE, isLent, LENT_GLOBAL, PAGE_OWNED, unlent, UNLENT_HINT } from './lent-modules.ts'
-
-interface IslandEntry {
-  readonly entry: string
-  readonly name: string
-}
-
-const ISLANDS: ReadonlyArray<IslandEntry> = [
-  { entry: 'src/views/device/device-panel.ts', name: 'device-panel' },
-  { entry: 'src/views/device/device-header.ts', name: 'device-header' },
-  { entry: 'src/views/device/device-listener.ts', name: 'device-listener' },
-  { entry: 'src/views/device/live-preview.ts', name: 'live-preview' },
-]
 
 const ENTRY_PREFIX = `\0${deviceCockpitPluginId}-island:`
 
