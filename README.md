@@ -96,6 +96,8 @@ That ends open streams, stops the hub (and any simulator capture helper it start
 hub package and the plugin's data stay in `<NOTRECODE_HOME>/plugins/device-cockpit/data` (`tools/`, `hub/`, `settings/`,
 `npm-cache/`); delete that folder after stopping NOTREcode to remove everything the plugin saved.
 
+To attach `device.screenshot` pictures directly to the next model step, set `plugins.builtin.artifacts.config.toolAttachments` to the complete list `["artifacts.put", "artifacts.get", "artifacts.list", "tweets.context", "animations.frames", "device.screenshot"]` (that setting replaces the default list).
+
 ## Known limits
 
 - Installing Device Cockpit as an isolated plugin is not supported: an isolated plugin process receives no caller

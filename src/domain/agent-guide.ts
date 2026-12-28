@@ -24,6 +24,9 @@ export const agentOpenGuide = (input: AgentOpenGuideInput): string => {
     'It is already bound to this device and session. Do not pass platform, udid, serial, config or session flags; the command adds them.',
     '',
     `Start the app with \`${command} open <bundle-or-package-id>\` before snapshots, screenshots or input. Opening an app starts the session and the device; \`device_screenshot\` only looks at the screen. You can list installed apps with \`${command} apps\`.`,
+    'To see the picture, open the returned `path` with your image reading tool (Read, view_image); without such a tool, call `artifacts_put` with `{ path }` and the picture is attached to your next step. A picture written by `' +
+      command +
+      ' screenshot <file>` must be inside the workspace, or a tool confined to the workspace cannot open it.',
     '',
     'Examples, in the order to reach for them:',
     `- \`${command} open <bundle> --relaunch\` (add \`--metro-port <port>\` when Metro is not on its default port)`,
@@ -33,7 +36,7 @@ export const agentOpenGuide = (input: AgentOpenGuideInput): string => {
     `- \`${command} fill "@e5" "text" --settle\``,
     `- \`${command} alert accept\``,
     `- \`${command} settings appearance dark\` (also text size and permission grants)`,
-    `- \`${command} screenshot /tmp/shot.png\` (on iOS, screenshots are 1x points; add \`--pixel-density 3\` for more detail)`,
+    `- \`${command} screenshot ./shot.png\` (inside the workspace; on iOS, screenshots are 1x points; add \`--pixel-density 3\` for more detail)`,
     `- \`${command} record start --scope device /tmp/run.mp4\`, then \`${command} record stop\``,
     `- \`${command} install <app> <path-to-.app-or-.apk>\``,
     '',

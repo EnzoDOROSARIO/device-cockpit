@@ -241,7 +241,7 @@ const screenshotDevice = (deviceService: DeviceServiceShape, threadId: string, i
       return yield* new DeviceOperationFailed({ message: 'The device screenshot was not a valid PNG.' })
     }
     const stored = yield* storeScreenshot(threadId, png)
-    return { uri: stored.uri, path: stored.path, width: dimensions.width, height: dimensions.height }
+    return { uri: stored.uri, path: stored.path, mediaType: 'image/png', width: dimensions.width, height: dimensions.height }
   })
 
 const closeDevice = (deviceService: DeviceServiceShape, threadId: string, input: { readonly deviceId?: DeviceId; readonly shutdown?: boolean }) =>

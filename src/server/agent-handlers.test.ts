@@ -432,6 +432,7 @@ describe('agent device operations', () => {
       expect(answer).toEqual({
         uri: `artifact:sha256:${'a'.repeat(64)}`,
         path: '/tmp/fake-workspace/.notrecode/uploads/hash-device-screenshot.png',
+        mediaType: 'image/png',
         width: 300,
         height: 650,
       })
@@ -444,6 +445,16 @@ describe('agent device operations', () => {
       expect(host.calls.filter(entry => entry.operation === 'workspace.root')).toHaveLength(1)
     }),
   )
+
+  it('describes the screenshot answer as a file the agent opens with its image tool or puts through artifacts', () => {
+    const description = deviceScreenshot.description ?? ''
+    expect(description.length).toBeGreaterThan(0)
+    expect(description.length).toBeLessThanOrEqual(160)
+    expect(description).toContain('file')
+    expect(description).toContain('`path`')
+    expect(description).toContain('image tool')
+    expect(description).toContain('artifacts.put')
+  })
 
   it.effect('chooses a device by platform and opens the booted one', () =>
     Effect.gen(function* () {

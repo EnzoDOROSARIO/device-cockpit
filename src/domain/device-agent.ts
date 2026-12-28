@@ -62,6 +62,7 @@ export type DeviceOpenResult = typeof DeviceOpenResult.Type
 export const DeviceScreenshotResult = Schema.Struct({
   uri: Schema.NonEmptyString,
   path: Schema.NonEmptyString,
+  mediaType: Schema.Literal('image/png'),
   width: Schema.Int.check(Schema.isGreaterThan(0)),
   height: Schema.Int.check(Schema.isGreaterThan(0)),
 })

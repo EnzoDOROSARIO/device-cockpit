@@ -133,7 +133,7 @@ describe('agent guide', () => {
       'fill "@e5" "text" --settle',
       'alert accept',
       'settings appearance dark',
-      'screenshot /tmp/shot.png',
+      'screenshot ./shot.png',
       'record start --scope device /tmp/run.mp4',
       'install <app> <path-to-.app-or-.apk>',
     ]
@@ -149,6 +149,15 @@ describe('agent guide', () => {
     expect(guide).toContain('--pixel-density 3')
     expect(guide).toContain('not a security lock')
     expect(guide).toContain('free shell on this computer can get around it')
+  })
+
+  it('tells the agent how to see a screenshot file and to write command screenshots inside the workspace', () => {
+    const guide = agentOpenGuide({ device, command: '/tmp/data/agent/targets/s/agent-device' })
+    expect(guide).toContain('To see the picture, open the returned `path` with your image reading tool (Read, view_image)')
+    expect(guide).toContain('call `artifacts_put` with `{ path }` and the picture is attached to your next step')
+    expect(guide).toContain('`/tmp/data/agent/targets/s/agent-device screenshot <file>`')
+    expect(guide).toContain('must be inside the workspace, or a tool confined to the workspace cannot open it')
+    expect(guide).not.toContain('/tmp/shot.png')
   })
 
   it('quotes a command path with spaces in the examples and leaves ordinary paths plain', () => {
@@ -182,6 +191,8 @@ describe('agent instructions document', () => {
     expect(text).toContain('device_list')
     expect(text).toContain('device_open')
     expect(text).toContain('device_screenshot')
+    expect(text).toContain('artifacts_put')
+    expect(text).toContain('view_image')
     expect(text).toContain('help <command>')
     expect(text).toContain('open <app>` first')
     expect(text).toContain('xcrun simctl')

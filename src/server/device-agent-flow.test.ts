@@ -349,6 +349,7 @@ describe('agent device flow with a fake hub and a fake agent program', () => {
         expect(answer).toEqual({
           uri: artifactUri,
           path: '/tmp/fake-workspace/.notrecode/uploads/hash-device-screenshot.png',
+          mediaType: 'image/png',
           width: 1179,
           height: 2556,
         })
