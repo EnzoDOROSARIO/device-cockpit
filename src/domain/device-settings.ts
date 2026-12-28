@@ -30,10 +30,11 @@ export const applySettingsPatch = (current: DeviceCockpitSettings, patch: Device
   const useDevices = patch.useDevices ?? current.useDevices
   const agentAccess = useDevices ? (patch.agentAccess ?? current.agentAccess) : false
   const onboardingCompleted = patch.useDevices === true ? true : (patch.onboardingCompleted ?? current.onboardingCompleted)
+  const projectAgentAccess = patch.projectAgentAccess ?? current.projectAgentAccess
   return {
     useDevices,
     agentAccess,
-    projectAgentAccess: patch.projectAgentAccess ?? current.projectAgentAccess,
+    projectAgentAccess: useDevices ? projectAgentAccess : Object.fromEntries(Object.entries(projectAgentAccess).filter(([, allowed]) => !allowed)),
     autoShowFloating: patch.autoShowFloating ?? current.autoShowFloating,
     onboardingCompleted,
   }

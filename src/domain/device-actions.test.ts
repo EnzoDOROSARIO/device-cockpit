@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Schema } from 'effect'
-import { DeviceAction, actionSupportedOn, permissionSupportedOn, toggleSettingSupportedOn } from './device-actions.ts'
+import { DeviceAction, actionSupportedOn, permissionLabel, permissionSupportedOn, toggleSettingSupportedOn } from './device-actions.ts'
 
 const decode = Schema.decodeUnknownSync(DeviceAction)
 
@@ -62,7 +62,12 @@ describe('device actions', () => {
     expect(permissionSupportedOn('ios', 'faceid')).toBe(true)
     expect(permissionSupportedOn('android', 'faceid')).toBe(false)
     expect(permissionSupportedOn('android', 'camera')).toBe(true)
+    expect(permissionSupportedOn('ios', 'motion')).toBe(true)
+    expect(permissionSupportedOn('android', 'motion')).toBe(true)
+    expect(actionSupportedOn('android', decode({ _tag: 'setPermission', appId: 'app', permission: 'motion', decision: 'grant' }))).toBe(true)
     expect(actionSupportedOn('android', decode({ _tag: 'setToggle', setting: 'voiceOver', value: true }))).toBe(false)
     expect(actionSupportedOn('android', decode({ _tag: 'setPermission', appId: 'app', permission: 'reminders', decision: 'grant' }))).toBe(false)
+    expect(permissionLabel('ios', 'motion')).toBe('Motion')
+    expect(permissionLabel('android', 'motion')).toBe('Physical activity')
   })
 })

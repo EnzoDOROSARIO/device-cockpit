@@ -15,11 +15,6 @@ const pluginDirectory = `${root}src/`
  */
 const EFFECT_MODULES = /^(?:effect(?:\/.+)?|@effect\/platform-node\/NodeSocket)$/u
 
-/**
- * Test stand-ins for the NOTREcode modules a tested file imports: the kernel's `defineOperation` the contracts use, the
- * storage helpers' `migrate` the test SQL stand-in runs, and what the page lends the views (`LENT` in scripts/build-ui.ts) that they import. The plugin entry, which imports the
- * rest, is not tested here.
- */
 const HOST_MODULE_STAND_INS: Readonly<Record<string, string>> = {
   '@notrecode/kernel/invocation': `${root}test/notrecode-host/invocation.ts`,
   '@notrecode/kernel/operation': `${root}test/notrecode-host/kernel-operation.ts`,
@@ -46,10 +41,6 @@ const LENT_PACKAGES = new Set(Object.keys(LENT).filter(specifier => !specifier.s
 /** The prefix of the stand-in of a lent package: `${deviceCockpitPluginId}-lent:@effect/ui`. A test may import one by that name. */
 const LENT_STAND_IN = `${deviceCockpitPluginId}-lent:`
 
-/**
- * Whether `importer` is a file a built island runs: a view module (not a test, not a test kernel) or a domain or
- * contract module the views import. Its lent packages resolve to stand-ins of what the page lends.
- */
 const runsInAnIsland = (importer: string | undefined): boolean =>
   importer !== undefined &&
   !importer.endsWith('.test.ts') &&
@@ -57,12 +48,6 @@ const runsInAnIsland = (importer: string | undefined): boolean =>
     importer.startsWith(`${root}src/domain/`) ||
     importer.startsWith(`${root}src/contracts/`))
 
-/**
- * Resolves each lent package a view imports to a stand-in that exports only what the page lends: whole namespaces, and
- * a namespace lent by member as an object of those members (`Stream.tick` is `undefined`, as in the page). A view that
- * reads what the page does not lend fails its tests the way it fails in the page, instead of passing on the full
- * package (`Query` from `@effect/ui` did).
- */
 const lentPackagesForViews = (): Plugin => ({
   name: `${deviceCockpitPluginId}-lent-packages-for-views`,
   enforce: 'pre',

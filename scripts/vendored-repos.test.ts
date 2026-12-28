@@ -12,10 +12,6 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const PackageJson = Schema.Struct({ devDependencies: Schema.Record(Schema.String, Schema.String) })
 const devDependencies = Schema.decodeUnknownSync(PackageJson)(JSON.parse(readFileSync(`${root}package.json`, 'utf8'))).devDependencies
 
-/**
- * The vendored reference copies and the upstream split each one was taken from. `tree` is the git tree hash of the
- * subtree in the source commit: a local edit, addition or deletion changes it.
- */
 const VENDORED = {
   'repos/effect': {
     split: '41ae3ce37fa43400c9ec758dfaaaa07ee7708e82',
@@ -27,7 +23,6 @@ const VENDORED = {
   },
 } as const
 
-/** The git tree hash of every file under `prefix`, computed in a throwaway bare repository from the working tree. */
 const treeOf = (prefix: string): string => {
   const dir = mkdtempSync(join(tmpdir(), `${deviceCockpitPluginId}-tree-`))
   try {
@@ -43,10 +38,6 @@ const treeOf = (prefix: string): string => {
   }
 }
 
-/**
- * repos/ holds read-only reference copies of the libraries package.json installs, at the same versions. Move a copy
- * only with its dependency: bump package.json, then replace the copy with the matching upstream tree.
- */
 describe('vendored repositories', () => {
   it('pins repos/effect to the effect version package.json installs', () => {
     const vendored = Schema.decodeUnknownSync(Schema.Struct({ version: Schema.String }))(

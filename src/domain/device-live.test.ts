@@ -116,4 +116,33 @@ describe('live frame codec', () => {
     expect(step.error).toBeInstanceOf(LiveFrameMalformed)
     expect(step.error?._tag).toBe('LiveFrameMalformed')
   })
+
+  it('answers a typed error for malformed screen, decoder and end JSON', () => {
+    const text = new TextEncoder().encode('not json')
+    for (const kind of [1, 2, 6]) {
+      const bodyLength = 10 + text.length
+      const bytes = new Uint8Array(4 + bodyLength)
+      const view = new DataView(bytes.buffer)
+      view.setUint32(0, bodyLength, false)
+      bytes[4] = kind
+      bytes.set(text, 14)
+      const step = decodeLiveFrameChunk(new Uint8Array(0), bytes)
+      expect(step.error).toBeInstanceOf(LiveFrameMalformed)
+      expect(step.frames).toEqual([])
+    }
+  })
+
+  it('answers a typed error when a timestamp is above MAX_SAFE_INTEGER', () => {
+    const payload = new TextEncoder().encode(JSON.stringify({ reason: 'done' }))
+    const bodyLength = 10 + payload.length
+    const bytes = new Uint8Array(4 + bodyLength)
+    const view = new DataView(bytes.buffer)
+    view.setUint32(0, bodyLength, false)
+    bytes[4] = 6
+    view.setBigUint64(6, BigInt(Number.MAX_SAFE_INTEGER) + 1n, false)
+    bytes.set(payload, 14)
+    const step = decodeLiveFrameChunk(new Uint8Array(0), bytes)
+    expect(step.error).toBeInstanceOf(LiveFrameMalformed)
+    expect(step.frames).toEqual([])
+  })
 })

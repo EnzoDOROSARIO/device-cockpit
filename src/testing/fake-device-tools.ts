@@ -72,29 +72,41 @@ export const makeFakeDeviceTools = (options: FakeDeviceToolsOptions = {}): Effec
           ...progress,
           [tool]: { _tag: 'installing', step: `Installing ${tool}`, percent: 10 },
         }))
-        const behavior = yield* Ref.get(behaviorRef)
-        const delay = behavior.delayMs ?? 0
-        const outcome = yield* Effect.race(
-          Effect.sleep(Duration.millis(delay)).pipe(Effect.as('finished' as const)),
-          Deferred.await(signal).pipe(Effect.as('cancelled' as const)),
+        return yield* Effect.gen(function* () {
+          const behavior = yield* Ref.get(behaviorRef)
+          const delay = behavior.delayMs ?? 0
+          const outcome = yield* Effect.race(
+            Effect.sleep(Duration.millis(delay)).pipe(Effect.as('finished' as const)),
+            Deferred.await(signal).pipe(Effect.as('cancelled' as const)),
+          )
+          if (outcome === 'cancelled') {
+            const failure = deviceToolFailure(tool, 'cancelled')
+            yield* setProgress(progress => ({ ...progress, [tool]: failure }))
+            return yield* Effect.fail(new DeviceToolInstallFailed({ tool, code: 'cancelled', message: failure.message, hint: failure.hint }))
+          }
+          if (behavior.failure !== null && behavior.failure !== undefined) {
+            const failure = deviceToolFailure(tool, behavior.failure)
+            yield* setProgress(progress => ({ ...progress, [tool]: failure }))
+            return yield* Effect.fail(new DeviceToolInstallFailed({ tool, code: behavior.failure, message: failure.message, hint: failure.hint }))
+          }
+          yield* setProgress(progress => ({ ...progress, [tool]: { _tag: 'installed' } }))
+          return { tool, alreadyInstalled: false }
+        }).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              yield* Ref.update(cancels, active => {
+                const next = new Map(active)
+                next.delete(tool)
+                return next
+              })
+              const progress = yield* SubscriptionRef.get(progressRef)
+              if (progress[tool]._tag === 'installing') {
+                const failure = deviceToolFailure(tool, 'cancelled')
+                yield* setProgress(current => ({ ...current, [tool]: failure }))
+              }
+            }),
+          ),
         )
-        yield* Ref.update(cancels, active => {
-          const next = new Map(active)
-          next.delete(tool)
-          return next
-        })
-        if (outcome === 'cancelled') {
-          const failure = deviceToolFailure(tool, 'cancelled')
-          yield* setProgress(progress => ({ ...progress, [tool]: failure }))
-          return yield* Effect.fail(new DeviceToolInstallFailed({ tool, code: 'cancelled', message: failure.message, hint: failure.hint }))
-        }
-        if (behavior.failure !== null && behavior.failure !== undefined) {
-          const failure = deviceToolFailure(tool, behavior.failure)
-          yield* setProgress(progress => ({ ...progress, [tool]: failure }))
-          return yield* Effect.fail(new DeviceToolInstallFailed({ tool, code: behavior.failure, message: failure.message, hint: failure.hint }))
-        }
-        yield* setProgress(progress => ({ ...progress, [tool]: { _tag: 'installed' } }))
-        return { tool, alreadyInstalled: false }
       })
 
     const cancel = (tool: DeviceToolName): Effect.Effect<DeviceToolCancelResult, DeviceCockpitOperationError> =>

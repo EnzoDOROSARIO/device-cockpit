@@ -14,7 +14,6 @@ import type { SqlConnection } from 'effect/sql'
 
 const failed = (cause: unknown, message: string) => new SqlError.SqlError({ reason: SqlError.classifySqliteError(cause, { message, operation: 'execute' }) })
 
-/** A statement parameter as `node:sqlite` binds it: booleans as 1 and 0, anything it cannot bind as text. */
 const sqlValueOf = (value: unknown): SQLInputValue => {
   if (value === null || typeof value === 'number' || typeof value === 'bigint' || typeof value === 'string' || Predicate.isUint8Array(value)) {
     return value
@@ -22,7 +21,6 @@ const sqlValueOf = (value: unknown): SQLInputValue => {
   return typeof value === 'boolean' ? Number(value) : String(value)
 }
 
-/** One `node:sqlite` database as a `SqlClient` connection. */
 const connectionOf = (database: DatabaseSync): SqlConnection.Connection & { readonly isTransaction: () => boolean } => {
   const prepare = (sql: string) => Effect.try({ try: () => database.prepare(sql), catch: cause => failed(cause, `In-memory SQLite statement failed: ${sql}`) })
   const rowsOf = (sql: string, params: ReadonlyArray<unknown>) =>

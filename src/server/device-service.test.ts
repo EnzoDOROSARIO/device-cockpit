@@ -11,4 +11,19 @@ describe('DeviceService', () => {
       expect(yield* deviceService.status).toEqual({ state: 'off' })
     }),
   )
+
+  it.effect('answers tool destinations that say they are not known rather than pretending to be installed paths', () =>
+    Effect.gen(function* () {
+      const services = yield* Effect.scoped(Layer.build(layerDeviceService))
+      const deviceService = Context.get(services, DeviceService)
+
+      const plan = yield* deviceService.tools.plan
+      expect(plan.tools).toHaveLength(3)
+      for (const tool of plan.tools) {
+        expect(tool.installed).toBe(false)
+        expect(tool.destination).not.toContain('not installed')
+        expect(tool.destination).toMatch(/not known|unknown/i)
+      }
+    }),
+  )
 })

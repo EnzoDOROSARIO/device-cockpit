@@ -14,7 +14,6 @@
 declare module '@notrecode/kernel/operation' {
   import type { Effect, Schema, Stream } from 'effect'
 
-  /** `packages/kernel/src/operation.ts`. */
   export type UnaryKind = 'query' | 'mutation'
   export type StreamKind = 'stream' | 'subscription'
   export type Kind = UnaryKind | StreamKind
@@ -66,7 +65,6 @@ declare module '@notrecode/kernel/kernel-service' {
     /** Find by id, decode input, call, encode output and errors: how a plugin calls an operation whose contract it does not import. */
     readonly invokeEncoded: (operationId: string, input: unknown) => Effect.Effect<Schema.Json, WireError>
   }
-  // `class Kernel extends Context.Service<Kernel, KernelShape>()('notrecode/Kernel') {}`, as a declaration file writes it.
   const KernelBase: Context.ServiceClass<Kernel, 'notrecode/Kernel', KernelShape>
   export class Kernel extends KernelBase {}
 
@@ -421,11 +419,6 @@ declare module '@notrecode/runtime-contracts/ui-host' {
   export const serveUiFolder: (options: { readonly plugin: string; readonly root: string | undefined }) => Effect.Effect<EachContribution, never, Scope.Scope>
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// What the page lends a prebuilt island (`LentModules` in packages/web-plugin/src/shared-modules.ts): the parts the
-// views import. The build leaves these imports out and reads them from the page when the island loads.
-// ---------------------------------------------------------------------------------------------------------------------
-
 declare module '@notrecode/web-plugin/client' {
   import type { InvokeError } from '@notrecode/kernel/errors'
   import type { OperationDef, StreamKind, UnaryKind } from '@notrecode/kernel/operation'
@@ -466,7 +459,6 @@ declare module '@notrecode/web-plugin/client' {
   }
 
   /** The host's existing connection. All calls keep the same kernel checks as the page's other calls. */
-  // `class KernelClient extends Context.Service<KernelClient, TransportClient>()('notrecode/web/KernelClient') {}`.
   const KernelClientBase: Context.ServiceClass<KernelClient, 'notrecode/web/KernelClient', TransportClient>
   export class KernelClient extends KernelClientBase {}
 }

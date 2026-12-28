@@ -26,11 +26,9 @@ export interface DevicePanelParams {
 const part = (value: string): string => encodeURIComponent(value)
 
 export const devicePanelKey = (target: DevicePanelTarget): string => {
-  const head = part(target.threadId)
-  if (target.deviceId === undefined) {
-    return target.platform === undefined ? `${head}:picker` : `${head}:picker:${target.platform}`
-  }
-  return target.platform === undefined ? `${head}:${part(target.deviceId)}` : `${head}:${target.platform}:${part(target.deviceId)}`
+  const platform = part(target.platform ?? 'all')
+  const thread = part(target.threadId)
+  return target.deviceId === undefined ? `list:${thread}:${platform}` : `device:${thread}:${platform}:${part(target.deviceId)}`
 }
 
 export const buildDevicePanelParams = (target: DevicePanelTarget): DevicePanelParams => ({

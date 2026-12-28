@@ -61,7 +61,7 @@ const offToolPlan = (): DeviceToolPlan => ({
     version: deviceToolSpecs[name].version,
     source: deviceToolSpecs[name].source,
     sizeBytes: deviceToolSpecs[name].sizeBytes,
-    destination: `(not installed) ${deviceToolSpecs[name].folder}`,
+    destination: `not known while the device service is off (${deviceToolSpecs[name].folder})`,
     installed: false,
   })),
 })

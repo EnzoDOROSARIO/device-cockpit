@@ -332,6 +332,16 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         }
       })
 
+    const endViewersForSession = (threadId: string, deviceId: DeviceId): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const viewers = yield* Ref.get(viewersRef)
+        for (const record of viewers.values()) {
+          if (record.threadId === threadId && record.deviceId === deviceId && !record.ended) {
+            yield* endViewer(record.viewerId)
+          }
+        }
+      })
+
     const endAllViewers = (): Effect.Effect<void> =>
       Effect.gen(function* () {
         const viewers = yield* Ref.get(viewersRef)
@@ -430,16 +440,12 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
           return yield* Effect.fail(new DeviceNotFound({ message: `Device ${input.deviceId} was not found.` }))
         }
         let current = device
-        let openedAs: DeviceId | undefined
+        let openedAs: DeviceId | undefined = input.deviceId !== device.id ? input.deviceId : undefined
         if (!device.booted) {
           yield* publish(previous => ({
             ...previous,
             starting: [...previous.starting, { threadId: input.threadId, deviceId: device.id, platform: device.platform, name: device.name }],
           }))
-          const behavior = yield* Ref.get(startBehaviorRef)
-          if (behavior.delayMs > 0) {
-            yield* Effect.sleep(Duration.millis(behavior.delayMs))
-          }
           const clearStarting = () =>
             publish(previous => ({
               ...previous,
@@ -447,21 +453,26 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
                 entry => !(entry.threadId === input.threadId && entry.deviceId === device.id && entry.platform === device.platform),
               ),
             }))
-          if (behavior.failure !== null) {
-            yield* clearStarting()
-            return yield* Effect.fail(new DeviceBootFailed({ message: `Device ${device.id} failed to boot: ${behavior.failure}.` }))
-          }
-          const settingsNow = yield* Ref.get(settingsRef)
-          if (!settingsNow.useDevices) {
-            yield* clearStarting()
-            return yield* Effect.fail(devicesOffError())
-          }
-          const started = yield* startInventoryDevice(device)
+          const started = yield* Effect.gen(function* () {
+            const behavior = yield* Ref.get(startBehaviorRef)
+            if (behavior.delayMs > 0) {
+              yield* Effect.sleep(Duration.millis(behavior.delayMs))
+            }
+            if (behavior.failure !== null) {
+              return yield* Effect.fail(new DeviceBootFailed({ message: `Device ${device.id} failed to boot: ${behavior.failure}.` }))
+            }
+            const settingsNow = yield* Ref.get(settingsRef)
+            if (!settingsNow.useDevices) {
+              return yield* Effect.fail(devicesOffError())
+            }
+            const startedDevice = yield* startInventoryDevice(device)
+            yield* appendEvent(deviceKey(startedDevice), `Started ${startedDevice.name}`)
+            return startedDevice
+          }).pipe(Effect.ensuring(clearStarting().pipe(Effect.ignore)))
           current = started
           if (started.id !== device.id) {
-            openedAs = device.id
+            openedAs ??= device.id
           }
-          yield* appendEvent(deviceKey(started), `Started ${started.name}`)
         }
         const now = yield* Clock.currentTimeMillis
         const latest = yield* SubscriptionRef.get(stateRef)
@@ -528,6 +539,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         if (input.shutdown !== true) {
           for (const session of matches) {
             yield* agentCommands.endForSession(session.threadId, session.deviceId)
+            yield* endViewersForSession(session.threadId, session.deviceId)
           }
           const matchedKeys = new Set(matches.map(session => `${session.threadId}|${session.platform}|${session.deviceId}`))
           yield* publish(previous => ({
@@ -546,6 +558,9 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         })
         if (targets.length === 0) {
           return yield* Effect.fail(new DeviceNotFound({ message: `Device ${input.deviceId ?? matches[0]?.deviceId ?? ''} was not found.` }))
+        }
+        if (targets.some(device => device.physical)) {
+          return yield* Effect.fail(new DeviceOperationFailed({ message: 'Device shutdown failed: physical devices cannot be shut down.' }))
         }
         for (const device of targets) {
           yield* stopInventoryDevice(device)
@@ -580,24 +595,19 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
           return yield* Effect.fail(new DeviceNotFound({ message: `Device ${input.deviceId} was not found.` }))
         }
         const sessionsOnDevice = state.sessions.filter(session => session.platform === device.platform && session.deviceId === device.id)
-        if (sessionsOnDevice.length > 0) {
-          for (const session of sessionsOnDevice) {
-            yield* endViewersForDevice(session.deviceId)
-          }
-          yield* agentCommands.endForDevice(device.id)
+        if (device.booted) {
+          yield* stopInventoryDevice(device)
+        }
+        yield* endViewersForDevice(device.id)
+        yield* agentCommands.endForDevice(device.id)
+        if (sessionsOnDevice.length > 0 || device.booted) {
+          const freshInventory = yield* Ref.get(inventoryRef)
           yield* publish(previous => ({
             ...previous,
+            devices: listDevices(freshInventory),
             sessions: previous.sessions.filter(session => !(session.platform === device.platform && session.deviceId === device.id)),
           }))
-        } else {
-          yield* agentCommands.endForDevice(device.id)
         }
-        if (!device.booted) {
-          return { poweredOff: true as const }
-        }
-        yield* stopInventoryDevice(device)
-        const freshInventory = yield* Ref.get(inventoryRef)
-        yield* publish(previous => ({ ...previous, devices: listDevices(freshInventory) }))
         return { poweredOff: true as const }
       })
 
@@ -757,26 +767,43 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
       Stream.unwrap(
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
-          const viewers = yield* Ref.get(viewersRef)
-          const record = [...viewers.values()].find(viewer => viewer.ticket === ticket)
-          if (record === undefined) {
-            return yield* Effect.fail(new LiveTicketRefused({ reason: 'unknown', message: 'This live video ticket is not valid.' }))
-          }
-          if (record.ended) {
-            return yield* Effect.fail(new LiveTicketRefused({ reason: 'ended', message: 'This live video ticket has ended.' }))
-          }
-          if (now >= record.expiresAt) {
-            return yield* Effect.fail(new LiveTicketRefused({ reason: 'expired', message: 'This live video ticket has expired. Ask for a new one.' }))
-          }
           const state = yield* SubscriptionRef.get(stateRef)
-          if (!state.sessions.some(session => session.threadId === record.threadId && session.deviceId === record.deviceId)) {
-            return yield* Effect.fail(new LiveTicketRefused({ reason: 'not-open', message: 'The device is no longer open in this thread.' }))
-          }
-          yield* Ref.update(viewersRef, current => {
-            const next = new Map(current)
-            next.set(record.viewerId, { ...record, connected: true })
-            return next
+          const outcome = yield* Ref.modify<
+            ReadonlyMap<string, FakeViewerRecord>,
+            { readonly _tag: 'ok'; readonly record: FakeViewerRecord } | { readonly _tag: 'failed'; readonly error: LiveTicketRefused }
+          >(viewersRef, viewers => {
+            const record = [...viewers.values()].find(viewer => viewer.ticket === ticket)
+            if (record === undefined) {
+              return [{ _tag: 'failed', error: new LiveTicketRefused({ reason: 'unknown', message: 'This live video ticket is not valid.' }) }, viewers]
+            }
+            if (record.ended) {
+              return [{ _tag: 'failed', error: new LiveTicketRefused({ reason: 'ended', message: 'This live video ticket has ended.' }) }, viewers]
+            }
+            if (now >= record.expiresAt) {
+              return [
+                { _tag: 'failed', error: new LiveTicketRefused({ reason: 'expired', message: 'This live video ticket has expired. Ask for a new one.' }) },
+                viewers,
+              ]
+            }
+            if (record.connected) {
+              return [
+                { _tag: 'failed', error: new LiveTicketRefused({ reason: 'used', message: 'This live video ticket has already opened a stream.' }) },
+                viewers,
+              ]
+            }
+            if (!state.sessions.some(session => session.threadId === record.threadId && session.deviceId === record.deviceId)) {
+              return [
+                { _tag: 'failed', error: new LiveTicketRefused({ reason: 'not-open', message: 'The device is no longer open in this thread.' }) },
+                viewers,
+              ]
+            }
+            const connected = { ...record, connected: true }
+            return [{ _tag: 'ok', record: connected }, new Map(viewers).set(record.viewerId, connected)]
           })
+          if (outcome._tag === 'failed') {
+            return yield* Effect.fail(outcome.error)
+          }
+          const record = outcome.record
           const streamStartedAt = yield* Clock.currentTimeMillis
           const deadline = streamStartedAt + maxStreamMs
           const baseMicros = Math.trunc(streamStartedAt * 1000)
@@ -848,6 +875,8 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
           return yield* Effect.fail(devicesOffError())
         }
         const now = yield* Clock.currentTimeMillis
+        const state = yield* SubscriptionRef.get(stateRef)
+        const openSessions = new Set(state.sessions.map(session => `${session.threadId}|${session.deviceId}`))
         type LiveInputOutcome = { readonly _tag: 'failed'; readonly error: LiveInputRefused } | { readonly _tag: 'accepted' }
         const outcome = yield* Ref.modify<ReadonlyMap<string, FakeViewerRecord>, LiveInputOutcome>(viewersRef, viewers => {
           const record = viewers.get(input.viewerId)
@@ -856,6 +885,12 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
           }
           if (record.ended) {
             return [{ _tag: 'failed', error: new LiveInputRefused({ reason: 'viewer-ended', message: 'This live viewer has ended.' }) }, viewers]
+          }
+          if (!openSessions.has(`${record.threadId}|${record.deviceId}`)) {
+            return [
+              { _tag: 'failed', error: new LiveInputRefused({ reason: 'session-gone', message: 'The device session for this viewer is gone.' }) },
+              viewers,
+            ]
           }
           if (!record.connected && now >= record.expiresAt) {
             return [{ _tag: 'failed', error: new LiveInputRefused({ reason: 'expired', message: 'This live viewer ticket has expired.' }) }, viewers]
@@ -887,6 +922,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         const previous = yield* Ref.get(settingsRef)
         const next = applySettingsPatch(previous, patch)
         yield* Ref.set(settingsRef, next)
+        let published = false
         if (previous.useDevices && !next.useDevices) {
           yield* endAllViewers()
           yield* agentCommands.endAll
@@ -898,11 +934,19 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
             starting: [],
             sessions: [],
           }))
+          published = true
         } else if (!previous.useDevices && next.useDevices) {
           yield* publish(state => ({ ...state, service: { state: 'idle', detail: null } }))
+          published = true
         }
         if (previous.agentAccess && !next.agentAccess) {
           yield* agentCommands.endAll
+        }
+        if (Object.values(next.projectAgentAccess).some(allowed => !allowed)) {
+          yield* agentCommands.endAll
+        }
+        if (!published) {
+          yield* publish(state => state)
         }
         return next
       })

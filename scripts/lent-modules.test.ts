@@ -6,15 +6,9 @@ import { LENT, LENT_GLOBAL, unlentNames } from './lent-modules.ts'
 
 const outDir = fileURLToPath(new URL('../src/ui/', import.meta.url))
 
-/** The island bundles `node --run build` writes (scripts/build-ui.ts `ISLANDS`). */
 const ISLAND_BUNDLES = ['device-panel.js']
 
-/**
- * What a built bundle reads from the page: each `load(specifier)` with the names it destructures from it (`*` for the
- * whole namespace), as the build's rewrite writes them, minified or not: `{Command:e,Query:r}=await
- * globalThis.__notrecodeWebApi.load(`@effect/ui`)`, or `e=(await globalThis.__notrecodeWebApi.load("effect"))`.
- */
-const readsOf = (code: string): ReadonlyArray<{ readonly specifier: string; readonly names: ReadonlyArray<string> }> => {
+const pageReadsOf = (code: string): ReadonlyArray<{ readonly specifier: string; readonly names: ReadonlyArray<string> }> => {
   const load = String.raw`\(?\s*await\s+globalThis\.${LENT_GLOBAL}\.load\(\s*[\x60"']([^\x60"']+)[\x60"']\s*\)\s*\)?`
   const named = [...code.matchAll(new RegExp(String.raw`\{([^{}]*)\}\s*=\s*${load}`, 'gu'))].map(match => ({
     specifier: match[2] ?? '',
@@ -37,8 +31,7 @@ describe('what the built islands read from the page', () => {
         throw new Error(`${file} is missing: run node --run build first (node --run check does)`)
       }
     })()
-    const reads = readsOf(code)
-    // Every `load(` of the bundle was read: a form this test does not know would otherwise pass unchecked.
+    const reads = pageReadsOf(code)
     expect(reads).toHaveLength(code.split(`${LENT_GLOBAL}.load(`).length - 1)
     expect(reads.map(read => read.specifier)).toContain('@effect/ui')
     expect(
@@ -63,7 +56,6 @@ describe('what the built islands read from the page', () => {
     // The kernel has no root module: a contract's `defineOperation` is lent from its subpath only.
     expect(unlentNames('@notrecode/kernel/operation', ['defineOperation'])).toEqual([])
     expect(unlentNames('@notrecode/kernel', ['defineOperation'])).toEqual(['defineOperation from @notrecode/kernel'])
-    // A view's `@effect/ui` and `effect` in the tests: only what the page lends (vitest.config.ts `lentPackagesForViews`).
     const standIn = `${deviceCockpitPluginId}-lent:`
     const ui: object = await import(/* @vite-ignore */ `${standIn}@effect/ui`)
     expect(Object.keys(ui).toSorted()).toEqual(Object.keys(LENT['@effect/ui'] ?? {}).toSorted())

@@ -29,6 +29,24 @@ describe('device settings', () => {
     expect(applySettingsPatch(enabled, { projectAgentAccess: { '/work/a': false } }).projectAgentAccess).toEqual({ '/work/a': false })
   })
 
+  it('clears true project choices when devices go off and keeps false choices refused after turning on again', () => {
+    const on = applySettingsPatch(defaultDeviceCockpitSettings, {
+      useDevices: true,
+      agentAccess: true,
+      projectAgentAccess: { '/work/a': true, '/work/b': false },
+    })
+    const off = applySettingsPatch(on, { useDevices: false })
+    expect(off.agentAccess).toBe(false)
+    expect(off.projectAgentAccess).toEqual({ '/work/b': false })
+    const again = applySettingsPatch(off, { useDevices: true })
+    expect(again.agentAccess).toBe(false)
+    expect(decideAgentAccess(again, '/work/a')).toEqual({ allowed: false, reason: 'agent-access-off' })
+    expect(decideAgentAccess(again, '/work/b')).toEqual({ allowed: false, reason: 'agent-access-off' })
+    const yes = applySettingsPatch(again, { agentAccess: true })
+    expect(decideAgentAccess(yes, '/work/a')).toEqual({ allowed: true })
+    expect(decideAgentAccess(yes, '/work/b')).toEqual({ allowed: false, reason: 'agent-access-off' })
+  })
+
   it('decides agent access from devices, the project choice and the general switch', () => {
     expect(decideAgentAccess(defaultDeviceCockpitSettings, '/work/a')).toEqual({ allowed: false, reason: 'devices-off' })
     const enabled = applySettingsPatch(defaultDeviceCockpitSettings, { useDevices: true, agentAccess: true })

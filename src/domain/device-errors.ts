@@ -41,13 +41,17 @@ export class DeviceOperationFailed extends Schema.TaggedError<DeviceOperationFai
   message: Schema.String,
 }) {}
 
+export class DeviceInputInvalid extends Schema.TaggedError<DeviceInputInvalid, { readonly brand: unique symbol }>()('DeviceInputInvalid', {
+  message: Schema.String,
+}) {}
+
 export class LiveTicketRefused extends Schema.TaggedError<LiveTicketRefused, { readonly brand: unique symbol }>()('LiveTicketRefused', {
-  reason: Schema.Literals(['unknown', 'expired', 'not-open', 'ended']),
+  reason: Schema.Literals(['unknown', 'expired', 'not-open', 'ended', 'used']),
   message: Schema.String,
 }) {}
 
 export class LiveInputRefused extends Schema.TaggedError<LiveInputRefused, { readonly brand: unique symbol }>()('LiveInputRefused', {
-  reason: Schema.Literals(['unknown-viewer', 'viewer-ended', 'expired', 'stale-batch']),
+  reason: Schema.Literals(['unknown-viewer', 'viewer-ended', 'expired', 'stale-batch', 'session-gone']),
   message: Schema.String,
 }) {}
 
@@ -79,6 +83,7 @@ export const DeviceCockpitOperationError = Schema.Union([
   DeviceBootFailed,
   DeviceActionUnavailable,
   DeviceOperationFailed,
+  DeviceInputInvalid,
   LiveTicketRefused,
   LiveInputRefused,
   DeviceToolInstallFailed,

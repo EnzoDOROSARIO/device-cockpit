@@ -1,6 +1,5 @@
 import { Schema } from 'effect'
 
-/** The state of the device service: there are no devices yet, so the service is off. */
 export const DeviceServiceState = Schema.Literals(['off'])
 export type DeviceServiceState = typeof DeviceServiceState.Type
 

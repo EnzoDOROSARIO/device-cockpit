@@ -82,10 +82,26 @@ export const permissionPlatformSupport: Readonly<Record<PermissionName, Platform
   reminders: { ios: true, android: false },
   location: { ios: true, android: true },
   notifications: { ios: true, android: true },
-  motion: { ios: true, android: false },
+  motion: { ios: true, android: true },
   'media-library': { ios: true, android: false },
   faceid: { ios: true, android: false },
 }
+
+const permissionLabels: Readonly<Record<PermissionName, Readonly<Record<'ios' | 'android', string>>>> = {
+  camera: { ios: 'Camera', android: 'Camera' },
+  microphone: { ios: 'Microphone', android: 'Microphone' },
+  photos: { ios: 'Photos', android: 'Photos' },
+  contacts: { ios: 'Contacts', android: 'Contacts' },
+  calendar: { ios: 'Calendar', android: 'Calendar' },
+  reminders: { ios: 'Reminders', android: 'Reminders' },
+  location: { ios: 'Location', android: 'Location' },
+  notifications: { ios: 'Notifications', android: 'Notifications' },
+  motion: { ios: 'Motion', android: 'Physical activity' },
+  'media-library': { ios: 'Media library', android: 'Media library' },
+  faceid: { ios: 'Face ID', android: 'Face ID' },
+}
+
+export const permissionLabel = (platform: 'ios' | 'android', permission: PermissionName): string => permissionLabels[permission][platform]
 
 export const toggleSettingSupportedOn = (platform: 'ios' | 'android', setting: ToggleSetting): boolean => toggleSettingPlatformSupport[setting][platform]
 

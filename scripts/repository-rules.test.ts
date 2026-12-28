@@ -16,7 +16,6 @@ const isTest = (file: string): boolean => file.endsWith('.test.ts') || file.star
 
 const IMPORT_SPECIFIER = /(?:\bfrom|\bimport)\s*\(?\s*['"]([^'"]+)['"]/gu
 
-/** Each import of `file`, relative ones resolved to a path from the repository root (`src/domain/x.ts`). */
 const importsOf = (file: string): ReadonlyArray<string> =>
   [...readFileSync(`${root}${file}`, 'utf8').matchAll(IMPORT_SPECIFIER)].map(match => {
     const specifier = match[1] ?? ''
@@ -27,7 +26,6 @@ const importsOf = (file: string): ReadonlyArray<string> =>
       : specifier
   })
 
-/** Every import of the files matching `files` that `allowed` refuses, as `file → import`. */
 const violations = (files: ReadonlyArray<string>, allowed: (imported: string) => boolean): ReadonlyArray<string> =>
   files.flatMap(file => importsOf(file).flatMap(imported => (allowed(imported) ? [] : [`${file} → ${imported}`])))
 
@@ -97,6 +95,12 @@ describe('operations', () => {
     expect(deviceCockpitViewExposures.every(exposure => exposure._tag === 'View')).toBe(true)
     expect(exposed.toSorted()).toEqual(deviceCockpitOperations.map(operation => operation.id).toSorted())
     expect(new Set(exposed).size).toBe(exposed.length)
+  })
+
+  it('lists exactly the exposed operations in the plugin manifest capabilities', () => {
+    const Manifest = Schema.Struct({ capabilities: Schema.Struct({ operations: Schema.Array(Schema.String) }) })
+    const manifest = Schema.decodeUnknownSync(Manifest)(JSON.parse(readFileSync(`${root}notrecode.plugin.json`, 'utf8')))
+    expect(manifest.capabilities.operations.toSorted()).toEqual(deviceCockpitViewExposures.map(exposure => exposure.operation).toSorted())
   })
 })
 

@@ -359,4 +359,198 @@ describe('FakeDeviceService', () => {
       expect((yield* service.agentCommands.ended).at(-1)).toMatchObject({ command: closedDevice.command, reason: 'device' })
     }),
   )
+
+  it.effect('publishes a new state revision after every accepted settings save', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      yield* service.saveSettings({ agentAccess: true })
+      const seen = yield* Ref.make<ReadonlyArray<number>>([])
+      const fiber = yield* Effect.forkChild(Stream.runForEach(service.watchState, state => Ref.update(seen, revisions => [...revisions, state.revision])))
+      yield* Effect.yieldNow
+      const first = (yield* service.state).revision
+      yield* service.saveSettings({ autoShowFloating: false })
+      yield* Effect.yieldNow
+      const second = (yield* service.state).revision
+      expect(second).toBeGreaterThan(first)
+      yield* service.saveSettings({ projectAgentAccess: { '/work/a': true } })
+      yield* Effect.yieldNow
+      const third = (yield* service.state).revision
+      expect(third).toBeGreaterThan(second)
+      yield* Fiber.interrupt(fiber)
+      const revisions = yield* Ref.get(seen)
+      expect(revisions).toContain(second)
+      expect(revisions).toContain(third)
+    }),
+  )
+
+  it.effect('clears a pending start when the opening fiber is interrupted', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      yield* service.setStartBehavior({ delayMs: 5000 })
+      const fiber = yield* Effect.forkChild(service.open({ threadId: thread, deviceId: iosTablet, platform: 'ios', openedBy: 'person' }))
+      yield* TestClock.adjust(Duration.millis(100))
+      expect((yield* service.state).starting).toHaveLength(1)
+      yield* Fiber.interrupt(fiber)
+      const state = yield* service.state
+      expect(state.starting).toEqual([])
+      expect(state.sessions).toEqual([])
+      expect((yield* service.refresh).devices.find(device => device.id === iosTablet)?.booted).toBe(false)
+    }),
+  )
+
+  it.effect('clears a pending tool install when the install fiber is interrupted', () =>
+    Effect.gen(function* () {
+      const service = yield* makeFakeDeviceService()
+      yield* service.tools.setInstallBehavior({ delayMs: 5000 })
+      const fiber = yield* Effect.forkChild(service.tools.install('hub'))
+      yield* TestClock.adjust(Duration.millis(10))
+      expect((yield* service.state).tools.hub._tag).toBe('installing')
+      yield* Fiber.interrupt(fiber)
+      const progress = (yield* service.state).tools.hub
+      expect(progress._tag).toBe('failed')
+      if (progress._tag === 'failed') {
+        expect(progress.code).toBe('cancelled')
+      }
+      yield* service.tools.setInstallBehavior({ delayMs: 0 })
+      expect(yield* service.tools.install('hub')).toEqual({ tool: 'hub', alreadyInstalled: false })
+    }),
+  )
+
+  it.effect('clears devices, sessions, viewers, held input and agent commands when devices go off', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      yield* service.saveSettings({ agentAccess: true })
+      yield* openIos(service)
+      const ticket = yield* service.liveTicket({ threadId: thread, deviceId: iosPhone, media: 'h264' })
+      yield* service.liveInput({
+        viewerId: ticket.viewerId,
+        batchSeq: 0,
+        events: [
+          { _tag: 'pointer', action: 'begin', x: 0.2, y: 0.3 },
+          { _tag: 'key', action: 'down', code: 'KeyQ', key: 'q', modifiers: { alt: false, ctrl: false, meta: false, shift: false } },
+        ],
+      })
+      yield* service.agentCommands.create({ threadId: thread, deviceId: iosPhone, platform: 'ios' })
+      yield* service.saveSettings({ useDevices: false })
+      const state = yield* service.state
+      expect(state.service.state).toBe('disabled')
+      expect(state.devices).toEqual([])
+      expect(state.sessions).toEqual([])
+      expect((yield* service.recordedInputReleases).at(-1)).toEqual({
+        viewerId: ticket.viewerId,
+        events: [
+          { _tag: 'pointer', action: 'end', x: 0.2, y: 0.3 },
+          { _tag: 'key', action: 'up', code: 'KeyQ', key: 'q', modifiers: { alt: false, ctrl: false, meta: false, shift: false } },
+        ],
+      })
+      expect((yield* service.agentCommands.ended).at(-1)).toMatchObject({ reason: 'all' })
+      const input = yield* Effect.flip(service.liveInput({ viewerId: ticket.viewerId, batchSeq: 1, events: [] }))
+      expect(tagOf(input)).toBe('DevicesOff')
+    }),
+  )
+
+  it.effect('keeps a physical phone’s session when shut down, and keeps an iOS session when stopping fails', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      const physical = asDeviceId('FAKE-ANDROID-PHONE-01')
+      yield* service.open({ threadId: thread, deviceId: physical, platform: 'android', openedBy: 'person' })
+      yield* service.agentCommands.create({ threadId: thread, deviceId: physical, platform: 'android' })
+      const physicalError = yield* Effect.flip(service.shutDown({ deviceId: physical, platform: 'android' }))
+      expect(tagOf(physicalError)).toBe('DeviceOperationFailed')
+      const afterPhysical = yield* service.state
+      expect(afterPhysical.sessions).toHaveLength(1)
+      expect(afterPhysical.devices.find(device => device.id === physical)?.booted).toBe(true)
+      expect((yield* service.agentCommands.ended).some(entry => entry.deviceId === physical)).toBe(false)
+
+      yield* openIos(service)
+      yield* service.agentCommands.create({ threadId: thread, deviceId: iosPhone, platform: 'ios' })
+      yield* service.setStopBehavior({ failure: 'busy' })
+      const stopError = yield* Effect.flip(service.shutDown({ deviceId: iosPhone, platform: 'ios' }))
+      expect(tagOf(stopError)).toBe('DeviceOperationFailed')
+      const afterStop = yield* service.state
+      expect(afterStop.sessions.some(session => session.deviceId === iosPhone)).toBe(true)
+      expect(afterStop.devices.find(device => device.id === iosPhone)?.booted).toBe(true)
+    }),
+  )
+
+  it.effect('refuses a close with shutdown that includes a physical phone before stopping any device', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      const physical = asDeviceId('FAKE-ANDROID-PHONE-01')
+      yield* openIos(service)
+      yield* service.open({ threadId: thread, deviceId: physical, platform: 'android', openedBy: 'person' })
+      const error = yield* Effect.flip(service.close({ threadId: thread, shutdown: true }))
+      expect(tagOf(error)).toBe('DeviceOperationFailed')
+      expect((yield* service.state).sessions).toHaveLength(2)
+      expect((yield* service.refresh).devices.find(device => device.id === iosPhone)?.booted).toBe(true)
+      expect((yield* service.refresh).devices.find(device => device.id === physical)?.booted).toBe(true)
+    }),
+  )
+
+  it.effect('records openedAs when a second thread opens a running Android emulator by its AVD name', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      yield* service.open({ threadId: 'thread-1', deviceId: androidAvd, platform: 'android', openedBy: 'person' })
+      const second = yield* service.open({ threadId: 'thread-2', deviceId: androidAvd, platform: 'android', openedBy: 'agent' })
+      expect(second.deviceId).toBe('emulator-5554')
+      expect(second.openedAs).toBe(androidAvd)
+    }),
+  )
+
+  it.effect('opens one live video stream per ticket and refuses a second use while connected', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      yield* openIos(service)
+      const ticket = yield* service.liveTicket({ threadId: thread, deviceId: iosPhone, media: 'h264' })
+      const first = yield* Effect.forkChild(Stream.runCollect(Stream.take(service.liveVideo(ticket.ticket), 1)))
+      yield* Effect.yieldNow
+      const second = yield* Effect.flip(Stream.runCollect(Stream.take(service.liveVideo(ticket.ticket), 1)))
+      expect(tagOf(second)).toBe('LiveTicketRefused')
+      expect(reasonOf(second)).toBe('used')
+      yield* TestClock.adjust(Duration.millis(FAKE_LIVE_FRAME_INTERVAL_MS + 1))
+      yield* Fiber.join(first)
+    }),
+  )
+
+  it.effect('ends viewers of a plain close and refuses input when the session is gone', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      yield* openIos(service)
+      const other = yield* service.open({ threadId: 'thread-2', deviceId: iosPhone, platform: 'ios', openedBy: 'person' })
+      expect(other.threadId).toBe('thread-2')
+      const ticket = yield* service.liveTicket({ threadId: thread, deviceId: iosPhone, media: 'h264' })
+      const otherTicket = yield* service.liveTicket({ threadId: 'thread-2', deviceId: iosPhone, media: 'h264' })
+      yield* service.liveInput({
+        viewerId: ticket.viewerId,
+        batchSeq: 0,
+        events: [
+          { _tag: 'pointer', action: 'begin', x: 0.3, y: 0.4 },
+          { _tag: 'key', action: 'down', code: 'KeyW', key: 'w', modifiers: { alt: false, ctrl: false, meta: false, shift: false } },
+        ],
+      })
+      yield* service.liveInput({ viewerId: otherTicket.viewerId, batchSeq: 0, events: [] })
+      yield* service.close({ threadId: thread, deviceId: iosPhone })
+      const releases = yield* service.recordedInputReleases
+      expect(releases.at(-1)).toEqual({
+        viewerId: ticket.viewerId,
+        events: [
+          { _tag: 'pointer', action: 'end', x: 0.3, y: 0.4 },
+          { _tag: 'key', action: 'up', code: 'KeyW', key: 'w', modifiers: { alt: false, ctrl: false, meta: false, shift: false } },
+        ],
+      })
+      const closedInput = yield* Effect.flip(service.liveInput({ viewerId: ticket.viewerId, batchSeq: 1, events: [] }))
+      expect(tagOf(closedInput)).toBe('LiveInputRefused')
+      expect(yield* service.liveInput({ viewerId: otherTicket.viewerId, batchSeq: 1, events: [] })).toEqual({ batchSeq: 1 })
+    }),
+  )
+
+  it.effect('ends all agent commands when a saved project choice refuses that project', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      yield* service.saveSettings({ agentAccess: true })
+      const command = yield* service.agentCommands.create({ threadId: thread, deviceId: iosPhone, platform: 'ios' })
+      yield* service.saveSettings({ projectAgentAccess: { '/work/a': false } })
+      expect((yield* service.agentCommands.ended).at(-1)).toMatchObject({ command: command.command, reason: 'all' })
+    }),
+  )
 })

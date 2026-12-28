@@ -93,14 +93,13 @@ export interface Token {
   readonly tone: Tone | null
 }
 
-/** The stand-in's own tokenizer: a few keywords, quoted strings, numbers and booleans, line comments; the rest plain. */
-const TOKEN =
+const TOKEN_PATTERN =
   /(?<comment>\/\/.*$)|(?<string>'[^']*'|"[^"]*")|(?<keyword>\b(?:const|let|var|import|export|from|return|function|if|else)\b)|(?<constant>\b(?:true|false|null|\d+)\b)/gu
 
 const tokensOfLine = (line: string): ReadonlyArray<Token> => {
   const tokens: Array<Token> = []
   let offset = 0
-  for (const match of line.matchAll(TOKEN)) {
+  for (const match of line.matchAll(TOKEN_PATTERN)) {
     const tone = Tones.find(each => match.groups?.[each] !== undefined) ?? null
     if (match.index > offset) {
       tokens.push({ text: line.slice(offset, match.index), tone: null })

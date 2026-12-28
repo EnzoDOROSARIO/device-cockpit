@@ -25,7 +25,6 @@ export const migrate = (options: { readonly plugin: string; readonly migrations:
       Effect.gen(function* () {
         const done = new Set((yield* sql<{ readonly id: string }>`SELECT id FROM _migrations WHERE plugin = ${options.plugin}`).map(row => row.id))
         const pending = options.migrations.filter(migration => !done.has(migration.id))
-        // Migrations depend on the ones before them, so they run strictly in order, as the host runs them.
         for (const migration of pending) {
           yield* migration.run
           yield* sql`INSERT INTO _migrations (plugin, id, applied_at) VALUES (${options.plugin}, ${migration.id}, ${yield* Clock.currentTimeMillis})`

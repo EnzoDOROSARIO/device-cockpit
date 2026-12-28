@@ -4,7 +4,6 @@ import type { OperationDef } from '@notrecode/kernel/operation'
 import { Effect, Stream } from 'effect'
 import { KernelClient } from '@notrecode/web-plugin/client'
 import type { ClientError } from '@notrecode/web-plugin/client'
-import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 import type { PageHandlerEntry } from '../server/page-handler.ts'
 import { answerOperation, makeFakeKernelClient, streamOperation } from '../views/testing/fake-kernel-client.ts'
 import type { FakeKernelClient } from '../views/testing/fake-kernel-client.ts'
@@ -12,16 +11,10 @@ import type { FakeKernelClient } from '../views/testing/fake-kernel-client.ts'
 export const kernelForEntries = (entries: ReadonlyArray<PageHandlerEntry>): FakeKernelClient =>
   makeFakeKernelClient(
     entries.map(entry => {
-      if ('invoke' in entry) {
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the handler list is the erased boundary between typed contracts and the fake kernel
-        const operation = entry.operation as OperationDef<unknown, unknown, DeviceCockpitOperationError, 'query' | 'mutation'>
-        const invoke = entry.invoke
-        return answerOperation(operation, input => invoke(input))
+      if (entry.kind === 'unary') {
+        return answerOperation(entry.operation, input => entry.invoke(input))
       }
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the handler list is the erased boundary between typed contracts and the fake kernel
-      const operation = entry.operation as OperationDef<unknown, unknown, DeviceCockpitOperationError, 'stream' | 'subscription'>
-      const stream = entry.stream
-      return streamOperation(operation, input => stream(input))
+      return streamOperation(entry.operation, input => entry.stream(input))
     }),
   )
 

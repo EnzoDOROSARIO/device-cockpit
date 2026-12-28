@@ -5,7 +5,28 @@
   "version": "0.1.0",
   "entry": "src/device-cockpit.plugin.ts",
   "capabilities": {
-    "operations": ["deviceCockpit.service.status"],
+    "operations": [
+      "deviceCockpit.service.status",
+      "deviceCockpit.state.watch",
+      "deviceCockpit.state.refresh",
+      "deviceCockpit.open",
+      "deviceCockpit.close",
+      "deviceCockpit.shutdown",
+      "deviceCockpit.detail.read",
+      "deviceCockpit.action.run",
+      "deviceCockpit.screenshot",
+      "deviceCockpit.accessibility.read",
+      "deviceCockpit.eventLog.watch",
+      "deviceCockpit.foreground.watch",
+      "deviceCockpit.settings.read",
+      "deviceCockpit.settings.save",
+      "deviceCockpit.live.ticket",
+      "deviceCockpit.live.video",
+      "deviceCockpit.live.input",
+      "deviceCockpit.tools.plan",
+      "deviceCockpit.tools.install",
+      "deviceCockpit.tools.cancel"
+    ],
     "permissions": []
   }
 }
