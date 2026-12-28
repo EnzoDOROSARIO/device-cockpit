@@ -182,6 +182,7 @@ export const DevicePanelModel = Schema.Struct({
   state: Schema.NullOr(DeviceCockpitStateSchema),
   connectionError: Schema.NullOr(Schema.String),
   reconnecting: Schema.Boolean,
+  streamFailures: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   watchEpoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   refreshing: Schema.Boolean,
   pendingOpen: Schema.NullOr(Schema.Struct({ platform: DevicePlatform, deviceId: DeviceId })),
@@ -208,6 +209,7 @@ const initialModel: DevicePanelModel = {
   state: null,
   connectionError: null,
   reconnecting: false,
+  streamFailures: 0,
   watchEpoch: 0,
   refreshing: false,
   pendingOpen: null,
@@ -283,7 +285,7 @@ const DevicePanelDef = Html.component({
 export const DevicePanelNoDeps = DevicePanelDef.make({
   init: $ => $.set(initialModel).run(ReadPanelConfig.make()),
   subscriptions: ({ model }) => {
-    if (model.threadId === null || model.connectionError !== null) {
+    if (model.threadId === null || (model.connectionError !== null && model.state === null)) {
       return []
     }
     const name = model.watchEpoch === 0 ? 'device-panel-state' : `device-panel-state-${model.watchEpoch}`
@@ -328,7 +330,7 @@ export const DevicePanelNoDeps = DevicePanelDef.make({
       const reduced = reduceIncomingState($.model, state, true)
       const events = reduced.title === null ? [] : [IslandEvents.TitleChanged({ title: reduced.title })]
       const commands = [...(reduced.close ? [RestoreFocusBeforeClose.make()] : []), ...(reduced.refresh ? [RefreshDeviceState.make()] : [])]
-      return $.set(reduced.model)
+      return $.set({ ...reduced.model, connectionError: null, streamFailures: 0 })
         .emit(...events)
         .run(...commands)
     },
@@ -336,10 +338,25 @@ export const DevicePanelNoDeps = DevicePanelDef.make({
       if ($.model.state === null) {
         return $.evolve({ connectionError: message, refreshing: false })
       }
-      return $.model.reconnecting ? $.evolve({}) : $.evolve({ reconnecting: true }).run(WaitBeforeReconnect.make())
+      const streamFailures = $.model.streamFailures + 1
+      const failed = streamFailures >= 3
+      const change = {
+        streamFailures,
+        refreshing: false,
+        ...(failed ? { connectionError: message } : null),
+      }
+      return $.model.reconnecting ? $.evolve(change) : $.evolve({ ...change, reconnecting: true }).run(WaitBeforeReconnect.make())
     },
     ReconnectWatch: $ => $.evolve({ watchEpoch: $.model.watchEpoch + 1, reconnecting: false }),
-    ClickedRetryLoad: $ => $.evolve({ state: null, connectionError: null, reconnecting: false, refreshing: false, watchEpoch: $.model.watchEpoch + 1 }),
+    ClickedRetryLoad: $ =>
+      $.evolve({
+        state: null,
+        connectionError: null,
+        reconnecting: false,
+        streamFailures: 0,
+        refreshing: false,
+        watchEpoch: $.model.watchEpoch + 1,
+      }),
     ClickedRefresh: $ => ($.model.refreshing ? $.evolve({}) : $.evolve({ refreshing: true }).run(RefreshDeviceState.make())),
     Refreshed: ($, { state }) => {
       const current: DevicePanelModel = { ...$.model, refreshing: false, connectionError: null }

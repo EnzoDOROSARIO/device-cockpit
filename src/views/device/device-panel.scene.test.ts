@@ -288,6 +288,36 @@ describe('DevicePanel scene', () => {
     }),
   )
 
+  it.effect('keeps the live screen through two stream failures, then shows the error from the third until state returns', () =>
+    Effect.gen(function* () {
+      const s = yield* scene(targetParams('thread-1', 'ios', iosPhone))
+      const open = readyState({
+        revision: 1,
+        sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
+      })
+      s.subscription('device-panel-state', pushed(open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.subscription('device-panel-state', DevicePanelMessage.StateStreamFailed({ message: 'First drop.' })).expectExact(WaitBeforeReconnect.make())
+      s.resolve(WaitBeforeReconnect, DevicePanelMessage.ReconnectWatch())
+      s.expect(Locator.attr('data-device-screen')).toExist()
+      s.expect(HtmlLocator.role('alert')).toBeAbsent()
+      s.subscription('device-panel-state-1', DevicePanelMessage.StateStreamFailed({ message: 'Second drop.' })).expectExact(WaitBeforeReconnect.make())
+      s.resolve(WaitBeforeReconnect, DevicePanelMessage.ReconnectWatch())
+      s.expect(Locator.attr('data-device-screen')).toExist()
+      s.expect(HtmlLocator.role('alert')).toBeAbsent()
+      s.subscription('device-panel-state-2', DevicePanelMessage.StateStreamFailed({ message: 'Third drop.' })).expectExact(WaitBeforeReconnect.make())
+      s.expect(Locator.attr('data-device-screen')).toBeAbsent()
+      s.expect(HtmlLocator.role('alert')).toHaveText(/Third drop\./)
+      s.expect(HtmlLocator.role('button', { name: 'Retry' })).toExist()
+      s.resolve(WaitBeforeReconnect, DevicePanelMessage.ReconnectWatch())
+      expect(s.subscriptions).toEqual(['device-panel-state-3'])
+      s.expect(HtmlLocator.role('alert')).toHaveText(/Third drop\./)
+      s.subscription('device-panel-state-3', pushed({ ...open, revision: 2 }))
+      s.expect(HtmlLocator.role('alert')).toBeAbsent()
+      s.expect(Locator.attr('data-device-screen')).toExist()
+      s.expect(Locator.attr('data-device-list')).toBeAbsent()
+    }),
+  )
+
   it.effect('keeps the live screen during a stream reconnect and only resubscribes after the wait', () =>
     Effect.gen(function* () {
       const s = yield* scene(targetParams('thread-1', 'ios', iosPhone))

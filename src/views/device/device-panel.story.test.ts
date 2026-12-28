@@ -101,6 +101,29 @@ describe('DevicePanel story', () => {
     }),
   )
 
+  it.effect('counts consecutive state stream failures and shows the error from the third', () =>
+    Effect.gen(function* () {
+      const s = yield* mounted()
+      s.subscription('device-panel-state', pushed('device-panel-state', readyState({ revision: 3 })))
+      expect(s.model).toMatchObject({ streamFailures: 0, connectionError: null })
+      s.subscription('device-panel-state', DevicePanelMessage.StateStreamFailed({ message: 'First drop.' })).expectExact(WaitBeforeReconnect.make())
+      expect(s.model).toMatchObject({ streamFailures: 1, connectionError: null })
+      s.resolve(WaitBeforeReconnect, DevicePanelMessage.ReconnectWatch())
+      expect(s.subscriptions).toEqual(['device-panel-state-1'])
+      s.subscription('device-panel-state-1', DevicePanelMessage.StateStreamFailed({ message: 'Second drop.' })).expectExact(WaitBeforeReconnect.make())
+      expect(s.model).toMatchObject({ streamFailures: 2, connectionError: null })
+      s.resolve(WaitBeforeReconnect, DevicePanelMessage.ReconnectWatch())
+      expect(s.subscriptions).toEqual(['device-panel-state-2'])
+      s.subscription('device-panel-state-2', DevicePanelMessage.StateStreamFailed({ message: 'Third drop.' })).expectExact(WaitBeforeReconnect.make())
+      expect(s.model).toMatchObject({ streamFailures: 3, connectionError: 'Third drop.' })
+      expect(s.subscriptions).toEqual(['device-panel-state-2'])
+      s.resolve(WaitBeforeReconnect, DevicePanelMessage.ReconnectWatch())
+      expect(s.subscriptions).toEqual(['device-panel-state-3'])
+      s.subscription('device-panel-state-3', pushed('device-panel-state-3', readyState({ revision: 4 })))
+      expect(s.model).toMatchObject({ streamFailures: 0, connectionError: null, state: { revision: 4 } })
+    }),
+  )
+
   it.effect('reconnects after a state stream failure with the last state still in place', () =>
     Effect.gen(function* () {
       const s = yield* mounted()

@@ -533,6 +533,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
     const nodePath = options.nodePath ?? process.execPath
     const runtimesRef = yield* SynchronizedRef.make(new Map<string, DeviceRuntime>())
     const hingeRequestSequence = yield* Ref.make(1)
+    const xcodeAvailableRef = yield* Ref.make(false)
 
     const hubEntry = (): Effect.Effect<string | null, DeviceCockpitOperationError> =>
       options.hubEntryPath === undefined ? Effect.succeed(null) : options.hubEntryPath()
@@ -1257,6 +1258,9 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
           listIncomplete: false,
         }
       }
+      if (yield* Ref.get(xcodeAvailableRef)) {
+        return { available: true, reason: null, listIncomplete: false }
+      }
       const developerDir = yield* runner.run('xcode-select', ['-p'], { timeoutMs: DETAIL_COMMAND_TIMEOUT_MS }).pipe(
         Effect.as(true),
         Effect.catch(() => Effect.succeed(false)),
@@ -1279,6 +1283,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
           listIncomplete: false,
         }
       }
+      yield* Ref.set(xcodeAvailableRef, true)
       return { available: true, reason: null, listIncomplete: false }
     })
 

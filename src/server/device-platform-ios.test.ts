@@ -197,6 +197,11 @@ describe('DevicePlatformIos', () => {
           expect(yield* platform.availability).toEqual({ available: true, reason: null, listIncomplete: false })
           expect(commands()).toContainEqual(expect.objectContaining({ command: 'xcode-select', args: ['-p'] }))
           expect(xcrunArgs(commands())).toContainEqual(['--find', 'simctl'])
+          const afterSuccess = commands().length
+          setBehavior([{ match: ['-p'], exitCode: 1, stderr: 'No developer tools' }])
+          expect(yield* platform.availability).toEqual({ available: true, reason: null, listIncomplete: false })
+          expect(commands()).toHaveLength(afterSuccess)
+          setBehavior([])
           const linux = yield* makeDevicePlatformIos(createLoopbackHub(hub.baseUrl), { platform: 'linux', env: { PATH: binDir } })
           expect(yield* linux.availability).toEqual({
             available: false,
@@ -210,8 +215,9 @@ describe('DevicePlatformIos', () => {
             listIncomplete: false,
           })
           setBehavior([{ match: ['-p'], exitCode: 1, stderr: 'No developer tools' }])
+          const missingTools = yield* makeDevicePlatformIos(createLoopbackHub(hub.baseUrl), { platform: 'darwin', env: { PATH: binDir } })
           const beforeMissingTools = commands().length
-          expect(yield* platform.availability).toEqual({
+          expect(yield* missingTools.availability).toEqual({
             available: false,
             reason: 'Xcode command line tools were not found.',
             listIncomplete: false,
@@ -220,8 +226,9 @@ describe('DevicePlatformIos', () => {
           expect(afterMissingTools.some(entry => entry.command === 'xcode-select')).toBe(true)
           expect(afterMissingTools.some(entry => entry.command === 'xcrun')).toBe(false)
           setBehavior([{ match: ['--find', 'simctl'], exitCode: 1, stderr: 'Xcode is required' }])
+          const noXcode = yield* makeDevicePlatformIos(createLoopbackHub(hub.baseUrl), { platform: 'darwin', env: { PATH: binDir } })
           const beforeNoXcode = commands().length
-          expect(yield* platform.availability).toEqual({
+          expect(yield* noXcode.availability).toEqual({
             available: false,
             reason: 'Xcode was not found. Install Xcode to use iOS Simulators.',
             listIncomplete: false,
