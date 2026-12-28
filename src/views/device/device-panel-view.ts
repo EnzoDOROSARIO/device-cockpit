@@ -23,7 +23,6 @@ import {
 } from './device-list.ts'
 import type { DeviceTarget } from './device-list.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
-import { emitDeviceFloatingRequest } from './device-floating-requests.ts'
 import { DeviceSetup } from './device-setup-slot.ts'
 import { DeviceWorkspace } from './device-workspace.ts'
 
@@ -582,7 +581,6 @@ export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanel
   if (state.service.state !== 'disabled' && view.target !== null) {
     const snapshot = targetSnapshot(state, view.threadId, view.target)
     if (snapshot.session !== undefined && snapshot.device !== undefined) {
-      emitDeviceFloatingRequest({ _tag: 'docked', threadId: view.threadId, platform: snapshot.device.platform, deviceId: snapshot.device.id })
       return h.main
         .attr('data-device-cockpit', 'device')
         .attr('data-device-target', snapshot.device.id)

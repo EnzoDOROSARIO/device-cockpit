@@ -13,6 +13,7 @@ import { asDeviceId, DeviceId, DevicePlatform } from '../../domain/device-values
 import { openDevice, refreshDeviceState, shutdownDevice, deviceStateChanges } from '../queries/device-cockpit.ts'
 import { isStoppable, runningNonPhysical, stoppingKey, targetSnapshot, targetStopped } from './device-list.ts'
 import type { DeviceTarget } from './device-list.ts'
+import { emitDeviceFloatingRequest } from './device-floating-requests.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
 import { DEVICE_RECONNECT_DELAY_MS } from './device-reconnect.ts'
 import { DevicePanelView } from './device-panel-view.ts'
@@ -163,6 +164,17 @@ export class RestoreFocusBeforeClose extends Command.Service<RestoreFocusBeforeC
   )
 }
 
+export class DockFloatingDevice extends Command.Service<DockFloatingDevice>()(`${deviceCockpitPluginId}/DockFloatingDevice`, {
+  args: { threadId: Schema.NonEmptyString, platform: DevicePlatform, deviceId: Schema.String },
+  success: DevicePanelMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.succeed(({ threadId, platform, deviceId }) =>
+      Effect.sync(() => emitDeviceFloatingRequest({ _tag: 'docked', threadId, platform, deviceId })).pipe(Effect.as(DevicePanelMessage.Docked())),
+    ),
+  )
+}
+
 export const PANEL_RECONNECT_DELAY_MS = DEVICE_RECONNECT_DELAY_MS
 
 export class WaitBeforeReconnect extends Command.Service<WaitBeforeReconnect>()(`${deviceCockpitPluginId}/WaitBeforePanelReconnect`, {
@@ -198,6 +210,7 @@ export const DevicePanelModel = Schema.Struct({
   closing: Schema.Boolean,
   deviceName: Schema.String,
   announcedTitle: Schema.String,
+  dockedDevice: Schema.NullOr(Schema.String),
 })
 export type DevicePanelModel = typeof DevicePanelModel.Type
 
@@ -225,6 +238,7 @@ const initialModel: DevicePanelModel = {
   closing: false,
   deviceName: '',
   announcedTitle: '',
+  dockedDevice: null,
 }
 
 const targetOf = (model: DevicePanelModel): DeviceTarget | null =>
@@ -235,17 +249,19 @@ interface IncomingEffects {
   readonly title: string | null
   readonly close: boolean
   readonly refresh: boolean
+  readonly dock: { readonly threadId: string; readonly platform: DevicePlatform; readonly deviceId: DeviceId } | null
 }
 
 const reduceIncomingState = (model: DevicePanelModel, incoming: DeviceCockpitState, allowAutoRefresh: boolean): IncomingEffects => {
   if (model.state !== null && incoming.revision <= model.state.revision) {
-    return { model, title: null, close: false, refresh: false }
+    return { model, title: null, close: false, refresh: false, dock: null }
   }
   const previous = model.state
   const target = targetOf(model)
   const threadId = model.threadId
   let next: DevicePanelModel = { ...model, state: incoming, connectionError: null }
   let close = false
+  let dock: IncomingEffects['dock'] = null
   if (target !== null && threadId !== null) {
     const snapshot = targetSnapshot(incoming, threadId, target, model.targetDeviceId)
     const stopped = targetStopped({
@@ -262,6 +278,18 @@ const reduceIncomingState = (model: DevicePanelModel, incoming: DeviceCockpitSta
       closing: close ? true : model.closing,
       deviceName: snapshot.device?.name ?? model.deviceName,
     }
+    const session = snapshot.session
+    const device = snapshot.device
+    if (!close && incoming.service.state === 'ready' && session !== undefined && device !== undefined) {
+      const deviceId = session.openedAs ?? session.deviceId
+      const key = `${device.platform}:${deviceId}`
+      if (next.dockedDevice !== key) {
+        next = { ...next, dockedDevice: key }
+        dock = { threadId, platform: device.platform, deviceId }
+      }
+    } else if (next.dockedDevice !== null) {
+      next = { ...next, dockedDevice: null }
+    }
   }
   const becameIdle = incoming.service.state === 'idle' && (previous === null || previous.service.state !== 'idle')
   const refresh = allowAutoRefresh && becameIdle && !model.refreshing && !close
@@ -273,7 +301,7 @@ const reduceIncomingState = (model: DevicePanelModel, incoming: DeviceCockpitSta
     title = next.deviceName
     next = { ...next, announcedTitle: next.deviceName }
   }
-  return { model: next, title, close, refresh }
+  return { model: next, title, close, refresh, dock }
 }
 
 const DevicePanelDef = Html.component({
@@ -330,7 +358,11 @@ export const DevicePanelNoDeps = DevicePanelDef.make({
     StateReceived: ($, { state }) => {
       const reduced = reduceIncomingState($.model, state, true)
       const events = reduced.title === null ? [] : [IslandEvents.TitleChanged({ title: reduced.title })]
-      const commands = [...(reduced.close ? [RestoreFocusBeforeClose.make()] : []), ...(reduced.refresh ? [RefreshDeviceState.make()] : [])]
+      const commands = [
+        ...(reduced.close ? [RestoreFocusBeforeClose.make()] : []),
+        ...(reduced.refresh ? [RefreshDeviceState.make()] : []),
+        ...(reduced.dock === null ? [] : [DockFloatingDevice.make(reduced.dock)]),
+      ]
       return $.set({ ...reduced.model, connectionError: null, streamFailures: 0 })
         .emit(...events)
         .run(...commands)
@@ -357,13 +389,18 @@ export const DevicePanelNoDeps = DevicePanelDef.make({
         streamFailures: 0,
         refreshing: false,
         watchEpoch: $.model.watchEpoch + 1,
+        dockedDevice: null,
       }),
     ClickedRefresh: $ => ($.model.refreshing ? $.evolve({}) : $.evolve({ refreshing: true }).run(RefreshDeviceState.make())),
     Refreshed: ($, { state }) => {
       const current: DevicePanelModel = { ...$.model, refreshing: false, connectionError: null }
       const reduced = reduceIncomingState(current, state, false)
       const events = reduced.title === null ? [] : [IslandEvents.TitleChanged({ title: reduced.title })]
-      const commands = [...(reduced.close ? [RestoreFocusBeforeClose.make()] : []), ...(reduced.refresh ? [RefreshDeviceState.make()] : [])]
+      const commands = [
+        ...(reduced.close ? [RestoreFocusBeforeClose.make()] : []),
+        ...(reduced.refresh ? [RefreshDeviceState.make()] : []),
+        ...(reduced.dock === null ? [] : [DockFloatingDevice.make(reduced.dock)]),
+      ]
       return $.set({ ...reduced.model, refreshing: false, connectionError: null })
         .emit(...events)
         .run(...commands)
@@ -434,6 +471,7 @@ export const DevicePanelNoDeps = DevicePanelDef.make({
         stopError: $.model.stopError ?? message,
       })
     },
+    Docked: $ => $.evolve({}),
     DismissedOperationError: $ => $.evolve({ operationError: null }),
     DismissedStopError: $ => $.evolve({ stopError: null }),
     DismissedWarning: ($, { signature }) => $.evolve({ dismissedWarning: signature, warningDetailsOpen: false }),

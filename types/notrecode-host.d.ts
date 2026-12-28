@@ -131,7 +131,6 @@ declare module '@notrecode/kernel/contribution' {
   }
   export const contributeEach: (each: EachContribution) => EachContribution
 
-  /** Typed contribution builders (`contribute` in `contribution.ts`): the `impl` and `finalize` phases this plugin contributes. */
   export const contribute: <I, O, E, K extends Kind>(
     operation: OperationDef<I, O, E, K>,
   ) => {

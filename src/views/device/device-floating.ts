@@ -458,7 +458,8 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
       if (!autoShowFloating || !floatingPageAllowsAutoShow(pageWidthNow())) {
         return $.set(cleared)
       }
-      const candidates = liveSessions(sessions, model)
+      const stillWaiting = new Set(model.settingsSessions.map(sessionIdentity))
+      const candidates = liveSessions(sessions, model).filter(session => stillWaiting.has(sessionIdentity(session)))
       const newest = [...candidates].sort((left, right) => left.openedAt - right.openedAt).at(-1)
       if (newest === undefined || model.memory.dismissed.includes(deviceAutoShowKey(newest))) {
         return $.set(cleared)
@@ -596,10 +597,15 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
     },
     DockedRequested: ($, { platform, deviceId }) => {
       const model = $.model
-      if (model.active === null || model.active.key !== deviceAutoShowKey({ platform, deviceId })) {
+      const key = deviceAutoShowKey({ platform, deviceId })
+      const settingsSessions = model.settingsSessions.filter(session => deviceAutoShowKey(session) !== key)
+      const retrySettings = model.retrySettings.filter(session => deviceAutoShowKey(session) !== key)
+      const activeMatches = model.active !== null && model.active.key === key
+      if (!activeMatches && settingsSessions.length === model.settingsSessions.length && retrySettings.length === model.retrySettings.length) {
         return $.evolve({})
       }
-      const next = clearActive(model)
+      const base = activeMatches ? clearActive(model) : model
+      const next = { ...base, settingsSessions, retrySettings }
       persist(next)
       return $.set(next)
     },

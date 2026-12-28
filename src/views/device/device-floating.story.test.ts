@@ -162,6 +162,41 @@ describe('DeviceFloating story', () => {
     }),
   )
 
+  it.effect('drops a docked device while settings are loading and removes it from pending and retry sessions', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-16'
+      const s = yield* configured(threadId)
+      const base = yield* fake.state
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: base }))
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const fresh = yield* fake.state
+      const phone = threadSession(fresh, threadId, 'fake-ios-phone')
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: fresh }))
+      expect(s.model.pendingSettingsRequest).toBe(1)
+      expect(s.model.settingsSessions).toEqual([phone])
+      s.keepPending(ReadFloatingSettings)
+      s.send(DeviceFloatingMessage.DockedRequested({ platform: 'ios', deviceId: 'fake-ios-phone' }))
+      expect(s.model.settingsSessions).toEqual([])
+      s.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 1, sessions: [phone], autoShowFloating: true }))
+      expect(s.model.active).toBeNull()
+      expect(s.model.pendingSettingsRequest).toBeNull()
+
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-tablet'), openedBy: 'agent' })
+      const second = yield* fake.state
+      const tablet = threadSession(second, threadId, 'fake-ios-tablet')
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: second }))
+      expect(s.model.pendingSettingsRequest).toBe(2)
+      s.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsFailed({ requestId: 2 }))
+      expect(s.model.retrySettings).toEqual([tablet])
+      s.send(DeviceFloatingMessage.DockedRequested({ platform: 'ios', deviceId: 'fake-ios-tablet' }))
+      expect(s.model.retrySettings).toEqual([])
+      expect(s.model.active).toBeNull()
+    }),
+  )
+
   it.effect('does not show a device that ended before the settings read answers', () =>
     Effect.gen(function* () {
       resetDeviceFloatingStores()

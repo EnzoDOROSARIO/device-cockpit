@@ -30,6 +30,7 @@ export const DevicePanelMessage = UiSchema.TaggedEnum({
   FailedStop: { platform: DevicePlatformSchema, deviceId: DeviceId, message: Schema.String },
   DismissedOperationError: {},
   DismissedStopError: {},
+  Docked: {},
   DismissedWarning: { signature: Schema.String },
   ToggledWarningDetails: {},
   RequestedClosePanel: {},

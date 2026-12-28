@@ -8,6 +8,7 @@ import type { DeviceId } from '../../domain/device-values.ts'
 import { androidAvd, iosPhone, iosTablet, pickerParams, readyState, sessionOf, targetParams } from '../testing/device-fixtures.ts'
 import {
   DevicePanel,
+  DockFloatingDevice,
   OpenPanelDevice,
   ReadPanelConfig,
   RefreshDeviceState,
@@ -227,7 +228,10 @@ describe('DevicePanel scene', () => {
         revision: 1,
         sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
       })
-      s.subscription('device-panel-state', pushed(open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.subscription('device-panel-state', pushed(open))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'ios', deviceId: iosPhone }))
+      s.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
       s.expect(Locator.attr('data-device-screen')).toExist()
       s.expect(Locator.attr('data-device-screen-slot')).toBeAbsent()
       s.expect(Locator.attr('data-device-rail-slot')).toBeAbsent()
@@ -275,7 +279,10 @@ describe('DevicePanel scene', () => {
         revision: 1,
         sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
       })
-      s.subscription('device-panel-state', pushed(open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.subscription('device-panel-state', pushed(open))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'ios', deviceId: iosPhone }))
+      s.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
       s.childEmit(DeviceWorkspace, 'fake-ios-phone', DeviceWorkspaceEvents.ClosePanelRequested()).expectExact(RestoreFocusBeforeClose.make())
       s.keepPending(RestoreFocusBeforeClose)
         .childEmit(DeviceWorkspace, 'fake-ios-phone', DeviceWorkspaceEvents.ClosePanelRequested())
@@ -293,7 +300,10 @@ describe('DevicePanel scene', () => {
         revision: 1,
         sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
       })
-      s.subscription('device-panel-state', pushed(open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.subscription('device-panel-state', pushed(open))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'ios', deviceId: iosPhone }))
+      s.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
       const stopped = readyState({
         revision: 2,
         devices: readyState().devices.map(device => (device.id === iosPhone ? { ...device, booted: false } : device)),
@@ -313,7 +323,10 @@ describe('DevicePanel scene', () => {
         revision: 1,
         sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
       })
-      s.subscription('device-panel-state', pushed(open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.subscription('device-panel-state', pushed(open))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'ios', deviceId: iosPhone }))
+      s.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
       s.subscription('device-panel-state', DevicePanelMessage.StateStreamFailed({ message: 'First drop.' })).expectExact(WaitBeforeReconnect.make())
       s.resolve(WaitBeforeReconnect, DevicePanelMessage.ReconnectWatch())
       s.expect(Locator.attr('data-device-screen')).toExist()
@@ -343,7 +356,10 @@ describe('DevicePanel scene', () => {
         revision: 1,
         sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
       })
-      s.subscription('device-panel-state', pushed(open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.subscription('device-panel-state', pushed(open))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'ios', deviceId: iosPhone }))
+      s.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
       s.expect(Locator.attr('data-device-screen')).toExist()
       s.subscription('device-panel-state', DevicePanelMessage.StateStreamFailed({ message: 'The connection dropped.' })).expectExact(WaitBeforeReconnect.make())
       s.expect(Locator.attr('data-device-screen')).toExist()

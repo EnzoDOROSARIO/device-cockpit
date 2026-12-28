@@ -9,6 +9,7 @@ import { asDeviceId } from '../../domain/device-values.ts'
 import { androidAvd, androidPhone, iosPhone, iosTablet, pickerParams, readyState, sessionOf, targetParams } from '../testing/device-fixtures.ts'
 import {
   DevicePanel,
+  DockFloatingDevice,
   OpenPanelDevice,
   ReadPanelConfig,
   RefreshDeviceState,
@@ -248,9 +249,13 @@ describe('DevicePanel story', () => {
         revision: 1,
         sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
       })
-      s.subscription('device-panel-state', pushed('device-panel-state', withSession)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.subscription('device-panel-state', pushed('device-panel-state', withSession))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'ios', deviceId: iosPhone }))
+      s.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
       expect(s.model).toMatchObject({ deviceName: 'Fake iPhone 17', announcedTitle: 'Fake iPhone 17', targetHadSession: true })
       s.subscription('device-panel-state', pushed('device-panel-state', { ...withSession, revision: 2 }))
+      expect(s.pending).toEqual([])
       expect(s.current.emitted).toEqual([])
 
       const picker = yield* mounted()
@@ -266,7 +271,10 @@ describe('DevicePanel story', () => {
         revision: 1,
         sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
       })
-      s.subscription('device-panel-state', pushed('device-panel-state', open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.subscription('device-panel-state', pushed('device-panel-state', open))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'ios', deviceId: iosPhone }))
+      s.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
       s.send(DevicePanelMessage.RequestedClosePanel()).expectExact(RestoreFocusBeforeClose.make())
       expect(s.model.closing).toBe(true)
       expect(s.model.state?.sessions).toHaveLength(1)
@@ -285,12 +293,53 @@ describe('DevicePanel story', () => {
       expect(s.pending).toHaveLength(0)
 
       const poweredOff = yield* mounted(targetParams('thread-1', 'ios', iosPhone))
-      poweredOff.subscription('device-panel-state', pushed('device-panel-state', open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      poweredOff
+        .subscription('device-panel-state', pushed('device-panel-state', open))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'ios', deviceId: iosPhone }))
+      poweredOff.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
       poweredOff.subscription('device-panel-state', pushed('device-panel-state', stopped)).expectExact(RestoreFocusBeforeClose.make())
       poweredOff.keepPending(RestoreFocusBeforeClose).send(DevicePanelMessage.RequestedClosePanel()).expectExact(RestoreFocusBeforeClose.make())
       poweredOff
         .resolve(RestoreFocusBeforeClose, DevicePanelMessage.PanelCloseReady())
         .emitted(IslandEvents.RunCommand({ command: 'tab.close', input: { panel: 'p17' } }))
+    }),
+  )
+
+  it.effect('asks once to dock each shown device and sends the device it was opened as', () =>
+    Effect.gen(function* () {
+      const s = yield* mounted(targetParams('thread-1', 'android', androidAvd))
+      const emulator = readyState({
+        revision: 1,
+        devices: readyState().devices.map(device =>
+          device.platform === 'android' && !device.physical ? { ...device, id: asDeviceId('emulator-5554'), booted: true } : device,
+        ),
+        sessions: [
+          sessionOf({
+            threadId: 'thread-1',
+            deviceId: asDeviceId('emulator-5554'),
+            platform: 'android',
+            openedAs: androidAvd,
+          }),
+        ],
+      })
+      s.subscription('device-panel-state', pushed('device-panel-state', emulator))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake Pixel AVD' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'android', deviceId: androidAvd }))
+      s.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
+      s.subscription('device-panel-state', pushed('device-panel-state', { ...emulator, revision: 2 }))
+      expect(s.pending).toEqual([])
+      expect(s.current.emitted).toEqual([])
+
+      s.send(DevicePanelMessage.CompletedReadPanelParams({ params: targetParams('thread-1', 'ios', iosTablet), instance: 'p17' }))
+      const other = readyState({
+        revision: 3,
+        sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosTablet, platform: 'ios' })],
+      })
+      s.subscription('device-panel-state', pushed('device-panel-state', other))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake iPad mini' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'ios', deviceId: iosTablet }))
+      s.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
     }),
   )
 
@@ -301,7 +350,10 @@ describe('DevicePanel story', () => {
         revision: 1,
         sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
       })
-      s.subscription('device-panel-state', pushed('device-panel-state', open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+      s.subscription('device-panel-state', pushed('device-panel-state', open))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'ios', deviceId: iosPhone }))
+      s.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
       const stopped = readyState({
         revision: 2,
         devices: readyState().devices.map(device => (device.id === iosPhone ? { ...device, booted: false } : device)),
@@ -329,7 +381,11 @@ describe('DevicePanel story', () => {
           }),
         ],
       })
-      fallback.subscription('device-panel-state', pushed('device-panel-state', runningEmulator)).emitted(IslandEvents.TitleChanged({ title: 'Fake Pixel AVD' }))
+      fallback
+        .subscription('device-panel-state', pushed('device-panel-state', runningEmulator))
+        .emitted(IslandEvents.TitleChanged({ title: 'Fake Pixel AVD' }))
+        .expectExact(DockFloatingDevice.make({ threadId: 'thread-1', platform: 'android', deviceId: androidAvd }))
+      fallback.resolve(DockFloatingDevice, DevicePanelMessage.Docked())
       const ended = { ...runningEmulator, revision: 2, sessions: [] }
       fallback.subscription('device-panel-state', pushed('device-panel-state', ended))
       expect(fallback.pending).toHaveLength(0)
