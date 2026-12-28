@@ -85,12 +85,12 @@ export interface FakeDeviceServiceShape extends DeviceServiceShape {
 }
 
 const fakeIosInventory = [
-  { id: 'fake-ios-phone', name: 'Fake iPhone 17', version: 'Fake iOS 1.0', booted: true },
-  { id: 'fake-ios-tablet', name: 'Fake iPad mini', version: 'Fake iOS 1.0', booted: false },
-  { id: 'fake-ios-duo', name: 'Fake iPhone Duo', version: 'Fake iOS 1.0', booted: false },
+  { id: 'fake-ios-phone', name: 'Demo iPhone 1', version: 'Fake iOS 1.0', booted: true },
+  { id: 'fake-ios-tablet', name: 'Demo iPad 1', version: 'Fake iOS 1.0', booted: false },
+  { id: 'fake-ios-duo', name: 'Demo iPhone Duo', version: 'Fake iOS 1.0', booted: false },
 ] as const
 
-const fakeAndroidAvdName = 'Fake Pixel AVD'
+const fakeAndroidAvdName = 'Demo Pixel AVD'
 const fakeAndroidSerial = 'emulator-5554'
 const fakeAndroidDeviceId = 'FAKE-ANDROID-PHONE-01'
 const fakeAndroidVersion = 'Fake Android 1.0'
@@ -117,7 +117,7 @@ const androidEmulatorDevice = (booted: boolean): Device => ({
 const androidPhysicalDevice: Device = {
   id: asDeviceId(fakeAndroidDeviceId),
   platform: 'android',
-  name: 'Fake Android Phone',
+  name: 'Demo Android Phone',
   version: fakeAndroidVersion,
   booted: true,
   physical: true,
@@ -160,8 +160,8 @@ const initialDetail = (device: Device): DeviceDetail => ({
   orientation: 'portrait',
   location: null,
   fold: {
-    shape: device.name === 'Fake iPhone Duo' ? 'open' : null,
-    stance: device.name === 'Fake iPhone Duo' ? 'laptop' : null,
+    shape: device.name === 'Demo iPhone Duo' ? 'open' : null,
+    stance: device.name === 'Demo iPhone Duo' ? 'laptop' : null,
     posture: device.name === fakeAndroidAvdName ? 'open' : null,
   },
 })
@@ -468,7 +468,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
             const startedDevice = yield* startInventoryDevice(device)
             yield* appendEvent(deviceKey(startedDevice), `Started ${startedDevice.name}`)
             return startedDevice
-          }).pipe(Effect.ensuring(clearStarting().pipe(Effect.ignore)))
+          }).pipe(Effect.onError(() => clearStarting().pipe(Effect.ignore)))
           current = started
           if (started.id !== device.id) {
             openedAs ??= device.id
@@ -821,6 +821,12 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
                       yield* Queue.end(queue)
                       return
                     }
+                    const viewer = (yield* Ref.get(viewersRef)).get(record.viewerId)
+                    if (viewer === undefined || viewer.ended) {
+                      yield* Queue.offer(queue, encodeLiveFrame({ _tag: 'end', flags: 0, timestamp, reason: 'viewer-ended' }))
+                      yield* Queue.end(queue)
+                      return
+                    }
                     const latestState = yield* SubscriptionRef.get(stateRef)
                     if (!latestState.sessions.some(session => session.threadId === record.threadId && session.deviceId === record.deviceId)) {
                       yield* Queue.offer(queue, encodeLiveFrame({ _tag: 'end', flags: 0, timestamp, reason: 'device-closed' }))
@@ -942,7 +948,10 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         if (previous.agentAccess && !next.agentAccess) {
           yield* agentCommands.endAll
         }
-        if (Object.values(next.projectAgentAccess).some(allowed => !allowed)) {
+        const newlyRefusedProject = Object.entries(next.projectAgentAccess).some(
+          ([project, allowed]) => allowed === false && previous.projectAgentAccess[project] !== false,
+        )
+        if (newlyRefusedProject) {
           yield* agentCommands.endAll
         }
         if (!published) {

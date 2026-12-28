@@ -78,7 +78,7 @@ describe('layers', () => {
 })
 
 describe('tests and references', () => {
-  const everything = sourceFiles('{src,scripts,test,types}/**/*.ts')
+  const everything = [...sourceFiles('fake-device-cockpit.plugin.ts'), ...sourceFiles('{src,scripts,test,types}/**/*.ts')]
 
   it('imports nothing from repos/: the vendored sources are reference only, the code imports the installed packages', () => {
     expect(violations(everything, imported => !imported.includes('repos/'))).toEqual([])

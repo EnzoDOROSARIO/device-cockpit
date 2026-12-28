@@ -1,7 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Duration, Effect, Fiber, Ref, Stream } from 'effect'
+import { Deferred, Duration, Effect, Fiber, Ref, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { LIVE_STREAM_MAX_MS, LIVE_TICKET_TTL_MS, decodeLiveFrameChunk } from '../domain/device-live.ts'
+import type { DeviceCockpitState } from '../domain/device-state.ts'
 import { asDeviceId } from '../domain/device-values.ts'
 import { DeviceToolFailureCodeValues } from '../domain/device-tools.ts'
 import { FAKE_LIVE_FRAME_INTERVAL_MS, FAKE_LIVE_HEIGHT, FAKE_LIVE_WIDTH, fakeLiveJpegFixture } from './fake-live-fixture.ts'
@@ -20,7 +21,7 @@ const codeOf = (value: unknown): string | undefined =>
 const thread = 'thread-1'
 const iosPhone = asDeviceId('fake-ios-phone')
 const iosTablet = asDeviceId('fake-ios-tablet')
-const androidAvd = asDeviceId('Fake Pixel AVD')
+const androidAvd = asDeviceId('Demo Pixel AVD')
 
 const enabledService = () =>
   Effect.gen(function* () {
@@ -125,7 +126,7 @@ describe('FakeDeviceService', () => {
       const opening = yield* Effect.forkChild(service.open({ threadId: thread, deviceId: androidAvd, platform: 'android', openedBy: 'person' }))
       yield* TestClock.adjust(Duration.millis(100))
       const starting = (yield* service.state).starting
-      expect(starting).toEqual([{ threadId: thread, deviceId: androidAvd, platform: 'android', name: 'Fake Pixel AVD' }])
+      expect(starting).toEqual([{ threadId: thread, deviceId: androidAvd, platform: 'android', name: 'Demo Pixel AVD' }])
       yield* TestClock.adjust(Duration.millis(5000))
       const session = yield* Fiber.join(opening)
       expect(session.deviceId).toBe('emulator-5554')
@@ -150,6 +151,34 @@ describe('FakeDeviceService', () => {
       const state = yield* service.state
       expect(state.starting).toEqual([])
       expect(state.sessions).toEqual([])
+    }),
+  )
+
+  it.effect('publishes no state without the device between starting and opening on a successful start', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      yield* service.setStartBehavior({ delayMs: 1000 })
+      const seen = yield* Ref.make<ReadonlyArray<DeviceCockpitState>>([])
+      const watcher = yield* Effect.forkChild(Stream.runForEach(service.watchState, state => Ref.update(seen, states => [...states, state])))
+      yield* Effect.yieldNow
+      const opening = yield* Effect.forkChild(service.open({ threadId: thread, deviceId: iosTablet, platform: 'ios', openedBy: 'person' }))
+      yield* TestClock.adjust(Duration.millis(100))
+      yield* TestClock.adjust(Duration.millis(1000))
+      yield* Fiber.join(opening)
+      yield* Effect.yieldNow
+      yield* Fiber.interrupt(watcher)
+      const states = yield* Ref.get(seen)
+      const firstStarting = states.findIndex(state => state.starting.some(entry => entry.deviceId === iosTablet))
+      const firstOpen = states.findIndex(state => state.sessions.some(session => session.deviceId === iosTablet))
+      expect(firstStarting).toBeGreaterThanOrEqual(0)
+      expect(firstOpen).toBeGreaterThan(firstStarting)
+      const between = states.slice(firstStarting, firstOpen + 1)
+      expect(
+        between.every(state => state.starting.some(entry => entry.deviceId === iosTablet) || state.sessions.some(session => session.deviceId === iosTablet)),
+      ).toBe(true)
+      const final = states[firstOpen]
+      expect(final?.starting).toEqual([])
+      expect(final?.sessions.some(session => session.deviceId === iosTablet)).toBe(true)
     }),
   )
 
@@ -512,6 +541,30 @@ describe('FakeDeviceService', () => {
     }),
   )
 
+  it.effect('ends an old live stream when its viewer ends and the session reopens before the next frame', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      yield* openIos(service)
+      const ticket = yield* service.liveTicket({ threadId: thread, deviceId: iosPhone, media: 'h264' })
+      const firstFrame = yield* Deferred.make<void>()
+      const collecting = yield* Effect.forkChild(
+        Stream.runCollect(
+          service.liveVideo(ticket.ticket).pipe(
+            Stream.tap(() => Deferred.succeed(firstFrame, undefined).pipe(Effect.asVoid)),
+            Stream.take(2),
+          ),
+        ),
+      )
+      yield* Deferred.await(firstFrame)
+      yield* service.close({ threadId: thread, deviceId: iosPhone })
+      yield* openIos(service)
+      yield* TestClock.adjust(Duration.millis(FAKE_LIVE_FRAME_INTERVAL_MS + 1))
+      const frames = framesOf(Array.from(yield* Fiber.join(collecting)))
+      expect(frames.map(frame => frame._tag)).toEqual(['screen', 'end'])
+      expect(frames[1]).toMatchObject({ reason: 'viewer-ended' })
+    }),
+  )
+
   it.effect('ends viewers of a plain close and refuses input when the session is gone', () =>
     Effect.gen(function* () {
       const service = yield* enabledService()
@@ -544,12 +597,14 @@ describe('FakeDeviceService', () => {
     }),
   )
 
-  it.effect('ends all agent commands when a saved project choice refuses that project', () =>
+  it.effect('ends agent commands only when a saved project choice newly refuses that project', () =>
     Effect.gen(function* () {
       const service = yield* enabledService()
-      yield* service.saveSettings({ agentAccess: true })
+      yield* service.saveSettings({ agentAccess: true, projectAgentAccess: { '/work/a': false } })
       const command = yield* service.agentCommands.create({ threadId: thread, deviceId: iosPhone, platform: 'ios' })
-      yield* service.saveSettings({ projectAgentAccess: { '/work/a': false } })
+      yield* service.saveSettings({ autoShowFloating: false })
+      expect(yield* service.agentCommands.ended).toEqual([])
+      yield* service.saveSettings({ projectAgentAccess: { '/work/a': false, '/work/b': false } })
       expect((yield* service.agentCommands.ended).at(-1)).toMatchObject({ command: command.command, reason: 'all' })
     }),
   )
