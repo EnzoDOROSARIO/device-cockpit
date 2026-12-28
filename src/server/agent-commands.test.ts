@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Ref, Schema } from 'effect'
-import { agentSessionName } from '../domain/agent-launch.ts'
+import { agentDeviceVersion, agentSessionName } from '../domain/agent-launch.ts'
 import { agentIosHelperArtifact } from '../domain/agent-ios-helper.ts'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
 import { agentIosHelperRetryAdvice, generateAgentIosHelperGuard, nodeOptionsWithIosHelperGuard } from './agent-ios-helper-guard.ts'
@@ -298,6 +298,114 @@ describe('real AgentCommands', () => {
         expect(existsSync(join(dirname(configReplaced.command), 'config.json'))).toBe(true)
         expect(existsSync(marker)).toBe(false)
         expect(readLog(logPath).filter(entry => entry.kind === 'devices')).toHaveLength(1)
+      }),
+    ),
+  )
+
+  it.effect('rewrites the config of a reused binding from the checked daemon', () =>
+    withDir((dir, logPath, daemon) =>
+      Effect.gen(function* () {
+        const options = optionsFor({ dir, logPath, daemon })
+        const commands = yield* makeAgentCommands(makeNodeCommandHost({ env: options.env }), options)
+        const first = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        const configPath = join(dirname(first.command), 'config.json')
+        writeFileSync(configPath, JSON.stringify({ daemonBaseUrl: 'http://127.0.0.1:9', daemonAuthToken: 'stale-token', stateDir: '/old/state' }), {
+          mode: 0o600,
+        })
+        const rpcBefore = daemon.calls.filter(call => call.url === '/rpc').length
+        const again = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        expect(again).toEqual(first)
+        const ConfigSchema = Schema.Struct({
+          daemonBaseUrl: Schema.String,
+          daemonAuthToken: Schema.String,
+          stateDir: Schema.String,
+        })
+        const config = Schema.decodeUnknownSync(Schema.fromJsonString(ConfigSchema))(readFileSync(configPath, 'utf8'))
+        expect(config.daemonBaseUrl).toBe(`http://127.0.0.1:${daemon.port}`)
+        expect(config.daemonAuthToken).toBe('secret-token-123')
+        expect(config.stateDir).toBe(join(dir, 'agent', 'agent-device'))
+        expect(readLog(logPath).filter(entry => entry.kind === 'devices')).toHaveLength(1)
+        expect(daemon.calls.filter(call => call.url === '/rpc')).toHaveLength(rpcBefore)
+      }),
+    ),
+  )
+
+  it.effect('keeps the previous binding and its files when a reopen fails to prepare a daemon', () =>
+    withDir((dir, logPath, daemon) =>
+      Effect.gen(function* () {
+        const options = optionsFor({ dir, logPath, daemon })
+        const baseHost = makeNodeCommandHost({ env: options.env })
+        let failStart = false
+        const host = {
+          ...baseHost,
+          run: (request: Parameters<typeof baseHost.run>[0]) =>
+            failStart ? Effect.succeed({ exitCode: null, timedOut: true, spawnError: null } as const) : baseHost.run(request),
+        }
+        const commands = yield* makeAgentCommands(host, options)
+        const first = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        const marker = join(dirname(first.command), 'marker.txt')
+        writeFileSync(marker, 'keep')
+        const configPath = join(dirname(first.command), 'config.json')
+        const configBefore = readFileSync(configPath, 'utf8')
+        writeFileSync(join(dir, 'agent', 'agent-device', 'daemon.json'), JSON.stringify({ pid: 999_999, httpPort: 9, token: 'x', version: '0.21.0' }))
+        failStart = true
+        const error = yield* Effect.flip(commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' }))
+        expect(error.message).toContain('did not start in time')
+        expect(yield* commands.active).toEqual([first])
+        expect(existsSync(first.command)).toBe(true)
+        expect(existsSync(marker)).toBe(true)
+        expect(readFileSync(configPath, 'utf8')).toBe(configBefore)
+      }),
+    ),
+  )
+
+  it.effect('accepts a daemon whose registration has no version when its health answer has the right one', () =>
+    withDir((dir, logPath, daemon) =>
+      Effect.gen(function* () {
+        const options = optionsFor({ dir, logPath, daemon })
+        const commands = yield* makeAgentCommands(makeNodeCommandHost({ env: options.env }), options)
+        const first = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        const daemonJson = join(dir, 'agent', 'agent-device', 'daemon.json')
+        writeFileSync(daemonJson, JSON.stringify({ pid: process.pid, httpPort: daemon.port, token: 'secret-token-123' }))
+        const marker = join(dirname(first.command), 'marker.txt')
+        writeFileSync(marker, 'keep')
+        const rpcBefore = daemon.calls.filter(call => call.url === '/rpc').length
+        const again = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        expect(again).toEqual(first)
+        expect(existsSync(marker)).toBe(true)
+        expect(readLog(logPath).filter(entry => entry.kind === 'devices')).toHaveLength(1)
+        expect(daemon.calls.filter(call => call.url === '/rpc')).toHaveLength(rpcBefore)
+        const second = yield* commands.create({ threadId: 'thread-b', deviceId: asDeviceId('sim-2'), platform: 'ios' })
+        expect(existsSync(second.command)).toBe(true)
+        expect(readLog(logPath).filter(entry => entry.kind === 'devices')).toHaveLength(1)
+      }),
+    ),
+  )
+
+  it.effect('rejects a daemon whose health answer reports another version even when its registration matches', () =>
+    withDir((dir, logPath, daemon) =>
+      Effect.gen(function* () {
+        const options = optionsFor({ dir, logPath, daemon })
+        const baseHttp = makeNodeAgentHttp()
+        let wrongHealth = false
+        const http: AgentHttp = request => {
+          if (request.url.endsWith('/health') && wrongHealth) {
+            wrongHealth = false
+            return Effect.succeed({
+              status: 200,
+              body: JSON.stringify({ ok: true, service: 'agent-device-daemon', version: '0.21.0' }),
+            })
+          }
+          return baseHttp(request)
+        }
+        const commands = yield* makeAgentCommands(makeNodeCommandHost({ env: options.env }), { ...options, http })
+        const first = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        const devicesBefore = readLog(logPath).filter(entry => entry.kind === 'devices').length
+        wrongHealth = true
+        const second = yield* commands.create({ threadId: 'thread-b', deviceId: asDeviceId('sim-2'), platform: 'ios' })
+        expect(existsSync(first.command)).toBe(true)
+        expect(existsSync(second.command)).toBe(true)
+        expect(readLog(logPath).filter(entry => entry.kind === 'devices')).toHaveLength(devicesBefore + 1)
       }),
     ),
   )
@@ -680,7 +788,7 @@ describe('real AgentCommands', () => {
         const peak = yield* Ref.make(0)
         const nonAnsweringHttp = (): AgentHttp => request => {
           if (request.url.endsWith('/health')) {
-            return Effect.succeed({ status: 200, body: '{}' })
+            return Effect.succeed({ status: 200, body: JSON.stringify({ service: 'agent-device-daemon', version: agentDeviceVersion }) })
           }
           return Effect.gen(function* () {
             const current = yield* Ref.updateAndGet(inFlight, count => count + 1)

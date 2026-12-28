@@ -237,12 +237,6 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
         yield* Effect.logWarning(`agent-device close session ${session} answered HTTP ${status}.`)
       })
 
-    const checkHealth = (port: number): Effect.Effect<boolean> =>
-      http({ url: `http://127.0.0.1:${port}/health`, method: 'GET', timeoutMs: timeouts.healthMs }).pipe(
-        Effect.map(response => response.status === 200),
-        Effect.orElseSucceed(() => false),
-      )
-
     const checkHealthyVersion = (port: number): Effect.Effect<boolean> =>
       http({ url: `http://127.0.0.1:${port}/health`, method: 'GET', timeoutMs: timeouts.healthMs }).pipe(
         Effect.map(response => {
@@ -254,14 +248,6 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
         }),
         Effect.orElseSucceed(() => false),
       )
-
-    const readReusableDaemon: Effect.Effect<DaemonInfo | null> = Effect.gen(function* () {
-      const registration = yield* readDaemonFromDisk
-      if (registration === null || registration.version !== agentDeviceVersion) {
-        return null
-      }
-      return (yield* checkHealthyVersion(registration.httpPort)) ? registration : null
-    })
 
     const requireEntryPath: Effect.Effect<string, DeviceCockpitOperationError> = Effect.gen(function* () {
       const entry = yield* options.agentEntryPath
@@ -294,18 +280,17 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
       if (registration.version !== null && registration.version !== agentDeviceVersion) {
         return null
       }
-      return (yield* checkHealth(registration.httpPort)) ? registration : null
+      return (yield* checkHealthyVersion(registration.httpPort)) ? registration : null
     })
 
     const ensureDaemonLocked: Effect.Effect<{ readonly daemon: DaemonInfo; readonly entryPath: string }, DeviceCockpitOperationError> = Effect.gen(
       function* () {
-        const existing = yield* readDaemonFromDisk
-        if (existing !== null && (existing.version === null || existing.version === agentDeviceVersion)) {
-          if (yield* checkHealth(existing.httpPort)) {
-            yield* Ref.set(daemonRef, existing)
-            yield* refreshActiveConfigs(existing)
-            return { daemon: existing, entryPath: yield* requireEntryPath }
-          }
+        const existing = yield* readReadyDaemon
+        if (existing !== null) {
+          const entryPath = yield* requireEntryPath
+          yield* Ref.set(daemonRef, existing)
+          yield* refreshActiveConfigs(existing)
+          return { daemon: existing, entryPath }
         }
         const entryPath = yield* requireEntryPath
         const startedAt = host.now()
@@ -477,48 +462,46 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
           )
           const existing = previous.length === 1 ? previous[0] : undefined
           if (existing !== undefined) {
-            const reusable = yield* Effect.gen(function* () {
+            const reusableDaemon = yield* Effect.gen(function* () {
               if (yield* host.exists(refusalPath)) {
-                return false
+                return null
               }
               if (!(yield* host.exists(existing.binding.command))) {
-                return false
+                return null
               }
               if (!(yield* host.exists(existing.configPath))) {
-                return false
+                return null
               }
               const launcher = yield* host.readFile(existing.launcherPath)
               if (launcher === null) {
-                return false
+                return null
               }
               const entry = yield* Effect.result(requireEntryPath)
               if (entry._tag === 'Failure') {
-                return false
+                return null
               }
               if (!launcher.includes(`const ENTRY_PATH = ${JSON.stringify(entry.success)}`)) {
-                return false
+                return null
               }
-              return (yield* readReusableDaemon) !== null
+              return yield* readReadyDaemon
             })
-            if (reusable) {
+            if (reusableDaemon !== null) {
+              yield* writeConfig(existing.configPath, reusableDaemon)
               return existing.binding
             }
           }
+          const { daemon, entryPath } = yield* ensureDaemonLocked
           yield* host.remove(refusalPath, false)
           if (previous.length > 0) {
             yield* Ref.set(
               activeRef,
               current.filter(entry => !previous.includes(entry)),
             )
-            const daemon = yield* readDaemonFromDisk
-            if (daemon !== null) {
-              yield* Effect.forEach(previous, entry => closeSessionRpc(daemon, entry.session, timeouts.rpcMs), {
-                concurrency: 'unbounded',
-              })
-            }
+            yield* Effect.forEach(previous, entry => closeSessionRpc(daemon, entry.session, timeouts.rpcMs), {
+              concurrency: 'unbounded',
+            })
             yield* Effect.forEach(previous, entry => host.remove(entry.targetDir, true), { concurrency: 'unbounded' })
           }
-          const { daemon, entryPath } = yield* ensureDaemonLocked
           const targetDir = host.join(targetsDir, session)
           yield* host.remove(targetDir, true)
           yield* ensureDirectory(targetDir)
