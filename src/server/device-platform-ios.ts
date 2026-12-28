@@ -482,31 +482,39 @@ const emitScreenIfChanged = (
 const offerViewerFrame = (
   queue: Queue.Queue<LiveFrame, DeviceCockpitOperationError | Cause.Done>,
   media: LiveMedia,
-  state: { dropping: boolean },
+  state: { ended: boolean },
   frame: LiveFrame,
 ): Effect.Effect<void, DeviceCockpitOperationError> =>
   Effect.gen(function* () {
+    if (state.ended) {
+      return
+    }
     if (frame._tag === 'screen' || frame._tag === 'end') {
+      if (frame._tag === 'end') {
+        state.ended = true
+      }
       yield* Queue.offer(queue, frame).pipe(Effect.ignore)
       return
     }
     if (frame._tag === 'decoder') {
-      state.dropping = false
       yield* Queue.offer(queue, frame).pipe(Effect.ignore)
       return
     }
     if (media === 'h264' && frame._tag === 'key') {
-      state.dropping = false
       yield* Queue.offer(queue, frame).pipe(Effect.ignore)
-      return
-    }
-    if (media === 'h264' && state.dropping) {
       return
     }
     const size = yield* Queue.size(queue)
     if (size >= VIEWER_MAX_QUEUED_FRAMES) {
       if (media === 'h264') {
-        state.dropping = true
+        state.ended = true
+        yield* Queue.offer(queue, {
+          _tag: 'end',
+          flags: 0,
+          timestamp: frame.timestamp,
+          reason: END_REASON_STREAM_FAILED,
+        }).pipe(Effect.ignore)
+        yield* Queue.end(queue).pipe(Effect.ignore)
       }
       return
     }
@@ -1113,7 +1121,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
           const viewer: ViewerRecord = { queue }
           yield* addViewer(request.deviceId, runtime, viewer)
           yield* Effect.addFinalizer(() => removeViewer(runtime, viewer))
-          const queueState = { dropping: false }
+          const queueState = { ended: false }
 
           const lastScreenKey = yield* Ref.make<string | null>(null)
           const initialConfig = yield* SubscriptionRef.get(runtime.config)

@@ -12,6 +12,7 @@ import {
 import {
   LIVE_DECODE_MAX_QUEUED_FRAMES,
   LIVE_FIRST_PICTURE_TIMEOUT_MS,
+  LIVE_KEY_WAIT_MS,
   LIVE_RETRY_DELAY_MS,
   LIVE_WAITING_PILL_DELAY_MS,
   liveRenewalDelay,
@@ -660,6 +661,122 @@ describe('live screen runtime: connection and decoding', () => {
     expect(harness.rpc.streams).toHaveLength(1)
   })
 
+  it('waits a second for a key after a lost decode, keeps the picture, then reconnects with the growing delay', async () => {
+    const harness = setup()
+    const stream = await startStream(harness)
+    await presentH264(harness)
+    const decoder = harness.decoders.decoders[0]!
+    const drawsBefore = harness.surface.draws.length
+    decoder.decodeQueueSize = LIVE_DECODE_MAX_QUEUED_FRAMES
+    stream.queue.pushFrame(deltaFrame())
+    await settle()
+    expect(decoder.resets).toBe(1)
+    expect(harness.rpc.ticketRequests).toHaveLength(1)
+    expect(harness.currentState()).toMatchObject({ phase: 'streaming', hasPicture: true })
+    harness.scheduler.advance(LIVE_KEY_WAIT_MS - 1)
+    await settle()
+    expect(harness.rpc.ticketRequests).toHaveLength(1)
+    expect(harness.currentState()).toMatchObject({ phase: 'streaming', hasPicture: true })
+    harness.scheduler.advance(1)
+    await settle()
+    expect(harness.rpc.ticketRequests).toHaveLength(1)
+    expect(harness.currentState()).toMatchObject({ phase: 'connecting', hasPicture: true, retryDetail: LIVE_RETRY_CONNECTION_FAILED })
+    expect(harness.surface.draws).toHaveLength(drawsBefore)
+    expect(harness.surface.clears).toBe(0)
+    harness.scheduler.advance(LIVE_RETRY_DELAY_MS - 1)
+    await settle()
+    expect(harness.rpc.ticketRequests).toHaveLength(1)
+    harness.scheduler.advance(1)
+    await settle()
+    expect(harness.rpc.ticketRequests).toHaveLength(2)
+    expect(harness.rpc.streams[0]?.signal.aborted).toBe(true)
+  })
+
+  it('cancels the key wait when the key arrives before a second and does not reconnect for paused frames', async () => {
+    const harness = setup()
+    const stream = await startStream(harness)
+    await presentH264(harness)
+    const decoder = harness.decoders.decoders[0]!
+    decoder.decodeQueueSize = LIVE_DECODE_MAX_QUEUED_FRAMES
+    stream.queue.pushFrame(deltaFrame())
+    await settle()
+    expect(decoder.resets).toBe(1)
+    stream.queue.pushFrame(keyFrame())
+    await settle()
+    expect(decoder.decodes.map(call => call.type)).toEqual(['key', 'key'])
+    harness.scheduler.advance(LIVE_KEY_WAIT_MS * 4)
+    await settle()
+    expect(harness.rpc.ticketRequests).toHaveLength(1)
+
+    const quiet = setup()
+    const quietStream = await startStream(quiet)
+    await presentH264(quiet)
+    quiet.scheduler.advance(6000)
+    await settle()
+    expect(quiet.rpc.ticketRequests).toHaveLength(1)
+    expect(quiet.currentState()).toMatchObject({ phase: 'streaming', hasPicture: true })
+    expect(quietStream.queue).toBeDefined()
+  })
+
+  it('does not arm the key wait on the first connection or while hidden', async () => {
+    const harness = setup()
+    const stream = await startStream(harness)
+    stream.queue.pushFrame(screenFrame())
+    stream.queue.pushFrame(decoderFrame())
+    await settle()
+    harness.scheduler.advance(LIVE_KEY_WAIT_MS + 100)
+    await settle()
+    expect(harness.rpc.ticketRequests).toHaveLength(1)
+    expect(harness.currentState()).toMatchObject({ phase: 'connecting', hasPicture: false })
+
+    const hidden = setup()
+    const hiddenStream = await startStream(hidden)
+    await presentH264(hidden)
+    const decoder = hidden.decoders.decoders[0]!
+    decoder.decodeQueueSize = LIVE_DECODE_MAX_QUEUED_FRAMES
+    hiddenStream.queue.pushFrame(deltaFrame())
+    await settle()
+    expect(decoder.resets).toBe(1)
+    hidden.runtime.setVisible(false)
+    expect(hidden.scheduler.timers.size).toBe(0)
+    hidden.scheduler.advance(5000)
+    await settle()
+    expect(hidden.rpc.ticketRequests).toHaveLength(1)
+  })
+
+  it('recovers on the same connection when a key arrives after a decoder error, else falls back once', async () => {
+    const harness = setup()
+    const stream = await startStream(harness)
+    await presentH264(harness)
+    const first = harness.decoders.decoders[0]!
+    first.handlers.error(new Error('decoder failed'))
+    await settle()
+    expect(harness.rpc.ticketRequests).toHaveLength(1)
+    expect(harness.surface.clears).toBe(0)
+    expect(harness.decoders.decoders).toHaveLength(2)
+    const replacement = harness.decoders.decoders[1]!
+    stream.queue.pushFrame(keyFrame())
+    await settle()
+    expect(replacement.decodes.map(call => call.type)).toEqual(['key'])
+    harness.scheduler.advance(LIVE_KEY_WAIT_MS * 3)
+    await settle()
+    expect(harness.rpc.ticketRequests).toHaveLength(1)
+    expect(harness.currentState()).toMatchObject({ phase: 'streaming', hasPicture: true })
+
+    const lost = setup()
+    const lostStream = await startStream(lost)
+    await presentH264(lost)
+    lost.decoders.decoders[0]!.handlers.error(new Error('decoder failed'))
+    await settle()
+    expect(lost.rpc.ticketRequests).toHaveLength(1)
+    lost.scheduler.advance(LIVE_KEY_WAIT_MS)
+    await settle()
+    expect(lost.currentState()).toMatchObject({ phase: 'connecting', hasPicture: true, retryDetail: LIVE_RETRY_DECODER_RESTARTED })
+    expect(lost.rpc.ticketRequests).toHaveLength(2)
+    expect(lost.rpc.ticketRequests.at(-1)?.media).toBe('jpeg')
+    expect(lostStream.queue).toBeDefined()
+  })
+
   it('uses JPEG tickets when WebCodecs is unavailable and keeps at most one JPEG decode waiting', async () => {
     const harness = setup({ decoderAvailable: false })
     const stream = await startStream(harness, 'jpeg')
@@ -694,6 +811,9 @@ describe('live screen runtime: connection and decoding', () => {
     await settle()
     expect(firstDecoder.closes).toBe(1)
     expect(harness.surface.draws).toHaveLength(1)
+    expect(harness.currentState()).toMatchObject({ phase: 'streaming', hasPicture: true })
+    harness.scheduler.advance(LIVE_KEY_WAIT_MS)
+    await settle()
     expect(harness.currentState()).toMatchObject({ phase: 'connecting', hasPicture: true, retryDetail: LIVE_RETRY_DECODER_RESTARTED })
     await settle()
     expect(harness.rpc.ticketRequests.at(-1)?.media).toBe('jpeg')

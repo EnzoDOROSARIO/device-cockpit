@@ -8,6 +8,7 @@ export const LIVE_RETRY_DELAY_MAX_MS = 10_000
 export const LIVE_FIRST_PICTURE_TIMEOUT_MS = 30_000
 export const LIVE_RETIRE_TIMEOUT_MS = 2000
 export const LIVE_WAITING_PILL_DELAY_MS = 2000
+export const LIVE_KEY_WAIT_MS = 1000
 export const LIVE_DECODE_MAX_QUEUED_FRAMES = 4
 
 export const liveRenewalDelay = (maxStreamMs: number): number => {

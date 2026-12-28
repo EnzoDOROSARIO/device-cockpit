@@ -3,6 +3,7 @@ import type { LiveInputAck, LiveInputBatch, LiveInputEvent, KeyModifiers, LiveKe
 import {
   LIVE_DECODE_MAX_QUEUED_FRAMES,
   LIVE_FIRST_PICTURE_TIMEOUT_MS,
+  LIVE_KEY_WAIT_MS,
   LIVE_INPUT_BATCH_EVENTS,
   LIVE_RETIRE_TIMEOUT_MS,
   LIVE_RETRY_DELAY_MAX_MS,
@@ -145,6 +146,8 @@ interface Connection {
   pendingBytes: Uint8Array
   pendingJpeg: Uint8Array | null
   jpegInFlight: boolean
+  keyWaitTimer: number | null
+  keyWaitFallback: (() => void) | null
 }
 
 interface RetiringConnection {
@@ -336,11 +339,60 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     cancelAnimationFrame()
   }
 
+  const clearKeyWait = (connection: Connection): void => {
+    if (connection.keyWaitTimer !== null) {
+      scheduler.clearTimeout(connection.keyWaitTimer)
+      connection.keyWaitTimer = null
+    }
+    connection.keyWaitFallback = null
+  }
+
+  const startKeyWait = (connection: Connection, fallback: () => void): void => {
+    if (
+      disposed ||
+      !visible ||
+      phase === 'error' ||
+      connection.closed ||
+      connection.retired ||
+      connection.ended ||
+      connection !== activeConnection ||
+      connection.media !== 'h264' ||
+      !connection.h264Drawn
+    ) {
+      return
+    }
+    connection.needKey = true
+    connection.keyWaitFallback = fallback
+    if (connection.keyWaitTimer !== null) {
+      return
+    }
+    connection.keyWaitTimer = scheduler.setTimeout(() => {
+      connection.keyWaitTimer = null
+      const run = connection.keyWaitFallback
+      connection.keyWaitFallback = null
+      if (
+        run === null ||
+        disposed ||
+        !visible ||
+        phase === 'error' ||
+        connection.closed ||
+        connection.retired ||
+        connection.ended ||
+        connection !== activeConnection ||
+        !connection.needKey
+      ) {
+        return
+      }
+      run()
+    }, LIVE_KEY_WAIT_MS)
+  }
+
   const closeConnection = (connection: Connection): void => {
     if (connection.closed) {
       return
     }
     connection.closed = true
+    clearKeyWait(connection)
     connection.decoderGeneration += 1
     const decoder = connection.decoder
     connection.decoder = null
@@ -814,10 +866,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     scheduleJpegPump(connection)
   }
 
-  const handleDecoderError = (connection: Connection, error: unknown): void => {
-    if (connection.closed || connection.retired) {
-      return
-    }
+  const handleDecoderErrorNow = (connection: Connection, error: unknown): void => {
     const message = messageOf(error)
     if (connection.media !== 'h264' || preferredJpeg) {
       if (connection === activeConnection) {
@@ -857,10 +906,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     }
   }
 
-  const configureDecoder = (connection: Connection, info: LiveDecoderInfo): void => {
-    if (connection.closed || connection.retired) {
-      return
-    }
+  const installDecoder = (connection: Connection, info: LiveDecoderInfo): { readonly ok: true } | { readonly ok: false; readonly error: unknown } => {
     const previous = connection.decoder
     connection.decoder = null
     connection.decoderGeneration += 1
@@ -868,10 +914,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       quietly(() => previous.close())
     }
     if (!decoderFactory.available) {
-      if (connection.media === 'h264') {
-        handleDecoderError(connection, new Error('WebCodecs unavailable'))
-      }
-      return
+      return { ok: false, error: new Error('WebCodecs unavailable') }
     }
     const decoderGeneration = connection.decoderGeneration
     let created: LiveVideoDecoder | null = null
@@ -897,7 +940,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
           if (connection.closed || connection.retired || connection.decoderGeneration !== decoderGeneration) {
             return
           }
-          handleDecoderError(connection, error)
+          handleDecoderError(connection, error, true)
         },
       })
       created = decoder
@@ -907,13 +950,41 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       connection.decoderInfo = info
       connection.decoderDescription = description
       connection.needKey = true
+      return { ok: true }
     } catch (error) {
       const failedDecoder = created
       if (failedDecoder !== null) {
         quietly(() => failedDecoder.close())
       }
-      handleDecoderError(connection, error)
+      return { ok: false, error }
     }
+  }
+
+  const handleDecoderError = (connection: Connection, error: unknown, recover = false): void => {
+    if (connection.closed || connection.retired) {
+      return
+    }
+    if (connection === activeConnection && connection.media === 'h264' && !preferredJpeg && connection.h264Drawn) {
+      if (recover && connection.decoderInfo !== null) {
+        installDecoder(connection, connection.decoderInfo)
+      }
+      connection.needKey = true
+      startKeyWait(connection, () => handleDecoderErrorNow(connection, error))
+      return
+    }
+    handleDecoderErrorNow(connection, error)
+  }
+
+  const configureDecoder = (connection: Connection, info: LiveDecoderInfo): void => {
+    if (connection.closed || connection.retired) {
+      return
+    }
+    const installed = installDecoder(connection, info)
+    if (!installed.ok) {
+      handleDecoderError(connection, installed.error)
+      return
+    }
+    startKeyWait(connection, () => handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED))
   }
 
   const handleH264Frame = (connection: Connection, frame: Extract<LiveFrame, { readonly _tag: 'key' | 'delta' }>): void => {
@@ -936,12 +1007,13 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
           decoder.configure(info.codec, connection.decoderDescription)
           reset = true
         } catch (error) {
-          handleDecoderError(connection, error)
+          handleDecoderError(connection, error, true)
           return
         }
       }
       connection.needKey = true
       if (!reset || frame._tag !== 'key') {
+        startKeyWait(connection, () => handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED))
         return
       }
     }
@@ -949,12 +1021,13 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       if (frame._tag === 'key') {
         decoder.decode('key', connection.nextTimestamp, frame.payload)
         connection.needKey = false
+        clearKeyWait(connection)
       } else {
         decoder.decode('delta', connection.nextTimestamp, frame.payload)
       }
       connection.nextTimestamp += 16_667
     } catch (error) {
-      handleDecoderError(connection, error)
+      handleDecoderError(connection, error, true)
     }
   }
 
@@ -976,6 +1049,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     const rebegin = rebeginLiveViewerInput(currentViewerState())
     if (previous !== null && previous !== connection) {
       if (held) {
+        clearKeyWait(previous)
         previous.retired = true
         const entry: RetiringConnection = { connection: previous, batchSeq: null, timer: 0 }
         entry.timer = scheduler.setTimeout(() => closeRetiring(entry), LIVE_RETIRE_TIMEOUT_MS)
@@ -1146,6 +1220,8 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       pendingBytes: new Uint8Array(0),
       pendingJpeg: null,
       jpegInFlight: false,
+      keyWaitTimer: null,
+      keyWaitFallback: null,
     }
     nextConnectionId += 1
     if (purpose === 'active') {

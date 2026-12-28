@@ -993,7 +993,7 @@ describe('DevicePlatformIos', () => {
     ),
   )
 
-  it.effect('bounds a slow viewer queue by dropping to the next key frame and never a decoder', () =>
+  it.effect('ends a slow viewer stream with stream-failed when its queue overflows, without touching another viewer, and lets it reconnect', () =>
     scenario({}, ({ hub, binDir }) =>
       Effect.gen(function* () {
         const marks = yield* Deferred.make<void>()
@@ -1006,19 +1006,32 @@ describe('DevicePlatformIos', () => {
           avccRecord(3, Uint8Array.of(7)),
         ]
         const combined = Buffer.concat(records.map(record => Buffer.from(record)))
-        const chunks = Stream.concat(
-          Stream.fromArray([new Uint8Array(combined)]),
-          Stream.fromEffect(Deferred.succeed(marks, undefined).pipe(Effect.as(new Uint8Array()))),
-        )
+        let streamsOpened = 0
         const base = createLoopbackHub(hub.baseUrl)
         const customHub = {
           ...base,
           openStream: (request: HubRequest) =>
-            request.path.includes('/stream.avcc') ? Effect.succeed({ status: 200, contentType: null, chunks }) : base.openStream(request),
+            request.path.includes('/stream.avcc')
+              ? Effect.suspend(() => {
+                  streamsOpened += 1
+                  if (streamsOpened === 1) {
+                    const chunks = Stream.concat(
+                      Stream.fromArray([new Uint8Array(combined)]),
+                      Stream.fromEffect(Deferred.succeed(marks, undefined).pipe(Effect.as(new Uint8Array()))),
+                    )
+                    return Effect.succeed({ status: 200, contentType: null, chunks })
+                  }
+                  return Effect.succeed({
+                    status: 200,
+                    contentType: null,
+                    chunks: Stream.fromArray([new Uint8Array(combined)]),
+                  })
+                })
+              : base.openStream(request),
         }
         const customPlatform = yield* makeDevicePlatformIos(customHub, { platform: 'darwin', env: { PATH: binDir } })
         const frames = yield* Ref.make<ReadonlyArray<LiveFrame>>([])
-        const fiber = yield* Effect.forkChild(
+        const slow = yield* Effect.forkChild(
           Stream.runForEach(customPlatform.liveFrames({ deviceId: DEVICE_ID, media: 'h264', viewerId: 'slow' }), frame =>
             Effect.gen(function* () {
               yield* Ref.update(frames, current => [...current, frame])
@@ -1029,14 +1042,19 @@ describe('DevicePlatformIos', () => {
           ),
         )
         yield* Deferred.await(marks)
+        const fast = yield* collectLive(customPlatform.liveFrames({ deviceId: DEVICE_ID, media: 'h264', viewerId: 'fast' }), 3)
+        expect(fast.map(frame => frame._tag)).toEqual(['screen', 'decoder', 'delta'])
         yield* Deferred.succeed(gate, undefined)
-        yield* Fiber.join(fiber)
+        yield* Fiber.join(slow)
         const captured = yield* Ref.get(frames)
         const deltas = captured.filter(frame => frame._tag === 'delta')
         expect(captured.some(frame => frame._tag === 'decoder')).toBe(true)
-        expect(captured.some(frame => frame._tag === 'key')).toBe(true)
-        expect(deltas.length).toBeLessThan(20)
+        expect(captured.some(frame => frame._tag === 'key')).toBe(false)
         expect(deltas.length).toBeLessThanOrEqual(8)
+        expect(captured.at(-1)).toMatchObject({ _tag: 'end', reason: 'stream-failed' })
+
+        const reconnected = yield* collectLive(customPlatform.liveFrames({ deviceId: DEVICE_ID, media: 'h264', viewerId: 'slow-again' }), 3)
+        expect(reconnected.map(frame => frame._tag)).toEqual(['screen', 'decoder', 'delta'])
       }),
     ),
   )
