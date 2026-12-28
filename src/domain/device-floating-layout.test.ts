@@ -45,7 +45,17 @@ describe('floating window layout', () => {
     const clamped = clampFloatingRect(rect(-40, 2000, 150, 325), bounds, ios)
     expect(clamped).toEqual({ left: 12, top: 800 - 12 - 325, width: 150, height: 325 })
     const shrunk = clampFloatingRect(rect(500, 300, 900, 1900), bounds, ios)
-    expect(shrunk).toEqual({ left: 500, top: 12, width: 358, height: 776 })
+    expect(shrunk).toEqual({ left: 500, top: 24, width: 353, height: 765 })
+  })
+
+  it('leaves room for the drag bar at the top when moved up and when the area shrinks', () => {
+    const start = rect(300, 200, 150, 325)
+    expect(moveFloatingRect(start, 0, -1000, bounds)).toEqual(rect(300, 24, 150, 325))
+    const shrunk: FloatingBounds = { left: 0, top: 0, width: 1000, height: 430 }
+    expect(clampFloatingRect(rect(300, 0, 150, 325), shrunk, ios).top).toBe(24)
+    expect(computeFloatingRect(choiceAfterMove(emptyFloatingChoice, rect(300, 0, 150, 325)), shrunk, ios).top).toBe(24)
+    expect(reshapeFloatingRect(rect(300, 0, 150, 325), choiceAfterResize(rect(300, 0, 150, 325)), shrunk, 0.75).rect.top).toBe(24)
+    expect(resizeFloatingRect(rect(300, 0, 150, 325), 'n', { x: 0, y: 0 }, { x: 0, y: -100 }, shrunk, ios).top).toBe(24)
   })
 
   it('clamps a stored width per layout without discarding it when there is room', () => {
@@ -64,7 +74,7 @@ describe('floating window layout', () => {
     const start = rect(300, 200, 150, 325)
     expect(dragFloatingRect(start, { x: 10, y: 10 }, { x: 15, y: 14 }, bounds)).toEqual(start)
     expect(dragFloatingRect(start, { x: 10, y: 10 }, { x: 16, y: 10 }, bounds)).toEqual(moveFloatingRect(start, 6, 0, bounds))
-    expect(moveFloatingRect(start, -1000, -1000, bounds)).toEqual(rect(12, 12, 150, 325))
+    expect(moveFloatingRect(start, -1000, -1000, bounds)).toEqual(rect(12, 24, 150, 325))
     expect(moveFloatingRect(start, 1000, 1000, bounds)).toEqual(rect(1000 - 12 - 150, 800 - 12 - 325, 150, 325))
   })
 
@@ -117,8 +127,8 @@ describe('floating window layout', () => {
     const chosen = choiceAfterResize({ left: 300, top: 200, width: 250, height: 542 })
     expect(computeFloatingRect(chosen, wide, ios)).toEqual({ left: 300, top: 200, width: 250, height: 542 })
     const squeezed = computeFloatingRect(chosen, narrow, ios)
-    expect(squeezed.width).toBe(174)
-    expect(squeezed.height).toBe(377)
+    expect(squeezed.width).toBe(168)
+    expect(squeezed.height).toBe(364)
     expect(computeFloatingRect(chosen, wide, ios)).toEqual({ left: 300, top: 200, width: 250, height: 542 })
 
     const moved = choiceAfterMove(emptyFloatingChoice, rect(700, 100, 150, 325))
@@ -145,7 +155,7 @@ describe('floating window layout', () => {
     const chosenTopLeft = choiceAfterResize(topLeft)
     const landscape = reshapeFloatingRect(topLeft, chosenTopLeft, bounds, 650 / 300)
     expect(landscape.rect.left).toBe(20)
-    expect(landscape.rect.top).toBe(20)
+    expect(landscape.rect.top).toBe(24)
     expect(landscape.rect.width).toBe(325)
     expect(landscape.rect.height).toBe(150)
 

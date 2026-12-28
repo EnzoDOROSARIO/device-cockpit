@@ -1,7 +1,7 @@
 import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
 import { Locator } from '@effect/ui/testing'
 import { describe, expect, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Stream } from 'effect'
 import { IslandEvents } from '@notrecode/web-plugin'
 import { DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
 import { floatingAspect } from '../../domain/device-floating-layout.ts'
@@ -12,6 +12,7 @@ import { DeviceFloating, ReadFloatingParams, ReadFloatingSettings } from './devi
 import { DeviceFloatingBehavior } from './device-floating-behavior.ts'
 import { DeviceFloatingMessage } from './device-floating-message.ts'
 import { floatingPictureKey } from './device-floating-picture.ts'
+import { mountRun } from '../testing/mount-run.ts'
 import { DeviceFloatingRequestsMount } from './device-floating-requests.ts'
 import { resetDeviceFloatingStores } from './device-floating-store.ts'
 
@@ -31,7 +32,7 @@ const floatingScene = (threadId: string) =>
     const baseline = yield* fake.state
     const s = yield* HtmlScene.make(DeviceFloating, {})
     s.resolve(ReadFloatingParams, DeviceFloatingMessage.Configured({ threadId }))
-    s.expectMount(DeviceFloatingRequestsMount({ threadId }))
+    s.expectMount(DeviceFloatingRequestsMount({ threadId, floating: false }))
     s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: baseline }))
     yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
     const state = yield* fake.state
@@ -49,6 +50,196 @@ const floatingScene = (threadId: string) =>
     s.mounted(DeviceFloatingBehavior, DeviceFloatingMessage.WindowBounds({ bounds: { left: 40, top: 60, width: 1000, height: 700 } }))
     return { s, fake, threadId }
   })
+
+class FakeNode {
+  readonly ownerDocument: FakeDocument
+  parent: FakeElement | null = null
+  constructor(ownerDocument: FakeDocument) {
+    this.ownerDocument = ownerDocument
+  }
+}
+
+class FakeElement extends FakeNode {
+  readonly tag: string
+  readonly attrs: Readonly<Record<string, string>>
+  readonly children: Array<FakeElement> = []
+  readonly style = { cursor: '' }
+  readonly listeners = new Map<string, Set<(event: FakePointerEvent) => void>>()
+  constructor(ownerDocument: FakeDocument, tag: string, attrs: Readonly<Record<string, string>> = {}) {
+    super(ownerDocument)
+    this.tag = tag
+    this.attrs = attrs
+  }
+  append(...children: ReadonlyArray<FakeElement>): this {
+    for (const child of children) {
+      child.parent = this
+      this.children.push(child)
+    }
+    return this
+  }
+  matches(selector: string): boolean {
+    if (selector.startsWith('[') && selector.endsWith(']')) {
+      return Object.hasOwn(this.attrs, selector.slice(1, -1))
+    }
+    return this.tag === selector
+  }
+  closest(selector: string): FakeElement | null {
+    let current: FakeElement | null = this
+    while (current !== null) {
+      if (current.matches(selector)) {
+        return current
+      }
+      current = current.parent
+    }
+    return null
+  }
+  querySelector(selector: string): FakeElement | null {
+    for (const child of this.children) {
+      if (child.matches(selector)) {
+        return child
+      }
+      const found = child.querySelector(selector)
+      if (found !== null) {
+        return found
+      }
+    }
+    return null
+  }
+  contains(node: unknown): boolean {
+    let current = isFakeElement(node) ? node : null
+    while (current !== null) {
+      if (current === this) {
+        return true
+      }
+      current = current.parent
+    }
+    return false
+  }
+  addEventListener(type: string, listener: (event: FakePointerEvent) => void): void {
+    let listeners = this.listeners.get(type)
+    if (listeners === undefined) {
+      listeners = new Set()
+      this.listeners.set(type, listeners)
+    }
+    listeners.add(listener)
+  }
+  removeEventListener(type: string, listener: (event: FakePointerEvent) => void): void {
+    this.listeners.get(type)?.delete(listener)
+  }
+}
+
+const isFakeElement = (value: unknown): value is FakeElement =>
+  typeof value === 'object' && value !== null && 'tag' in value && typeof value.tag === 'string' && 'parent' in value
+
+class FakeDocument {
+  activeElement: FakeElement | null = null
+  readonly listeners = new Map<string, Set<(event: FakePointerEvent) => void>>()
+  addEventListener(type: string, listener: (event: FakePointerEvent) => void): void {
+    let listeners = this.listeners.get(type)
+    if (listeners === undefined) {
+      listeners = new Set()
+      this.listeners.set(type, listeners)
+    }
+    listeners.add(listener)
+  }
+  removeEventListener(type: string, listener: (event: FakePointerEvent) => void): void {
+    this.listeners.get(type)?.delete(listener)
+  }
+}
+
+interface FakePointerEvent {
+  readonly button: number
+  readonly clientX: number
+  readonly clientY: number
+  readonly pointerType: string
+  readonly target: unknown
+  defaultPrevented: boolean
+  propagationStopped: boolean
+  preventDefault(): void
+  stopPropagation(): void
+}
+
+const fakePointer = (target: unknown, clientX: number, clientY: number): FakePointerEvent => {
+  const event: FakePointerEvent = {
+    button: 0,
+    clientX,
+    clientY,
+    pointerType: 'mouse',
+    target,
+    defaultPrevented: false,
+    propagationStopped: false,
+    preventDefault() {
+      event.defaultPrevented = true
+    },
+    stopPropagation() {
+      event.propagationStopped = true
+    },
+  }
+  return event
+}
+
+const fakeDom = () => {
+  const keys = ['Element', 'Node', 'addEventListener', 'removeEventListener', 'innerWidth', 'innerHeight'] as const
+  const saved = new Map<(typeof keys)[number], PropertyDescriptor | undefined>()
+  for (const key of keys) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+  }
+  const defineGlobal = (key: (typeof keys)[number], value: unknown): void => {
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
+  }
+  const globalListeners = new Map<string, Set<(event: FakePointerEvent) => void>>()
+  const onGlobal = (type: string, listener: (event: FakePointerEvent) => void): void => {
+    let listeners = globalListeners.get(type)
+    if (listeners === undefined) {
+      listeners = new Set()
+      globalListeners.set(type, listeners)
+    }
+    listeners.add(listener)
+  }
+  const offGlobal = (type: string, listener: (event: FakePointerEvent) => void): void => {
+    globalListeners.get(type)?.delete(listener)
+  }
+  defineGlobal('Node', FakeNode)
+  defineGlobal('Element', FakeElement)
+  defineGlobal('addEventListener', onGlobal)
+  defineGlobal('removeEventListener', offGlobal)
+  defineGlobal('innerWidth', 1000)
+  defineGlobal('innerHeight', 800)
+  const document = new FakeDocument()
+  const make = (tag: string, attrs: Readonly<Record<string, string>> = {}): FakeElement => new FakeElement(document, tag, attrs)
+  const dispatchNode = (target: FakeElement, type: string, event: FakePointerEvent): void => {
+    const path: Array<FakeElement> = []
+    let current: FakeElement | null = target
+    while (current !== null) {
+      path.push(current)
+      current = current.parent
+    }
+    for (const node of path) {
+      for (const listener of node.listeners.get(type) ?? []) {
+        listener(event)
+      }
+      if (event.propagationStopped) {
+        return
+      }
+    }
+  }
+  const dispatchGlobal = (type: string, event: FakePointerEvent): void => {
+    for (const listener of globalListeners.get(type) ?? []) {
+      listener(event)
+    }
+  }
+  const restore = (): void => {
+    for (const key of keys) {
+      const descriptor = saved.get(key)
+      if (descriptor === undefined) {
+        Reflect.deleteProperty(globalThis, key)
+      } else {
+        Object.defineProperty(globalThis, key, descriptor)
+      }
+    }
+  }
+  return { make, dispatchNode, dispatchGlobal, restore, document }
+}
 
 describe('DeviceFloating scene', () => {
   it.effect('shows the floating screen for a new agent device with the fake service and closes it without closing the session', () =>
@@ -84,6 +275,72 @@ describe('DeviceFloating scene', () => {
     }),
   )
 
+  it.effect('shows a drag bar outside the picture and pill, drags the frame from the bar, and leaves the picture to the device', () => {
+    let restore: (() => void) | null = null
+    return Effect.gen(function* () {
+      const { s } = yield* floatingScene('thread-grip')
+      s.expect(Locator.attr('data-floating-drag'))
+        .toExist()
+        .expect(Locator.attr('aria-label', 'Move floating device'))
+        .toExist()
+        .expect(Locator.attr('title', 'Move floating device'))
+        .toExist()
+      s.expect(Locator.inside(Locator.attr('data-floating-handle-group'), Locator.attr('data-floating-drag'))).toExist()
+      s.expect(Locator.inside(Locator.attr('data-floating-surface'), Locator.attr('data-floating-drag'))).toBeAbsent()
+      s.expect(Locator.inside(Locator.attr('data-floating-pill'), Locator.attr('data-floating-drag'))).toBeAbsent()
+
+      const dom = fakeDom()
+      restore = dom.restore
+      const group = dom.make('div', { 'data-floating-handle-group': '' })
+      const bar = dom.make('div', { 'data-floating-drag': '' })
+      const surface = dom.make('div', { 'data-floating-surface': '' })
+      const picture = dom.make('div', { 'data-floating-picture': '' })
+      const pill = dom.make('div', { 'data-floating-pill': '' })
+      const root = dom.make('section')
+      group.append(bar)
+      surface.append(picture)
+      root.append(group, surface, pill)
+      let picturePresses = 0
+      picture.addEventListener('pointerdown', () => {
+        picturePresses += 1
+      })
+      const rect = { left: 100, top: 100, width: 150, height: 325 }
+      const args = { pictureKey: 'thread-grip|ios:fake-ios-phone', aspect: 150 / 325, rect, pillOpen: false }
+      const messages: Array<DeviceFloatingMessage> = []
+      const run = mountRun<typeof args, DeviceFloatingMessage, FakeElement>(DeviceFloatingBehavior(args))
+      yield* Effect.forkScoped(
+        run(root, args, Stream.never, message =>
+          Effect.sync(() => {
+            messages.push(message)
+          }),
+        ),
+      )
+      yield* Effect.yieldNow
+
+      const barDown = fakePointer(bar, 50, 10)
+      dom.dispatchNode(bar, 'pointerdown', barDown)
+      dom.dispatchGlobal('pointermove', fakePointer(bar, 70, 30))
+      yield* Effect.yieldNow
+      dom.dispatchGlobal('pointerup', fakePointer(bar, 70, 30))
+      yield* Effect.yieldNow
+      expect(barDown.defaultPrevented).toBe(true)
+      expect(barDown.propagationStopped).toBe(true)
+      expect(picturePresses).toBe(0)
+      expect(messages.filter(message => message._tag === 'Moved')).toEqual([DeviceFloatingMessage.Moved({ left: 120, top: 120 })])
+
+      const pictureDown = fakePointer(picture, 50, 50)
+      dom.dispatchNode(picture, 'pointerdown', pictureDown)
+      dom.dispatchGlobal('pointermove', fakePointer(picture, 110, 110))
+      yield* Effect.yieldNow
+      dom.dispatchGlobal('pointerup', fakePointer(picture, 110, 110))
+      yield* Effect.yieldNow
+      expect(pictureDown.defaultPrevented).toBe(false)
+      expect(pictureDown.propagationStopped).toBe(false)
+      expect(picturePresses).toBe(1)
+      expect(messages.filter(message => message._tag === 'Moved')).toHaveLength(1)
+    }).pipe(Effect.ensuring(Effect.sync(() => restore?.())))
+  })
+
   it.effect('opens the device in the right panel from the pill and hides the float', () =>
     Effect.gen(function* () {
       const { s, threadId } = yield* floatingScene('thread-2')
@@ -112,7 +369,7 @@ describe('DeviceFloating scene', () => {
       const threadId = 'thread-3'
       const s = yield* HtmlScene.make(DeviceFloating, {})
       s.resolve(ReadFloatingParams, DeviceFloatingMessage.Configured({ threadId }))
-      s.expectMount(DeviceFloatingRequestsMount({ threadId }))
+      s.expectMount(DeviceFloatingRequestsMount({ threadId, floating: false }))
       s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: baseline }))
       s.mounted(
         DeviceFloatingRequestsMount,

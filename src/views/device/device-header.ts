@@ -6,11 +6,13 @@ import type { IslandModule } from '@notrecode/web-plugin'
 import { Effect, Schema } from 'effect'
 import { buildDevicePanelParams, DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
 import { deviceCockpitPluginId } from '../../domain/device-cockpit-identity.ts'
+import { claimFloatingDevicePanel } from './device-floating-requests.ts'
 import { deviceIcons } from './device-icons.ts'
 
 export const DeviceHeaderMessage = UiSchema.TaggedEnum({
   Configured: { threadId: Schema.String },
   Clicked: { threadId: Schema.String },
+  Claimed: { claimed: Schema.Boolean },
 })
 export type DeviceHeaderMessage = typeof DeviceHeaderMessage.Type
 
@@ -32,6 +34,15 @@ export class ConfigureDeviceHeader extends Command.Service<ConfigureDeviceHeader
   )
 }
 
+export class ClaimDeviceHeader extends Command.Service<ClaimDeviceHeader>()(`${deviceCockpitPluginId}/ClaimDeviceHeader`, {
+  args: { threadId: Schema.String },
+  success: DeviceHeaderMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.succeed(({ threadId }) => Effect.sync(() => DeviceHeaderMessage.Claimed({ claimed: claimFloatingDevicePanel(threadId) }))),
+  )
+}
+
 const DeviceHeaderDef = Html.component({
   name: 'DeviceHeaderButton',
   model: DeviceHeaderModel,
@@ -46,6 +57,13 @@ const DeviceHeaderNoDeps = DeviceHeaderDef.make({
     Configured: ($, { threadId }) => $.evolve({ threadId }),
     Clicked: ($, { threadId }) => {
       if (threadId === '') {
+        return $.evolve({})
+      }
+      return $.run(ClaimDeviceHeader.make({ threadId }))
+    },
+    Claimed: ($, { claimed }) => {
+      const threadId = $.model.threadId
+      if (claimed || threadId === '') {
         return $.evolve({})
       }
       const params = buildDevicePanelParams({ threadId })
@@ -72,6 +90,6 @@ const DeviceHeaderNoDeps = DeviceHeaderDef.make({
           .children(h.span.attr('aria-hidden', 'true').class(deviceIcons.smartphone)),
 })
 
-export const DeviceHeaderButton = DeviceHeaderNoDeps.pipe(Component.provide([ConfigureDeviceHeader.layer], { local: true }))
+export const DeviceHeaderButton = DeviceHeaderNoDeps.pipe(Component.provide([ConfigureDeviceHeader.layer, ClaimDeviceHeader.layer], { local: true }))
 
 export default { component: DeviceHeaderButton, events: IslandEvents } satisfies IslandModule

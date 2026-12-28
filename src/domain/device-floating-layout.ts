@@ -2,6 +2,7 @@ import { PORTRAIT_ASPECT } from './device-live-display.ts'
 import type { DeviceOrientation, DevicePlatform } from './device-values.ts'
 
 export const FLOATING_EDGE_GAP = 12
+export const FLOATING_TOP_GAP = Math.max(FLOATING_EDGE_GAP, 24)
 export const FLOATING_DEFAULT_BOX = 320
 export const FLOATING_TAP_SLOP = 6
 export const FLOATING_MIN_LONG_SIDE = 240
@@ -89,7 +90,7 @@ export interface FloatingLimits {
 export const floatingLimits = (bounds: FloatingBounds, aspect: number): FloatingLimits => {
   const ratio = aspectOf(aspect)
   const innerWidth = Math.max(1, finite(bounds.width, 1) - FLOATING_EDGE_GAP * 2)
-  const innerHeight = Math.max(1, finite(bounds.height, 1) - FLOATING_EDGE_GAP * 2)
+  const innerHeight = Math.max(1, finite(bounds.height, 1) - FLOATING_TOP_GAP - FLOATING_EDGE_GAP)
   const maxWidth = Math.max(1, Math.min(innerWidth, innerHeight * ratio))
   const minimum = floatingMinimumSize(ratio)
   const minWidth = Math.min(minimum.width, maxWidth)
@@ -107,7 +108,7 @@ export const computeFloatingRect = (choice: FloatingChoice, bounds: FloatingBoun
   const defaultLeft = finite(bounds.left, 0) + finite(bounds.width, 1) - FLOATING_EDGE_GAP - width
   const defaultTop = finite(bounds.top, 0) + finite(bounds.height, 1) - FLOATING_EDGE_GAP - height
   const minLeft = finite(bounds.left, 0) + FLOATING_EDGE_GAP
-  const minTop = finite(bounds.top, 0) + FLOATING_EDGE_GAP
+  const minTop = finite(bounds.top, 0) + FLOATING_TOP_GAP
   const maxLeft = finite(bounds.left, 0) + finite(bounds.width, 1) - FLOATING_EDGE_GAP - width
   const maxTop = finite(bounds.top, 0) + finite(bounds.height, 1) - FLOATING_EDGE_GAP - height
   return {
@@ -151,7 +152,7 @@ export const reshapeFloatingRect = (
   const width = Math.round(clampAxis(requestedWidth, limits.minWidth, limits.maxWidth))
   const height = Math.max(1, Math.round(width / ratio))
   const innerLeft = finite(bounds.left, 0) + FLOATING_EDGE_GAP
-  const innerTop = finite(bounds.top, 0) + FLOATING_EDGE_GAP
+  const innerTop = finite(bounds.top, 0) + FLOATING_TOP_GAP
   const innerRight = finite(bounds.left, 0) + finite(bounds.width, 1) - FLOATING_EDGE_GAP
   const innerBottom = finite(bounds.top, 0) + finite(bounds.height, 1) - FLOATING_EDGE_GAP
   const anchorLeft = previousRect.left - innerLeft <= innerRight - (previousRect.left + previousRect.width)
@@ -173,7 +174,7 @@ export const floatingPictureAspect = (width: number, height: number, orientation
 
 export const moveFloatingRect = (rect: FloatingRect, deltaX: number, deltaY: number, bounds: FloatingBounds): FloatingRect => {
   const minLeft = finite(bounds.left, 0) + FLOATING_EDGE_GAP
-  const minTop = finite(bounds.top, 0) + FLOATING_EDGE_GAP
+  const minTop = finite(bounds.top, 0) + FLOATING_TOP_GAP
   const maxLeft = finite(bounds.left, 0) + finite(bounds.width, 1) - FLOATING_EDGE_GAP - rect.width
   const maxTop = finite(bounds.top, 0) + finite(bounds.height, 1) - FLOATING_EDGE_GAP - rect.height
   return {
@@ -227,7 +228,7 @@ export const resizeFloatingRect = (
         ? widthFromX
         : widthFromY
   const innerLeft = finite(bounds.left, 0) + FLOATING_EDGE_GAP
-  const innerTop = finite(bounds.top, 0) + FLOATING_EDGE_GAP
+  const innerTop = finite(bounds.top, 0) + FLOATING_TOP_GAP
   const innerRight = finite(bounds.left, 0) + finite(bounds.width, 1) - FLOATING_EDGE_GAP
   const innerBottom = finite(bounds.top, 0) + finite(bounds.height, 1) - FLOATING_EDGE_GAP
   let maxWidth = Math.max(1, Math.min(innerRight - innerLeft, (innerBottom - innerTop) * ratio))

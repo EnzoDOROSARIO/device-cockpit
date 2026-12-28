@@ -72,27 +72,52 @@ const styles = {
     borderColor: 'border',
     pointerEvents: 'none',
   }),
-  handleGroup: css.class({
+  dragBarGroup: css.class({
     position: 'absolute',
+    top: '-24px',
+    left: 0,
+    right: 0,
+    height: '24px',
     zIndex: 49,
-    width: '12px',
-    height: '12px',
   }),
-  dragHandle: css.class({
+  dragBar: css.class({
     position: 'absolute',
     top: 0,
+    left: 0,
     right: 0,
-    width: '12px',
-    height: '12px',
+    boxSizing: 'border-box',
+    height: '20px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
     cursor: 'grab',
     touchAction: 'none',
-    backgroundColor: 'transparent',
-    touch: { width: '32px', height: '32px', marginTop: -1.25, marginRight: -1.25 },
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: 'border',
+    borderRadius: 'card',
+    boxShadow: '0 4px 12px rgb(0 0 0 / 0.16)',
+    backdropFilter: 'blur(8px)',
+    color: 'fg-muted',
+    transitionProperty: 'opacity',
+    transitionDuration: 'fast',
+  }),
+  dragBarHidden: css.class({ opacity: 0, touch: { opacity: 1 } }),
+  dragBarVisible: css.class({ opacity: 1 }),
+  gripMark: css.class({
+    display: 'inline-flex',
+    flex: 'none',
+    width: '16px',
+    height: '8px',
+    backgroundColor: 'currentColor',
+    maskRepeat: 'no-repeat',
+    maskPosition: 'center',
+    maskSize: 'contain',
+    maskImage:
+      "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 8' fill='black'%3E%3Ccircle cx='3' cy='4' r='1.4'/%3E%3Ccircle cx='8' cy='4' r='1.4'/%3E%3Ccircle cx='13' cy='4' r='1.4'/%3E%3C/svg%3E\")",
   }),
   pill: css.class({
     position: 'absolute',
-    top: 0,
-    right: 0,
     display: 'flex',
     alignItems: 'center',
     gap: 0.25,
@@ -105,11 +130,11 @@ const styles = {
     backgroundColor: 'bg-raised',
     boxShadow: '0 4px 12px rgb(0 0 0 / 0.16)',
     backdropFilter: 'blur(8px)',
+    cursor: 'grab',
     whiteSpace: 'nowrap',
     touchAction: 'none',
     transitionProperty: 'opacity',
     transitionDuration: 'fast',
-    touch: { marginTop: -1.25, marginRight: -1.25 },
   }),
   pillHidden: css.class({ opacity: 0, pointerEvents: 'none' }),
   pillOpen: css.class({ opacity: 1, pointerEvents: 'auto' }),
@@ -120,6 +145,7 @@ const styles = {
     width: '28px',
     height: '28px',
     padding: 0,
+    cursor: 'pointer',
     color: 'fg-muted',
   }),
   panelIcon: css.class({
@@ -664,8 +690,8 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
     if (model.threadId === '') {
       return h.span([])
     }
-    const requestMount = DeviceFloatingRequestsMount({ threadId: model.threadId })
     const active = model.active
+    const requestMount = DeviceFloatingRequestsMount({ threadId: model.threadId, floating: active !== null })
     if (active === null) {
       return h.span.class(styles.passthrough).onMount(requestMount)
     }
@@ -679,6 +705,7 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
     const inset = floatingDragHandleInset(radius)
     const placed = model.measured && model.rect !== null
     const pillClass = model.pillOpen ? styles.pillOpen : styles.pillHidden
+    const barClass = model.pillOpen ? styles.dragBarVisible : styles.dragBarHidden
     const pictureKey = floatingPictureKey(model.threadId, active.key)
     return h.span
       .class(styles.passthrough)
@@ -710,6 +737,20 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
           )
           .children(
             h.div
+              .class(styles.dragBarGroup)
+              .attr('data-floating-handle-group', '')
+              .children(
+                h.div
+                  .class(classes(styles.dragBar, barClass))
+                  .attr('data-floating-drag', '')
+                  .attr('role', 'button')
+                  .attr('tabindex', '0')
+                  .attr('aria-label', 'Move floating device')
+                  .attr('title', 'Move floating device')
+                  .style({ backgroundColor: 'color-mix(in srgb, var(--notre-color-bg-raised) 92%, transparent)' })
+                  .children(h.span.attr('aria-hidden', 'true').class(styles.gripMark)),
+              ),
+            h.div
               .class(styles.surface)
               .attr('data-floating-surface', '')
               .style({ borderRadius: `${radius}px` })
@@ -731,36 +772,31 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
               ),
             h.div.class(styles.ring).style({ borderRadius: `${radius}px` }),
             h.div
-              .class(styles.handleGroup)
-              .attr('data-floating-handle-group', '')
-              .style({ top: `${inset}px`, right: `${inset}px` })
+              .class(classes(styles.pill, pillClass))
+              .attr('data-floating-pill', '')
+              .style({
+                top: `${inset}px`,
+                right: `${inset}px`,
+                borderRadius: '8px',
+                backgroundColor: 'color-mix(in srgb, var(--notre-color-bg-raised) 92%, transparent)',
+              })
               .children(
-                h.div.class(styles.dragHandle).attr('data-floating-drag', '').attr('aria-hidden', 'true'),
-                h.div
-                  .class(classes(styles.pill, pillClass))
-                  .attr('data-floating-pill', '')
-                  .style({
-                    borderRadius: '8px',
-                    backgroundColor: 'color-mix(in srgb, var(--notre-color-bg-raised) 92%, transparent)',
-                  })
-                  .children(
-                    h.button
-                      .attr('type', 'button')
-                      .attr('aria-label', 'Open preview in right panel')
-                      .attr('title', 'Open in right panel')
-                      .attr('data-floating-open-panel', '')
-                      .class(classes(buttonClasses.iconSm, styles.pillButton))
-                      .on('click', DeviceFloatingMessage.ClickedOpenInPanel())
-                      .children(h.span.attr('aria-hidden', 'true').class(styles.panelIcon)),
-                    h.button
-                      .attr('type', 'button')
-                      .attr('aria-label', 'Close floating preview')
-                      .attr('title', 'Close floating preview')
-                      .attr('data-floating-close', '')
-                      .class(classes(buttonClasses.iconSm, styles.pillButton))
-                      .on('click', DeviceFloatingMessage.ClickedClose())
-                      .children(h.span.attr('aria-hidden', 'true').class(iconMasks.close)),
-                  ),
+                h.button
+                  .attr('type', 'button')
+                  .attr('aria-label', 'Open preview in right panel')
+                  .attr('title', 'Open in right panel')
+                  .attr('data-floating-open-panel', '')
+                  .class(classes(buttonClasses.iconSm, styles.pillButton))
+                  .on('click', DeviceFloatingMessage.ClickedOpenInPanel())
+                  .children(h.span.attr('aria-hidden', 'true').class(styles.panelIcon)),
+                h.button
+                  .attr('type', 'button')
+                  .attr('aria-label', 'Close floating preview')
+                  .attr('title', 'Close floating preview')
+                  .attr('data-floating-close', '')
+                  .class(classes(buttonClasses.iconSm, styles.pillButton))
+                  .on('click', DeviceFloatingMessage.ClickedClose())
+                  .children(h.span.attr('aria-hidden', 'true').class(iconMasks.close)),
               ),
             FLOATING_RESIZE_HANDLES.map(handle =>
               h.div.key(handle).class(classes(styles.resizeBase, resizeClassOf[handle])).attr('data-floating-resize', handle).attr('role', 'presentation'),

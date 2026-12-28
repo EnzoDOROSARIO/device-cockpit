@@ -4,7 +4,7 @@
     {
       "id": "device-panel",
       "title": "The Device panel, its device list and its listener",
-      "summary": "The Device panel opens beside one thread from its header button with one list tab per thread and separate tabs per device. It shows the grouped device list, setup child, live screen, starting/loading/empty/error states, stop, stop all, refresh, and a hidden listener for agent-opened sessions.",
+      "summary": "The Device panel opens beside one thread from its header button with one list tab per thread and separate tabs per device, while the same header button docks that thread's floating preview when one is open. It shows the grouped device list, setup child, live screen, starting/loading/empty/error states, stop, stop all, refresh, and a hidden listener for agent-opened sessions.",
       "surfaces": ["web"],
       "operations": ["deviceCockpit.state.watch", "deviceCockpit.state.refresh", "deviceCockpit.open", "deviceCockpit.shutdown", "deviceCockpit.settings.read"],
       "proof": [
@@ -72,6 +72,11 @@
           "kind": "scene",
           "file": "src/views/device/device-header.scene.test.ts",
           "test": "opens the list panel by its explicit key so one list tab per thread is focused or created beside device tabs"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-header.scene.test.ts",
+          "test": "docks the thread float without opening the device list"
         }
       ]
     },
@@ -652,7 +657,7 @@
     {
       "id": "device-floating-preview",
       "title": "The device floating preview over a thread",
-      "summary": "One draggable, resizable live device window per thread, shown when an agent opens a device with the floating setting on and the page wide enough, bounded to the conversation column, shaped from the live picture, remembering only the person's chosen place and width, receiving float and docked page requests, dismissed after a person closes it, and gone when the session ends.",
+      "summary": "One draggable, resizable live device window per thread with a grab bar above the picture and its pill inside the frame, shown when an agent opens a device with the floating setting on and the page wide enough, bounded to the conversation column with room for the bar, shaped from the live picture, remembering only the person's chosen place and width, remembered per thread across a reload while its session lives, receiving float and docked page requests, docked from the device header button, dismissed after a person closes it, and gone when the session ends.",
       "surfaces": ["web"],
       "operations": [
         "deviceCockpit.state.watch",
@@ -709,6 +714,16 @@
         },
         {
           "kind": "unit",
+          "file": "src/domain/device-floating-layout.test.ts",
+          "test": "leaves room for the drag bar at the top when moved up and when the area shrinks"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/device/device-floating-store.test.ts",
+          "test": "keeps the float and its place across a reload and forgets it when the float closes"
+        },
+        {
+          "kind": "unit",
           "file": "src/views/device/device-floating-requests.test.ts",
           "test": "delivers float and docked requests for its thread, ignores wrong payloads and other threads, and unsubscribes"
         },
@@ -716,6 +731,11 @@
           "kind": "scene",
           "file": "src/views/device/device-floating.scene.test.ts",
           "test": "shows the floating screen for a new agent device with the fake service and closes it without closing the session"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-floating.scene.test.ts",
+          "test": "shows a drag bar outside the picture and pill, drags the frame from the bar, and leaves the picture to the device"
         },
         {
           "kind": "scene",
@@ -741,6 +761,11 @@
           "kind": "story",
           "file": "src/views/device/device-floating.story.test.ts",
           "test": "keeps current sessions and retries a failed settings read at the next state instead of losing the device"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/device-floating.story.test.ts",
+          "test": "docks its float and opens its device in the panel when its thread is claimed"
         }
       ]
     },

@@ -1,6 +1,6 @@
 import { Story } from '@effect/ui/testing'
 import { describe, expect, it } from '@effect/vitest'
-import { Duration, Effect } from 'effect'
+import { Duration, Effect, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { IslandEvents } from '@notrecode/web-plugin'
 import { DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
@@ -8,8 +8,10 @@ import { emptyFloatingChoice, floatingAspect } from '../../domain/device-floatin
 import type { DeviceCockpitState, DeviceSession } from '../../domain/device-state.ts'
 import { asDeviceId } from '../../domain/device-values.ts'
 import { makeFakeDeviceService } from '../../testing/fake-device-service.ts'
+import { mountRun } from '../testing/mount-run.ts'
 import { DeviceFloating, ReadFloatingParams, ReadFloatingSettings, WaitFloatingReconnect } from './device-floating.ts'
 import { DeviceFloatingMessage } from './device-floating-message.ts'
+import { claimFloatingDevicePanel, DeviceFloatingRequestsMount } from './device-floating-requests.ts'
 import { readDeviceFloatingStore, resetDeviceFloatingStores } from './device-floating-store.ts'
 
 const configured = (threadId: string) =>
@@ -455,6 +457,60 @@ describe('DeviceFloating story', () => {
       expect(s.model.choice).toEqual(emptyFloatingChoice)
       expect(s.pending).toEqual([])
       expect(s.current.emitted).toEqual([])
+    }),
+  )
+
+  it.effect('docks its float and opens its device in the panel when its thread is claimed', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-claim'
+      const s = yield* configured(threadId)
+      const first = yield* fake.state
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: first }))
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const second = yield* fake.state
+      shownFromState(s, second, threadId, 'fake-ios-phone')
+      const holder = globalThis as { window?: unknown }
+      const hadWindow = Object.hasOwn(globalThis, 'window')
+      const previousWindow = holder.window
+      holder.window = new EventTarget()
+      try {
+        const args = { threadId, floating: true }
+        const run = mountRun<typeof args, DeviceFloatingMessage, Record<string, never>>(DeviceFloatingRequestsMount(args))
+        yield* Effect.forkScoped(
+          run({}, args, Stream.never, message =>
+            Effect.sync(() => {
+              s.send(message)
+            }),
+          ),
+        )
+        yield* Effect.yieldNow
+        expect(claimFloatingDevicePanel('thread-other')).toBe(false)
+        expect(claimFloatingDevicePanel(threadId)).toBe(true)
+        yield* Effect.yieldNow
+        expect(s.model.active).toBeNull()
+        s.emitted(
+          IslandEvents.OpenPanel({
+            kind: DEVICE_PANEL_KIND,
+            params: {
+              threadId,
+              panelKey: `device:${threadId}:ios:fake-ios-phone`,
+              platform: 'ios',
+              deviceId: 'fake-ios-phone',
+            },
+            beside: true,
+          }),
+        )
+        expect(s.current.emitted).toEqual([])
+      } finally {
+        if (hadWindow) {
+          holder.window = previousWindow
+        } else {
+          delete holder.window
+        }
+      }
     }),
   )
 

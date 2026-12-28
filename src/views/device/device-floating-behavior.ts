@@ -72,6 +72,7 @@ export const DeviceFloatingBehavior = Mount.makeStream(
         let args = { ...initialArgs }
         let endGesture: (() => void) | null = null
         let gesture: 'move' | 'resize' | null = null
+        let dragActive = false
         let pendingAspect: number | null = null
         let unsubscribeShape: (() => void) | null = null
         let suppressNextClick = false
@@ -117,10 +118,10 @@ export const DeviceFloatingBehavior = Mount.makeStream(
           }
         }
         const onPointerLeave = (event: PointerEvent): void => {
-          if (event.pointerType === 'touch') {
+          if (event.pointerType === 'touch' || dragActive) {
             return
           }
-          if (group?.contains(document.activeElement) === true) {
+          if (element.contains(element.ownerDocument.activeElement)) {
             return
           }
           notifyPill(false)
@@ -130,7 +131,7 @@ export const DeviceFloatingBehavior = Mount.makeStream(
         }
         const onFocusOut = (event: FocusEvent): void => {
           const next = event.relatedTarget
-          if (isNode(next) && group?.contains(next) === true) {
+          if (dragActive || (isNode(next) && element.contains(next))) {
             return
           }
           notifyPill(false)
@@ -143,7 +144,7 @@ export const DeviceFloatingBehavior = Mount.makeStream(
             return
           }
           const target = isElement(down.target) ? down.target : null
-          if (target !== null && group?.contains(target) === true) {
+          if (target !== null && element.contains(target)) {
             return
           }
           notifyPill(false)
@@ -176,27 +177,31 @@ export const DeviceFloatingBehavior = Mount.makeStream(
             return
           }
           const target = isElement(down.target) ? down.target : null
-          if (target === null || group === null || !group.contains(target)) {
+          if (target === null || !element.contains(target)) {
             return
           }
           const resizer = target.closest<HTMLElement>('[data-floating-resize]')
           if (resizer !== null) {
             return
           }
-          const button = target.closest('button')
+          if (target.closest('button') !== null) {
+            return
+          }
           const onPill = target.closest('[data-floating-pill]') !== null
           const onHandle = target.closest('[data-floating-drag]') !== null
-          if (button === null && !onPill && !onHandle) {
+          if (!onPill && !onHandle) {
             return
           }
           const startRect = args.rect
           if (startRect === null) {
             return
           }
-          if (button === null) {
-            down.preventDefault()
-          }
+          down.preventDefault()
           down.stopPropagation()
+          dragActive = true
+          if (down.pointerType !== 'touch') {
+            notifyPill(true)
+          }
           const startX = down.clientX
           const startY = down.clientY
           const bounds = measureBounds(element)
@@ -209,6 +214,7 @@ export const DeviceFloatingBehavior = Mount.makeStream(
             globalThis.removeEventListener('pointermove', onMove)
             globalThis.removeEventListener('pointerup', onUp)
             globalThis.removeEventListener('pointercancel', onUp)
+            dragActive = false
             if (dragHandle !== null) {
               dragHandle.style.cursor = previousCursor
             }
@@ -239,16 +245,13 @@ export const DeviceFloatingBehavior = Mount.makeStream(
           const onUp = (): void => {
             cleanup()
             if (dragging) {
-              if (button !== null) {
-                armSuppressClick()
-              }
               if (gesture === 'move') {
                 gesture = null
               }
               flushPendingShape()
               return
             }
-            if (button === null && !pillWasOpen) {
+            if (!pillWasOpen) {
               armSuppressClick()
               notifyPill(true)
             }
@@ -347,10 +350,10 @@ export const DeviceFloatingBehavior = Mount.makeStream(
           Effect.sync(() => {
             element.addEventListener('pointerdown', onRootPointerDown)
             globalThis.addEventListener('resize', onWindowResize)
-            group?.addEventListener('pointerenter', onPointerEnter)
-            group?.addEventListener('pointerleave', onPointerLeave)
-            group?.addEventListener('focusin', onFocusIn)
-            group?.addEventListener('focusout', onFocusOut)
+            element.addEventListener('pointerenter', onPointerEnter)
+            element.addEventListener('pointerleave', onPointerLeave)
+            element.addEventListener('focusin', onFocusIn)
+            element.addEventListener('focusout', onFocusOut)
             element.ownerDocument.addEventListener('pointerdown', onDocumentPointerDown, true)
             element.ownerDocument.addEventListener('click', onClickCapture, true)
             let observer: ResizeObserver | null = null
@@ -380,10 +383,10 @@ export const DeviceFloatingBehavior = Mount.makeStream(
               forgetFloatingPictureShape(args.pictureKey)
               element.removeEventListener('pointerdown', onRootPointerDown)
               globalThis.removeEventListener('resize', onWindowResize)
-              group?.removeEventListener('pointerenter', onPointerEnter)
-              group?.removeEventListener('pointerleave', onPointerLeave)
-              group?.removeEventListener('focusin', onFocusIn)
-              group?.removeEventListener('focusout', onFocusOut)
+              element.removeEventListener('pointerenter', onPointerEnter)
+              element.removeEventListener('pointerleave', onPointerLeave)
+              element.removeEventListener('focusin', onFocusIn)
+              element.removeEventListener('focusout', onFocusOut)
               element.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown, true)
               element.ownerDocument.removeEventListener('click', onClickCapture, true)
               observer?.disconnect()

@@ -5,6 +5,7 @@ import { DevicePlatform } from '../../domain/device-values.ts'
 import { DeviceFloatingMessage } from './device-floating-message.ts'
 
 export const DEVICE_FLOATING_REQUEST_EVENT = `${deviceCockpitPluginId}/floating-request`
+export const DEVICE_FLOATING_PANEL_CLAIM_EVENT = `${deviceCockpitPluginId}/floating-panel-claim`
 
 export const DeviceFloatingRequest = Schema.Union([
   Schema.TaggedStruct('float', {
@@ -22,10 +23,21 @@ export const DeviceFloatingRequest = Schema.Union([
 ])
 export type DeviceFloatingRequest = typeof DeviceFloatingRequest.Type
 
+export const DeviceFloatingPanelClaim = Schema.Struct({
+  threadId: Schema.String,
+})
+export type DeviceFloatingPanelClaim = typeof DeviceFloatingPanelClaim.Type
+
 const decodeRequest = Schema.decodeUnknownOption(DeviceFloatingRequest)
+const decodePanelClaim = Schema.decodeUnknownOption(DeviceFloatingPanelClaim)
 
 export const decodeDeviceFloatingRequest = (value: unknown): DeviceFloatingRequest | null => {
   const decoded = decodeRequest(value)
+  return Option.isSome(decoded) ? decoded.value : null
+}
+
+const decodeFloatingPanelClaim = (value: unknown): DeviceFloatingPanelClaim | null => {
+  const decoded = decodePanelClaim(value)
   return Option.isSome(decoded) ? decoded.value : null
 }
 
@@ -36,6 +48,18 @@ export const emitDeviceFloatingRequest = (request: DeviceFloatingRequest, target
     return
   }
   target.dispatchEvent(new CustomEvent(DEVICE_FLOATING_REQUEST_EVENT, { detail: request }))
+}
+
+export const claimFloatingDevicePanel = (threadId: string, target: EventTarget | null = defaultTarget()): boolean => {
+  if (target === null) {
+    return false
+  }
+  const event = new CustomEvent(DEVICE_FLOATING_PANEL_CLAIM_EVENT, {
+    detail: { threadId },
+    cancelable: true,
+  })
+  target.dispatchEvent(event)
+  return event.defaultPrevented
 }
 
 export const listenDeviceFloatingRequests = (
@@ -62,11 +86,38 @@ export const listenDeviceFloatingRequests = (
   }
 }
 
-export const DeviceFloatingRequestsMount = Mount.makeStream(
+export const listenDeviceFloatingPanelClaims = (
+  threadId: string,
+  floating: boolean,
+  listener: () => void,
+  target: EventTarget | null = defaultTarget(),
+): (() => void) => {
+  if (target === null) {
+    return () => undefined
+  }
+  const handler = (event: Event): void => {
+    if (event.defaultPrevented || !floating || !('detail' in event)) {
+      return
+    }
+    const claim = decodeFloatingPanelClaim(event.detail)
+    if (claim === null || claim.threadId !== threadId) {
+      return
+    }
+    event.preventDefault()
+    listener()
+  }
+  target.addEventListener(DEVICE_FLOATING_PANEL_CLAIM_EVENT, handler)
+  return () => {
+    target.removeEventListener(DEVICE_FLOATING_PANEL_CLAIM_EVENT, handler)
+  }
+}
+
+const requestsMount = Mount.makeStream(
   'DeviceFloatingRequests',
   {
     args: {
       threadId: Schema.String,
+      floating: Schema.Boolean,
     },
   },
   (_node: HTMLElement, initialArgs, changes) =>
@@ -76,7 +127,7 @@ export const DeviceFloatingRequestsMount = Mount.makeStream(
         let unlisten: (() => void) | null = null
         const listen = (): void => {
           unlisten?.()
-          unlisten = listenDeviceFloatingRequests(args.threadId, request => {
+          const stopRequests = listenDeviceFloatingRequests(args.threadId, request => {
             if (request._tag === 'float') {
               Queue.offerUnsafe(
                 queue,
@@ -92,6 +143,13 @@ export const DeviceFloatingRequestsMount = Mount.makeStream(
             }
             Queue.offerUnsafe(queue, DeviceFloatingMessage.DockedRequested({ platform: request.platform, deviceId: request.deviceId }))
           })
+          const stopClaim = listenDeviceFloatingPanelClaims(args.threadId, args.floating, () => {
+            Queue.offerUnsafe(queue, DeviceFloatingMessage.ClickedOpenInPanel())
+          })
+          unlisten = () => {
+            stopRequests()
+            stopClaim()
+          }
         }
         yield* changes.pipe(
           Stream.runForEach(next =>
@@ -116,3 +174,13 @@ export const DeviceFloatingRequestsMount = Mount.makeStream(
       }),
     ),
 )
+
+type DeviceFloatingRequestsArgs = { readonly threadId: string; readonly floating?: boolean }
+
+const floatingRequestsMount = Object.assign(
+  (args: DeviceFloatingRequestsArgs) => requestsMount({ threadId: args.threadId, floating: args.floating === true }),
+  requestsMount,
+)
+Object.defineProperty(floatingRequestsMount, 'name', { value: 'DeviceFloatingRequests' })
+
+export const DeviceFloatingRequestsMount = floatingRequestsMount
