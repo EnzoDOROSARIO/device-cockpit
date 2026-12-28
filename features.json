@@ -456,6 +456,40 @@
           "test": "switches between the flat screen and the 3D view and shows each unavailable reason"
         }
       ]
+    },
+    {
+      "id": "device-settings",
+      "title": "The Devices section of NOTREcode settings, with a choice per project",
+      "summary": "Devices settings as a prebuilt Island: Use devices and Agents can use devices with per-project choices, versions of the outside tools, Auto-show floating preview, live refresh from the pushed state revision, and plain text that agent access is not a security lock.",
+      "surfaces": ["web"],
+      "operations": ["deviceCockpit.settings.read", "deviceCockpit.settings.save", "deviceCockpit.tools.plan", "deviceCockpit.state.watch"],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/views/settings/device-settings-model.test.ts",
+          "test": "lists known projects first and keeps overrides for projects no longer listed, with inherited or overridden state"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/queries/device-settings.test.ts",
+          "test": "reads defaults, tool versions and projects from the fake service"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/settings/device-settings.story.test.ts",
+          "test": "loads settings, then reads them again without a reload when the state revision moves"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/settings/device-settings.scene.test.ts",
+          "test": "turns devices on, enables agents, writes and resets a project choice with the inherited state shown"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/settings/device-settings.scene.test.ts",
+          "test": "keeps the agent and project switches disabled while devices are off and after devices come back on"
+        }
+      ]
     }
   ]
 }

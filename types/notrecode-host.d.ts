@@ -405,7 +405,23 @@ declare module '@notrecode/runtime-contracts/ui' {
     readonly source: UiSource
   }
 
-  export type UiContribution = PanelKind | SlotItem
+  /** One page of Settings (`SettingsSection`): its list entry and the Island that draws it. */
+  export interface SettingsSection {
+    readonly _tag: 'SettingsSection'
+    readonly plugin: string
+    readonly id: string
+    readonly title: string
+    readonly group: 'harness' | 'plugins'
+    readonly category?: 'general' | 'people' | 'models' | 'data' | 'advanced' | 'plugins'
+    readonly icon?: string
+    readonly keywords?: string
+    readonly description?: string
+    readonly rank?: number
+    readonly draws?: ReadonlyArray<string>
+    readonly source: UiSource
+  }
+
+  export type UiContribution = PanelKind | SlotItem | SettingsSection
 
   export const contributeUi: (options: { readonly plugin: string; readonly entries: ReadonlyArray<UiContribution>; readonly part?: string }) => EachContribution
 }
@@ -424,7 +440,7 @@ declare module '@notrecode/runtime-contracts/ui-host' {
 declare module '@notrecode/web-plugin/client' {
   import type { InvokeError } from '@notrecode/kernel/errors'
   import type { OperationDef, StreamKind, UnaryKind } from '@notrecode/kernel/operation'
-  import type { Context, Effect, Stream } from 'effect'
+  import type { Context, Effect, Schema, Stream } from 'effect'
 
   /** `packages/transport/src/errors.ts`: the transport's own failures, Schema tagged errors. */
   export interface Disconnected {
@@ -448,6 +464,7 @@ declare module '@notrecode/web-plugin/client' {
   /** The page's connection to the kernel (`TransportClient`): the members the views call. */
   export interface TransportClient {
     readonly invoke: <I, O, E>(operation: OperationDef<I, O, E, UnaryKind>, input: NoInfer<I>) => Effect.Effect<O, E | ClientError>
+    readonly invokeById: (operation: string, input: Schema.Json) => Effect.Effect<Schema.Json, ClientError>
     /**
      * A subscription whose operation and input match another caller's shares its one server stream. `replay` (a
      * snapshot-style feed: a snapshot, then changes) hands a late subscriber what the shared stream already sent, up to

@@ -1,0 +1,148 @@
+import { Story } from '@effect/ui/testing'
+import { describe, expect, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import { defaultDeviceCockpitSettings } from '../../domain/device-settings.ts'
+import { initialDeviceCockpitState } from '../../domain/device-state.ts'
+import { deviceToolNames, deviceToolSpecs } from '../../domain/device-tools.ts'
+import { DeviceSettingsNoDeps } from './device-settings.ts'
+import { DeviceSettingsMessage, LoadDeviceSettings, ReadDeviceSettings, SaveDeviceSettings } from './device-settings-message.ts'
+
+const plan = {
+  tools: deviceToolNames.map(name => ({
+    name,
+    version: deviceToolSpecs[name].version,
+    source: deviceToolSpecs[name].source,
+    sizeBytes: deviceToolSpecs[name].sizeBytes,
+    destination: `/tmp/device-cockpit-test/${name}`,
+    installed: false,
+  })),
+}
+const projects = [
+  { path: '/work/a', name: 'Work A' },
+  { path: '/work/b', name: 'Work B' },
+]
+const stateAt = (revision: number, service: 'disabled' | 'ready' = 'disabled') => ({
+  ...initialDeviceCockpitState(),
+  revision,
+  service: { state: service, detail: null },
+})
+
+const loaded = () =>
+  Effect.gen(function* () {
+    const s = yield* Story.make(DeviceSettingsNoDeps, {})
+    s.expectExact(LoadDeviceSettings).resolve(
+      LoadDeviceSettings,
+      DeviceSettingsMessage.SectionLoaded({ settings: defaultDeviceCockpitSettings, tools: plan, projects }),
+    )
+    return s
+  })
+
+describe('DeviceSettings story', () => {
+  it.effect('loads settings, then reads them again without a reload when the state revision moves', () =>
+    Effect.gen(function* () {
+      const s = yield* loaded()
+      expect(s.subscriptions).toEqual(['state'])
+      expect(s.model.settings).toEqual(defaultDeviceCockpitSettings)
+      expect(s.model.tools).toEqual(plan)
+      expect(s.model.projects).toEqual(projects)
+
+      s.subscription('state', DeviceSettingsMessage.StateWatched({ state: stateAt(0) })).expectNone()
+      expect(s.model.lastRevision).toBe(0)
+
+      s.subscription('state', DeviceSettingsMessage.StateWatched({ state: stateAt(1, 'ready') })).expectExact(ReadDeviceSettings)
+      expect(s.model.lastRevision).toBe(1)
+      const changed = { ...defaultDeviceCockpitSettings, useDevices: true, agentAccess: true, autoShowFloating: false }
+      s.resolve(ReadDeviceSettings, DeviceSettingsMessage.SettingsRead({ settings: changed })).expectNone()
+      expect(s.model.settings).toEqual(changed)
+    }),
+  )
+
+  it.effect('saves each toggle, re-reads the server state after devices go off, and keeps agents off until enabled again', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DeviceSettingsNoDeps, {})
+      const enabled = {
+        ...defaultDeviceCockpitSettings,
+        useDevices: true,
+        agentAccess: true,
+        projectAgentAccess: { '/work/a': false, '/work/b': true },
+        onboardingCompleted: true,
+      }
+      s.expectExact(LoadDeviceSettings).resolve(LoadDeviceSettings, DeviceSettingsMessage.SectionLoaded({ settings: enabled, tools: plan, projects }))
+
+      s.send(DeviceSettingsMessage.ToggledProjectAccess({ project: '/work/b' }))
+        .expectExact(SaveDeviceSettings.make({ patch: { projectAgentAccess: { '/work/a': false, '/work/b': false } } }))
+        .resolve(
+          SaveDeviceSettings,
+          DeviceSettingsMessage.SettingsSaved({ settings: { ...enabled, projectAgentAccess: { '/work/a': false, '/work/b': false } } }),
+        )
+      expect(s.model.saving).toBe('')
+
+      s.send(DeviceSettingsMessage.ResetProjectAccess({ project: '/work/a' }))
+        .expectExact(SaveDeviceSettings.make({ patch: { projectAgentAccess: { '/work/b': false } } }))
+        .resolve(SaveDeviceSettings, DeviceSettingsMessage.SettingsSaved({ settings: { ...enabled, projectAgentAccess: { '/work/b': false } } }))
+
+      s.send(DeviceSettingsMessage.ToggledAutoShowFloating())
+        .expectExact(SaveDeviceSettings.make({ patch: { autoShowFloating: false } }))
+        .resolve(SaveDeviceSettings, DeviceSettingsMessage.SettingsSaved({ settings: { ...enabled, autoShowFloating: false } }))
+      expect(s.model.settings?.autoShowFloating).toBe(false)
+      s.send(DeviceSettingsMessage.ResetAutoShowFloating())
+        .expectExact(SaveDeviceSettings.make({ patch: { autoShowFloating: true } }))
+        .resolve(SaveDeviceSettings, DeviceSettingsMessage.SettingsSaved({ settings: enabled }))
+
+      s.send(DeviceSettingsMessage.ToggledUseDevices())
+        .expectExact(SaveDeviceSettings.make({ patch: { useDevices: false } }))
+        .resolve(
+          SaveDeviceSettings,
+          DeviceSettingsMessage.SettingsSaved({
+            settings: { ...enabled, useDevices: false, agentAccess: false, projectAgentAccess: { '/work/a': false } },
+          }),
+        )
+      expect(s.model.settings?.projectAgentAccess).toEqual({ '/work/a': false })
+
+      s.send(DeviceSettingsMessage.ToggledAgentAccess()).expectNone()
+      s.send(DeviceSettingsMessage.ToggledProjectAccess({ project: '/work/a' })).expectNone()
+      s.send(DeviceSettingsMessage.ToggledUseDevices())
+        .expectExact(SaveDeviceSettings.make({ patch: { useDevices: true } }))
+        .resolve(
+          SaveDeviceSettings,
+          DeviceSettingsMessage.SettingsSaved({
+            settings: { ...enabled, useDevices: true, agentAccess: false, projectAgentAccess: { '/work/a': false } },
+          }),
+        )
+      expect(s.model.settings?.agentAccess).toBe(false)
+
+      s.send(DeviceSettingsMessage.ToggledAgentAccess())
+        .expectExact(SaveDeviceSettings.make({ patch: { agentAccess: true } }))
+        .resolve(
+          SaveDeviceSettings,
+          DeviceSettingsMessage.SettingsSaved({
+            settings: { ...enabled, useDevices: true, agentAccess: true, projectAgentAccess: { '/work/a': false } },
+          }),
+        )
+      expect(s.model.settings?.agentAccess).toBe(true)
+    }),
+  )
+
+  it.effect('keeps a failed load retryable and shows a failed save until the next action', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DeviceSettingsNoDeps, {})
+      s.expectExact(LoadDeviceSettings)
+        .resolve(LoadDeviceSettings, DeviceSettingsMessage.LoadFailed({ message: 'The server did not answer.' }))
+        .expectNone()
+      expect(s.model.settings).toBeNull()
+      expect(s.model.loadError).toBe('The server did not answer.')
+
+      s.send(DeviceSettingsMessage.ClickedRetry())
+        .expectExact(LoadDeviceSettings)
+        .resolve(LoadDeviceSettings, DeviceSettingsMessage.SectionLoaded({ settings: defaultDeviceCockpitSettings, tools: plan, projects }))
+      expect(s.model.loadError).toBe('')
+
+      s.send(DeviceSettingsMessage.ToggledAutoShowFloating())
+        .expectExact(SaveDeviceSettings.make({ patch: { autoShowFloating: false } }))
+        .resolve(SaveDeviceSettings, DeviceSettingsMessage.SettingsSaveFailed({ message: 'Could not save.' }))
+      expect(s.model.error).toBe('Could not save.')
+      expect(s.model.saving).toBe('')
+      expect(s.model.settings?.autoShowFloating).toBe(true)
+    }),
+  )
+})

@@ -1,0 +1,112 @@
+import { Component, Subscription } from '@effect/ui'
+import { Html } from '@effect/ui/html'
+import { IslandEvents } from '@notrecode/web-plugin'
+import type { IslandModule } from '@notrecode/web-plugin'
+import { KernelClient } from '@notrecode/web-plugin/client'
+import { Effect, Stream } from 'effect'
+import { deviceCockpitStateWatch } from '../../contracts/operations/state.ts'
+import { DeviceSettingsMessage, LoadDeviceSettings, ReadDeviceSettings, SaveDeviceSettings } from './device-settings-message.ts'
+import { DeviceSettingsModel, resetProjectAccess, setProjectAccess } from './device-settings-model.ts'
+import { DeviceSettingsContent } from './device-settings-view.ts'
+
+const watchState = Stream.unwrap(
+  Effect.gen(function* () {
+    const client = yield* KernelClient
+    return client.stream(deviceCockpitStateWatch, {})
+  }),
+).pipe(
+  Stream.map(state => DeviceSettingsMessage.StateWatched({ state })),
+  Stream.catchCause(() => Stream.empty),
+)
+
+const DeviceSettingsDef = Html.component({
+  name: 'DeviceSettings',
+  model: DeviceSettingsModel,
+  message: DeviceSettingsMessage,
+  events: IslandEvents,
+})
+
+export const DeviceSettingsNoDeps = DeviceSettingsDef.make({
+  init: $ =>
+    $.set({
+      settings: null,
+      tools: null,
+      projects: [],
+      state: null,
+      lastRevision: null,
+      saving: '',
+      loadError: '',
+      error: '',
+      openTool: null,
+    }).run(LoadDeviceSettings.make()),
+  subscriptions: () => [Subscription.make('state', watchState)],
+  update: {
+    SectionLoaded: ($, { settings, tools, projects }) => $.evolve({ settings, tools, projects, loadError: '', error: '' }),
+    LoadFailed: ($, { message }) => $.evolve({ settings: null, loadError: message, error: '' }),
+    SettingsRead: ($, { settings }) => $.evolve({ settings, error: '' }),
+    SettingsReadFailed: ($, { message }) => $.evolve({ error: message }),
+    SettingsSaved: ($, { settings }) => $.evolve({ settings, saving: '', error: '' }),
+    SettingsSaveFailed: ($, { message }) => $.evolve({ saving: '', error: message }),
+    StateWatched: ($, { state }) => {
+      const moved = $.model.lastRevision !== null && $.model.lastRevision !== state.revision
+      const next = $.evolve({ state, lastRevision: state.revision })
+      return moved && $.model.saving === '' && $.model.settings !== null ? next.run(ReadDeviceSettings.make()) : next
+    },
+    ToggledUseDevices: $ => {
+      const settings = $.model.settings
+      if (settings === null || $.model.saving !== '') {
+        return $
+      }
+      return $.evolve({ saving: 'useDevices', error: '' }).run(SaveDeviceSettings.make({ patch: { useDevices: !settings.useDevices } }))
+    },
+    ToggledAgentAccess: $ => {
+      const settings = $.model.settings
+      if (settings === null || !settings.useDevices || $.model.saving !== '') {
+        return $
+      }
+      return $.evolve({ saving: 'agentAccess', error: '' }).run(SaveDeviceSettings.make({ patch: { agentAccess: !settings.agentAccess } }))
+    },
+    ToggledProjectAccess: ($, { project }) => {
+      const settings = $.model.settings
+      if (settings === null || !settings.useDevices || $.model.saving !== '') {
+        return $
+      }
+      const current = settings.projectAgentAccess[project] ?? settings.agentAccess
+      return $.evolve({ saving: 'project', error: '' }).run(
+        SaveDeviceSettings.make({ patch: { projectAgentAccess: setProjectAccess(settings.projectAgentAccess, project, !current) } }),
+      )
+    },
+    ResetProjectAccess: ($, { project }) => {
+      const settings = $.model.settings
+      if (settings === null || !settings.useDevices || $.model.saving !== '' || settings.projectAgentAccess[project] === undefined) {
+        return $
+      }
+      return $.evolve({ saving: 'project', error: '' }).run(
+        SaveDeviceSettings.make({ patch: { projectAgentAccess: resetProjectAccess(settings.projectAgentAccess, project) } }),
+      )
+    },
+    ToggledAutoShowFloating: $ => {
+      const settings = $.model.settings
+      if (settings === null || $.model.saving !== '') {
+        return $
+      }
+      return $.evolve({ saving: 'autoShowFloating', error: '' }).run(SaveDeviceSettings.make({ patch: { autoShowFloating: !settings.autoShowFloating } }))
+    },
+    ResetAutoShowFloating: $ => {
+      const settings = $.model.settings
+      if (settings === null || $.model.saving !== '') {
+        return $
+      }
+      return $.evolve({ saving: 'autoShowFloating', error: '' }).run(SaveDeviceSettings.make({ patch: { autoShowFloating: true } }))
+    },
+    ClickedToolDetails: ($, { tool }) => $.evolve({ openTool: $.model.openTool === tool ? null : tool }),
+    ClickedRetry: $ => $.evolve({ settings: null, tools: null, projects: [], loadError: '', error: '' }).run(LoadDeviceSettings.make()),
+  },
+  view: (h, model) => DeviceSettingsContent(h, model),
+})
+
+export const DeviceSettings = DeviceSettingsNoDeps.pipe(
+  Component.provide([LoadDeviceSettings.layer, ReadDeviceSettings.layer, SaveDeviceSettings.layer], { local: true }),
+)
+
+export default { component: DeviceSettings, events: IslandEvents } satisfies IslandModule

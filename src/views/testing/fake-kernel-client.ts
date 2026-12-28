@@ -76,6 +76,9 @@ const fromWireFailure = <E>(operation: ErrorContract<E>, failure: WireFailure): 
     : Effect.flatMap(decodeJson(operation.error)(failure.encoded).pipe(Effect.orDie), Effect.fail)
 }
 
+const wireFailureToClientError = (error: WireFailure): ClientError =>
+  error._tag === 'OperationError' ? { _tag: 'OperationDenied', message: 'Fake kernel client: the operation failed' } : error
+
 export const makeFakeKernelClient = (handlers: ReadonlyArray<FakeOperationHandler>): FakeKernelClient => {
   const calls: Array<FakeKernelCall> = []
   const byOperation = new Map(handlers.map(handler => [handler.operation, handler]))
@@ -91,6 +94,18 @@ export const makeFakeKernelClient = (handlers: ReadonlyArray<FakeOperationHandle
         }
         const answer = yield* handler.invoke(sent).pipe(Effect.catch(error => fromWireFailure(operation, error)))
         return yield* decodeJson(operation.output)(answer).pipe(Effect.orDie)
+      }),
+    invokeById: (operation, input) =>
+      Effect.gen(function* () {
+        calls.push({ operation, input })
+        const handler = byOperation.get(operation)
+        if (handler === undefined) {
+          return yield* Effect.fail(notAnswered(operation))
+        }
+        return yield* handler.invoke(input).pipe(
+          Effect.flatMap(value => Schema.decodeUnknownEffect(Schema.Json)(value).pipe(Effect.orDie)),
+          Effect.mapError(wireFailureToClientError),
+        )
       }),
     stream: <I, O, E>(
       operation: OperationDef<I, O, E, 'stream' | 'subscription'>,
