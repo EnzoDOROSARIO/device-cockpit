@@ -164,6 +164,55 @@
           "test": "stops everything and ends viewers when the Android phone helper checksum is wrong"
         }
       ]
+    },
+    {
+      "id": "device-platform-ios",
+      "title": "The iOS simulator platform",
+      "summary": "Availability, device listing completed with simctl, boot with timeouts, shutdown, live AVCC/MJPEG translation, input with rotation and edge handling, detail, typed actions, screenshot PNG checks, accessibility, event log and foreground app.",
+      "surfaces": ["server"],
+      "operations": [
+        "deviceCockpit.open",
+        "deviceCockpit.live.video",
+        "deviceCockpit.live.input",
+        "deviceCockpit.detail.read",
+        "deviceCockpit.action.run",
+        "deviceCockpit.screenshot",
+        "deviceCockpit.accessibility.read",
+        "deviceCockpit.eventLog.watch",
+        "deviceCockpit.foreground.watch"
+      ],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-ios.test.ts",
+          "test": "lists hub simulators and completes the list with available simctl simulators, without doubles"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-ios.test.ts",
+          "test": "translates the generated AVCC sample into our live frames, with repeated decoders and complete PNG screenshots"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-ios.test.ts",
+          "test": "translates input batches with rotation undone, bottom edge only for swipes, repeated keys and silent text"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-ios.test.ts",
+          "test": "reads detail and runs every iOS typed action with argument lists never a shell"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-ios.test.ts",
+          "test": "keeps every call on the short list and every device call names this simulator"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/ios-protocol.test.ts",
+          "test": "checks complete PNGs and rejects truncated or corrupted ones"
+        }
+      ]
     }
   ]
 }
