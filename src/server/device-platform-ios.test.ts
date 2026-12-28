@@ -11,8 +11,10 @@ import { DeviceOperationFailed } from '../domain/device-errors.ts'
 import type { DevicePlatformShape } from './device-platform.ts'
 import type { HubRequest } from './device-hub.ts'
 import { makeDevicePlatformIos } from './device-platform-ios.ts'
+import type { CommandResult, CommandRunner } from './ios-command-runner.ts'
 import { parsePng } from './ios-png.ts'
 import type { IosPlatformOptions } from './device-platform-ios.ts'
+import type { KeyModifiers, LiveInputEvent } from '../domain/device-input.ts'
 import { FAKE_IOS_DEVICE_ID, FAKE_IOS_EXTRA_ID, createLoopbackHub, fakeSimctlJson, startFakeIosHub } from '../testing/fake-ios-hub.ts'
 import type { FakeIosHub, FakeIosHubOptions } from '../testing/fake-ios-hub.ts'
 
@@ -86,6 +88,114 @@ const readCommands = (logPath: string): ReadonlyArray<CommandLog> =>
   readFileSync(logPath, 'utf8')
     .split('\n')
     .flatMap(line => (line.trim() === '' ? [] : [decodeCommandLog(line)]))
+
+interface DefaultsBehavior {
+  readonly stdout?: string
+  readonly failure?: string
+  readonly started?: Deferred.Deferred<void>
+  readonly gate?: Deferred.Deferred<void>
+}
+
+interface LayoutCommand {
+  readonly command: string
+  readonly args: ReadonlyArray<string>
+}
+
+const okResult = (stdout: string): CommandResult => ({ stdout, stderr: '', exitCode: 0, signal: null })
+
+const layoutRunner = (behavior: { readonly keyboards?: DefaultsBehavior; readonly languages?: DefaultsBehavior }) => {
+  const calls: Array<LayoutCommand> = []
+  const defaults = (spec: DefaultsBehavior | undefined): Effect.Effect<CommandResult, DeviceOperationFailed> =>
+    Effect.gen(function* () {
+      if (spec === undefined) {
+        return yield* new DeviceOperationFailed({ message: 'defaults key is missing' })
+      }
+      if (spec.started !== undefined) {
+        yield* Deferred.succeed(spec.started, undefined).pipe(Effect.ignore)
+      }
+      if (spec.gate !== undefined) {
+        yield* Deferred.await(spec.gate)
+      }
+      if (spec.failure !== undefined) {
+        return yield* new DeviceOperationFailed({ message: spec.failure })
+      }
+      return okResult(spec.stdout ?? '')
+    })
+  const runner: CommandRunner = {
+    run: (command, args) =>
+      Effect.gen(function* () {
+        calls.push({ command, args })
+        if (command === 'xcrun' && args[0] === 'simctl' && args[1] === 'list' && args[2] === 'devices') {
+          return okResult(JSON.stringify(fakeSimctlJson()))
+        }
+        if (command === 'xcrun' && args[0] === 'simctl' && args[1] === 'spawn' && args[3] === 'defaults' && args[4] === 'read' && args[5] === '-g') {
+          return yield* defaults(args[6] === 'AppleKeyboards' ? behavior.keyboards : args[6] === 'AppleLanguages' ? behavior.languages : undefined)
+        }
+        return yield* new DeviceOperationFailed({ message: `unexpected command ${command} ${args.join(' ')}` })
+      }),
+  }
+  return { runner, calls }
+}
+
+const defaultsKeys = (calls: ReadonlyArray<LayoutCommand>): ReadonlyArray<string | undefined> =>
+  calls.flatMap(call => {
+    const args = call.args
+    return call.command === 'xcrun' && args[0] === 'simctl' && args[1] === 'spawn' && args[3] === 'defaults' && args[4] === 'read' && args[5] === '-g'
+      ? [args[6]]
+      : []
+  })
+
+const nextTick = (): Effect.Effect<void> =>
+  Effect.promise(
+    () =>
+      new Promise<void>(resolve => {
+        setImmediate(resolve)
+      }),
+  )
+
+const noModifiers: KeyModifiers = { alt: false, ctrl: false, meta: false, shift: false }
+const keyDown = (code: string, key: string, modifiers: KeyModifiers = noModifiers): LiveInputEvent => ({
+  _tag: 'key',
+  action: 'down',
+  code,
+  key,
+  modifiers,
+})
+const keyUp = (code: string, key: string, modifiers: KeyModifiers = noModifiers): LiveInputEvent => ({
+  _tag: 'key',
+  action: 'up',
+  code,
+  key,
+  modifiers,
+})
+
+const usageOf = (payload: unknown): number | null => {
+  if (typeof payload !== 'object' || payload === null || !('usage' in payload)) {
+    return null
+  }
+  const usage = payload.usage
+  return typeof usage === 'number' ? usage : null
+}
+
+const probeKeyA = (hub: FakeIosHub, platform: DevicePlatformShape) =>
+  Effect.gen(function* () {
+    const before = hub.wsMessages.length
+    yield* platform.input(DEVICE_ID, [keyDown('KeyA', 'a'), keyUp('KeyA', 'a')])
+    expect(yield* waitForWsMessages(hub, before + 2)).toBe(true)
+    return hub.wsMessages.slice(before).map(message => message.payload)
+  })
+
+const waitForFrenchLayout = (hub: FakeIosHub, platform: DevicePlatformShape) =>
+  Effect.gen(function* () {
+    for (let index = 0; index < 100; index += 1) {
+      yield* nextTick()
+      const payloads = yield* probeKeyA(hub, platform)
+      if (usageOf(payloads[0]) === 0x14) {
+        return payloads
+      }
+    }
+    return null
+  })
 
 const scenario = <A>(options: ScenarioOptions, run: (context: ScenarioContext) => Effect.Effect<A, unknown, never>): Effect.Effect<A, unknown, never> =>
   Effect.scoped(
@@ -1225,6 +1335,175 @@ describe('DevicePlatformIos', () => {
             expect(outcome.value).toMatchObject({ _tag: 'DeviceOperationFailed' })
             expect(outcome.value.message).toContain('limit')
           }
+        }),
+      ),
+    30_000,
+  )
+
+  it.effect(
+    'reads the simulator keyboard layout once when its session opens and types with the French layout',
+    () => {
+      const layout = layoutRunner({ keyboards: { stdout: '(\n    "fr_FR@hw=French;sw=AZERTY"\n)\n' } })
+      return scenario({ platform: { runner: layout.runner } }, ({ hub, platform }) =>
+        Effect.gen(function* () {
+          hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
+          yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+          expect(yield* waitForFrenchLayout(hub, platform)).toEqual([
+            { type: 'down', usage: 0x14, key: 'a' },
+            { type: 'up', usage: 0x14 },
+          ])
+          expect(yield* probeKeyA(hub, platform)).toEqual([
+            { type: 'down', usage: 0x14, key: 'a' },
+            { type: 'up', usage: 0x14 },
+          ])
+          const spawnCalls = layout.calls.filter(call => call.command === 'xcrun' && call.args[0] === 'simctl' && call.args[1] === 'spawn')
+          expect(spawnCalls.map(call => call.args)).toEqual([['simctl', 'spawn', FAKE_IOS_DEVICE_ID, 'defaults', 'read', '-g', 'AppleKeyboards']])
+          expect(layout.calls.every(call => !call.args.includes('write'))).toBe(true)
+        }),
+      )
+    },
+    30_000,
+  )
+
+  it.effect(
+    'reads AppleLanguages when AppleKeyboards has no list',
+    () => {
+      const layout = layoutRunner({
+        keyboards: { stdout: '()\n' },
+        languages: { stdout: '(\n    "fr-FR",\n    "en-US"\n)\n' },
+      })
+      return scenario({ platform: { runner: layout.runner } }, ({ hub, platform }) =>
+        Effect.gen(function* () {
+          hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
+          yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+          expect(yield* waitForFrenchLayout(hub, platform)).toEqual([
+            { type: 'down', usage: 0x14, key: 'a' },
+            { type: 'up', usage: 0x14 },
+          ])
+          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleLanguages'])
+        }),
+      )
+    },
+    30_000,
+  )
+
+  it.effect(
+    'keeps physical positions for Belgian French and does not read AppleLanguages when a keyboard list exists',
+    () => {
+      const layout = layoutRunner({
+        keyboards: { stdout: '(\n    "fr_BE@hw=Belgian;sw=AZERTY"\n)\n' },
+        languages: { stdout: '(\n    "fr-FR"\n)\n' },
+      })
+      return scenario({ platform: { runner: layout.runner } }, ({ hub, platform }) =>
+        Effect.gen(function* () {
+          hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
+          yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+          for (let index = 0; index < 100 && defaultsKeys(layout.calls).length === 0; index += 1) {
+            yield* nextTick()
+          }
+          for (let index = 0; index < 5; index += 1) {
+            yield* nextTick()
+          }
+          expect(yield* probeKeyA(hub, platform)).toEqual([
+            { type: 'down', usage: 0x04, key: 'a' },
+            { type: 'up', usage: 0x04 },
+          ])
+          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards'])
+        }),
+      )
+    },
+    30_000,
+  )
+
+  it.effect(
+    'does not wait for a slow layout read, uses positions until it finishes, then switches to French',
+    () =>
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>()
+        const started = yield* Deferred.make<void>()
+        const layout = layoutRunner({
+          keyboards: { stdout: '(\n    "fr_FR@hw=French;sw=AZERTY"\n)\n', started, gate },
+        })
+        yield* scenario({ platform: { runner: layout.runner } }, ({ hub, platform }) =>
+          Effect.gen(function* () {
+            hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
+            yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+            yield* Deferred.await(started)
+            expect(yield* probeKeyA(hub, platform)).toEqual([
+              { type: 'down', usage: 0x04, key: 'a' },
+              { type: 'up', usage: 0x04 },
+            ])
+            yield* Deferred.succeed(gate, undefined)
+            expect(yield* waitForFrenchLayout(hub, platform)).not.toBeNull()
+            expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards'])
+          }),
+        )
+      }),
+    30_000,
+  )
+
+  it.effect(
+    'opens the device and keeps positions when reading the keyboard layout fails',
+    () => {
+      const layout = layoutRunner({
+        keyboards: { failure: 'no keyboard defaults' },
+        languages: { failure: 'no language defaults' },
+      })
+      return scenario({ platform: { runner: layout.runner } }, ({ hub, platform }) =>
+        Effect.gen(function* () {
+          hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
+          yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+          for (let index = 0; index < 100 && defaultsKeys(layout.calls).length < 2; index += 1) {
+            yield* nextTick()
+          }
+          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleLanguages'])
+          expect(yield* probeKeyA(hub, platform)).toEqual([
+            { type: 'down', usage: 0x04, key: 'a' },
+            { type: 'up', usage: 0x04 },
+          ])
+        }),
+      )
+    },
+    30_000,
+  )
+
+  it.effect(
+    'forgets held keys and modifiers when the input socket is lost',
+    () =>
+      scenario({}, ({ hub, platform }) =>
+        Effect.gen(function* () {
+          const shift = { ...noModifiers, shift: true }
+          yield* platform.input(DEVICE_ID, [keyDown('ShiftLeft', 'Shift', shift), keyDown('KeyA', 'A', shift)])
+          expect(yield* waitForWsMessages(hub, 2)).toBe(true)
+          hub.dropWsSockets()
+          expect(yield* advanceUntil(() => hub.wsOpenCount() === 0, 20, 50)).toBe(true)
+          for (let index = 0; index < 20; index += 1) {
+            yield* nextTick()
+          }
+          const before = hub.wsMessages.length
+          yield* platform.input(DEVICE_ID, [keyDown('KeyA', 'a')])
+          expect(yield* waitForWsMessages(hub, before + 1)).toBe(true)
+          expect(hub.wsMessages.length).toBe(before + 1)
+          expect(hub.wsMessages[before]?.payload).toEqual({ type: 'down', usage: 0x04, key: 'a' })
+        }),
+      ),
+    30_000,
+  )
+
+  it.effect(
+    'releases held keys and modifiers when a device is stopped',
+    () =>
+      scenario({}, ({ hub, platform }) =>
+        Effect.gen(function* () {
+          const shift = { ...noModifiers, shift: true }
+          yield* platform.input(DEVICE_ID, [keyDown('ShiftLeft', 'Shift', shift), keyDown('KeyA', 'A', shift)])
+          expect(yield* waitForWsMessages(hub, 2)).toBe(true)
+          yield* platform.shutDown(DEVICE_ID)
+          expect(yield* waitForWsMessages(hub, 4)).toBe(true)
+          expect(hub.wsMessages.slice(2).map(message => message.payload)).toEqual([
+            { type: 'up', usage: 0x04 },
+            { type: 'up', usage: 0xe1 },
+          ])
         }),
       ),
     30_000,

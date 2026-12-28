@@ -12,9 +12,13 @@ header, drawn with [Effect UI](https://github.com/Effect-TS/ui) and [YumCSS](htt
 - **Device list**: iOS Simulators found by the hub and completed with `xcrun simctl`, grouped as iOS Simulators. Each
   row can be started/opened or stopped; **Refresh devices** and **Stop all devices** are there too.
 - **Live screen**: the started Simulator streams over H.264 on a canvas fitted to the panel. You can tap, long-press,
-  drag and scroll with touch gestures, swipe up from the bottom edge for Home, and type with the Mac keyboard (physical
-  key positions, so the Simulator's own layout applies). Two panels can watch the same device; closing one leaves the
-  other running. The stream renews before its 60-second lifetime while a held drag keeps its finger.
+  drag and scroll with touch gestures, swipe up from the bottom edge for Home, and type with the Mac keyboard. When the
+  Simulator's hardware keyboard layout is French AZERTY (read once when the device opens), each typed character is sent
+  as that character with the French key and modifiers, so US and AZERTY Mac keyboards both type what was typed; on any
+  other layout, physical key positions are sent and the Simulator's own layout applies. Only US and French layouts are
+  mapped; after changing the keyboard layout inside iOS the device must be opened again, and dead keys such as `^` then
+  `e` are not composed. Two panels can watch the same device; closing one leaves the other running. The stream renews
+  before its 60-second lifetime while a held drag keeps its finger.
 - **What is not there yet**: Android emulators and phones are only a stand-in and the list says Android support comes
   later; agent access has a setup step and saves the choice, but agents cannot drive devices yet; the controls rail and
   settings page are not built in this slice, so there are no Home/Rotate buttons or device settings UI.

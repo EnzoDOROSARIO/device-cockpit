@@ -22,8 +22,8 @@ import { DevicePlatformIos } from './device-platform.ts'
 import type { DevicePlatformShape, PlatformLiveRequest, PlatformStartInput } from './device-platform.ts'
 import { commandEnvironmentOf, environmentOf, makeSpawnCommandRunner } from './ios-command-runner.ts'
 import type { CommandRunner, XcrunEnvironment } from './ios-command-runner.ts'
-import { initialIosInputState, translateIosInputEvents } from './ios-input.ts'
-import type { IosButtonUnavailable } from './ios-input.ts'
+import { initialIosInputState, iosKeyboardLayoutFromDefaults, parseIosDefaultsStringList, translateIosInputEvents } from './ios-input.ts'
+import type { IosButtonUnavailable, IosKeyboardLayout } from './ios-input.ts'
 import { parsePng } from './ios-png.ts'
 import {
   accessibilityErrorOf,
@@ -58,6 +58,7 @@ const COMMAND_TIMEOUT_MS = 30_000
 const DETAIL_COMMAND_TIMEOUT_MS = 15_000
 const LINK_ADMITTED_TIMEOUT_MS = 5000
 const HINGE_TIMEOUT_MS = 10_000
+const LAYOUT_READ_TIMEOUT_MS = 5000
 const VIEWER_MAX_QUEUED_FRAMES = 8
 const END_REASON_DEVICE_CLOSED = 'device-closed'
 const END_REASON_STREAM_FAILED = 'stream-failed'
@@ -120,6 +121,9 @@ interface IosLink {
 interface DeviceRuntime {
   readonly config: SubscriptionRef.SubscriptionRef<RuntimeConfig>
   readonly inputState: Ref.Ref<ReturnType<typeof initialIosInputState>>
+  readonly layout: Ref.Ref<IosKeyboardLayout>
+  readonly layoutGeneration: Ref.Ref<number>
+  readonly layoutRead: Ref.Ref<Fiber.Fiber<void, never> | null>
   readonly viewers: Ref.Ref<ReadonlyArray<ViewerRecord>>
   readonly link: Ref.Ref<IosLink | null>
   readonly linkSupervisor: Ref.Ref<Fiber.Fiber<void, never> | null>
@@ -576,13 +580,28 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
         return Effect.gen(function* () {
           const config = yield* SubscriptionRef.make<RuntimeConfig>(initialRuntimeConfig)
           const inputState = yield* Ref.make(initialIosInputState())
+          const layout = yield* Ref.make<IosKeyboardLayout>('positions')
+          const layoutGeneration = yield* Ref.make(0)
+          const layoutRead = yield* Ref.make<Fiber.Fiber<void, never> | null>(null)
           const viewers = yield* Ref.make<ReadonlyArray<ViewerRecord>>([])
           const link = yield* Ref.make<IosLink | null>(null)
           const linkSupervisor = yield* Ref.make<Fiber.Fiber<void, never> | null>(null)
           const linkLock = yield* Semaphore.make(1)
           const supervisorLock = yield* Semaphore.make(1)
           const inputLock = yield* Semaphore.make(1)
-          const runtime: DeviceRuntime = { config, inputState, viewers, link, linkSupervisor, linkLock, supervisorLock, inputLock }
+          const runtime: DeviceRuntime = {
+            config,
+            inputState,
+            layout,
+            layoutGeneration,
+            layoutRead,
+            viewers,
+            link,
+            linkSupervisor,
+            linkLock,
+            supervisorLock,
+            inputLock,
+          }
           const next = new Map(current)
           next.set(deviceId, runtime)
           return [runtime, next] as const
@@ -620,6 +639,50 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
         }
       })
 
+    const readDefaultsValue = (deviceId: DeviceId, key: string): Effect.Effect<string | null> =>
+      runXcrun(['spawn', String(deviceId), 'defaults', 'read', '-g', key], { timeoutMs: LAYOUT_READ_TIMEOUT_MS }).pipe(Effect.orElseSucceed(() => null))
+
+    const startLayoutRead = (deviceId: DeviceId): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const runtime = yield* ensureRuntime(deviceId)
+        const generation = yield* Ref.updateAndGet(runtime.layoutGeneration, value => value + 1)
+        yield* Ref.set(runtime.layout, 'positions')
+        const previous = yield* Ref.getAndSet(runtime.layoutRead, null)
+        if (previous !== null) {
+          yield* Fiber.interrupt(previous).pipe(Effect.ignore)
+        }
+        const read = Effect.gen(function* () {
+          const keyboardsRaw = yield* readDefaultsValue(deviceId, 'AppleKeyboards')
+          const hasKeyboardList = keyboardsRaw !== null && parseIosDefaultsStringList(keyboardsRaw).length > 0
+          const languagesRaw = hasKeyboardList ? null : yield* readDefaultsValue(deviceId, 'AppleLanguages')
+          const layout = iosKeyboardLayoutFromDefaults(keyboardsRaw, languagesRaw)
+          if ((yield* Ref.get(runtime.layoutGeneration)) === generation) {
+            yield* Ref.set(runtime.layout, layout)
+          }
+        }).pipe(Effect.ignore)
+        const fiber = yield* read.pipe(Effect.forkDetach)
+        yield* Ref.set(runtime.layoutRead, fiber)
+      })
+
+    const stopLayoutRead = (runtime: DeviceRuntime): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        yield* Ref.update(runtime.layoutGeneration, value => value + 1)
+        const fiber = yield* Ref.getAndSet(runtime.layoutRead, null)
+        if (fiber !== null) {
+          yield* Fiber.interrupt(fiber).pipe(Effect.ignore)
+        }
+      })
+
+    const clearInputState = (runtime: DeviceRuntime): Effect.Effect<void> =>
+      Ref.update(runtime.inputState, state => ({
+        ...state,
+        pressedUsages: new Set<number>(),
+        pressedKeyUsages: new Map<string, number>(),
+        pendingBottom: null,
+        pointerActive: false,
+        edgeActive: false,
+      }))
+
     const closeLink = (runtime: DeviceRuntime): Effect.Effect<void> =>
       Effect.gen(function* () {
         const link = yield* Ref.get(runtime.link)
@@ -627,15 +690,13 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
           return
         }
         yield* Ref.set(runtime.link, null)
+        const stateNow = yield* Ref.get(runtime.inputState)
+        for (const usage of Array.from(stateNow.pressedUsages).reverse()) {
+          yield* link.socket.send(taggedMessage(6, { type: 'up', usage })).pipe(Effect.ignore)
+        }
         yield* link.socket.close.pipe(Effect.ignore)
         yield* Deferred.succeed(link.closed, undefined).pipe(Effect.ignore)
-        yield* Ref.update(runtime.inputState, state => ({
-          ...state,
-          pressedUsages: new Set<number>(),
-          pendingBottom: null,
-          pointerActive: false,
-          edgeActive: false,
-        }))
+        yield* clearInputState(runtime)
       })
 
     const handleLinkMessage = (runtime: DeviceRuntime, link: IosLink, message: Uint8Array | string): Effect.Effect<void> =>
@@ -681,13 +742,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
                 }
                 yield* Deferred.fail(link.admitted, failure('The simulator input connection closed.')).pipe(Effect.ignore)
                 yield* Deferred.succeed(link.closed, undefined).pipe(Effect.ignore)
-                yield* Ref.update(runtime.inputState, state => ({
-                  ...state,
-                  pressedUsages: new Set<number>(),
-                  pendingBottom: null,
-                  pointerActive: false,
-                  edgeActive: false,
-                }))
+                yield* clearInputState(runtime)
               }),
             ),
             Effect.forkDetach,
@@ -768,6 +823,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
       Effect.gen(function* () {
         const runtimes = yield* SynchronizedRef.get(runtimesRef)
         for (const runtime of runtimes.values()) {
+          yield* stopLayoutRead(runtime)
           yield* stopSupervisor(runtime)
           const viewers = yield* Ref.get(runtime.viewers)
           const timestamp = yield* nowMicros
@@ -867,6 +923,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
           const detail = hubErrorText(gridBody)
           return yield* opFailed(`Could not start the iOS Simulator capture.${detail === '' ? ` HTTP ${gridResponse.status}.` : ` ${detail}`}`)
         }
+        yield* startLayoutRead(input.deviceId)
         const listed = yield* Effect.timeoutOption(list, Duration.millis(LIST_TIMEOUT_MS + 2000))
         if (Option.isSome(listed)) {
           const found = listed.value.devices.find(device => device.id === input.deviceId)
@@ -908,6 +965,10 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
     const shutDown = (deviceId: DeviceId): Effect.Effect<void, DeviceCockpitOperationError> =>
       Effect.gen(function* () {
         yield* endViewers(deviceId, END_REASON_DEVICE_CLOSED)
+        const runtime = yield* findRuntime(deviceId)
+        if (runtime !== null) {
+          yield* stopLayoutRead(runtime)
+        }
         yield* removeRuntime(deviceId)
         const shutdownCall = yield* Effect.timeoutOption(
           hub.call({ method: 'POST', path: '/vendor/serve-sim/grid/api/shutdown', body: { udid: deviceId } }),
@@ -1225,7 +1286,8 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
               return yield* opFailed('Simulator input is unavailable.')
             }
             const stateNow = yield* Ref.get(runtime.inputState)
-            const translation = translateIosInputEvents(stateNow, events, configNow.observedOrientation)
+            const layoutNow = yield* Ref.get(runtime.layout)
+            const translation = translateIosInputEvents(stateNow, events, configNow.observedOrientation, layoutNow)
             if (!translation.ok) {
               return yield* Effect.fail(
                 new DeviceActionUnavailable({

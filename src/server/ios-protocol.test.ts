@@ -15,7 +15,17 @@ import {
   screenInfoFromConfig,
 } from './ios-protocol.ts'
 import { parsePng } from './ios-png.ts'
-import { edgeForOrientation, hidUsageOf, initialIosInputState, nextRequestedOrientation, transformShownPoint, translateIosInputEvents } from './ios-input.ts'
+import {
+  edgeForOrientation,
+  hidUsageOf,
+  initialIosInputState,
+  iosKeyboardLayoutFromDefaults,
+  nextRequestedOrientation,
+  transformShownPoint,
+  translateIosInputEvents,
+} from './ios-input.ts'
+import type { IosInputState, IosKeyboardLayout } from './ios-input.ts'
+import type { KeyModifiers, LiveInputEvent } from '../domain/device-input.ts'
 
 const fixture = (name: string): Uint8Array => new Uint8Array(readFileSync(new URL(`../testing/fixtures/${name}`, import.meta.url)))
 
@@ -323,5 +333,321 @@ describe('iOS protocol helpers', () => {
     expect(text.ok && text.messages.length === 0).toBe(true)
     const unavailable = translateIosInputEvents(initialIosInputState(), [{ _tag: 'button', button: 'recents' }], 'portrait')
     expect(unavailable.ok).toBe(false)
+  })
+})
+
+const noModifiers: KeyModifiers = { alt: false, ctrl: false, meta: false, shift: false }
+const modifiersOf = (patch: Partial<KeyModifiers>): KeyModifiers => ({ ...noModifiers, ...patch })
+const keyEvent = (
+  action: 'down' | 'up',
+  code: string,
+  key: string,
+  modifiers: Partial<KeyModifiers> = {},
+): Extract<LiveInputEvent, { readonly _tag: 'key' }> => ({
+  _tag: 'key',
+  action,
+  code,
+  key,
+  modifiers: modifiersOf(modifiers),
+})
+
+const payloadsOf = (result: ReturnType<typeof translateIosInputEvents>): ReadonlyArray<unknown> => {
+  expect(result.ok).toBe(true)
+  return result.ok ? result.messages.map(message => parseTaggedMessage(message)?.payload) : []
+}
+
+const translateKeys = (
+  events: ReadonlyArray<LiveInputEvent>,
+  layout: IosKeyboardLayout = 'french',
+  state: IosInputState = initialIosInputState(),
+): { readonly result: ReturnType<typeof translateIosInputEvents>; readonly payloads: ReadonlyArray<unknown> } => {
+  const result = translateIosInputEvents(state, events, 'portrait', layout)
+  return { result, payloads: payloadsOf(result) }
+}
+
+describe('iOS keyboard layout defaults', () => {
+  it('recognizes French keyboards and rejects Belgian, Swiss and Canadian French layouts', () => {
+    for (const keyboards of [
+      '(\n    "fr_FR@hw=French;sw=AZERTY"\n)',
+      '(\n    "fr_FR@hw=Automatic;sw=AZERTY-French"\n)',
+      '(\n    "fr_FR@hw=Automatic;sw=AZERTY"\n)',
+      '(\n    "fr_FR@hw=Automatic"\n)',
+      '(\n    "en_US@hw=Automatic;sw=AZERTY-French"\n)',
+    ]) {
+      expect(iosKeyboardLayoutFromDefaults(keyboards, null)).toBe('french')
+    }
+    for (const keyboards of [
+      '(\n    "fr_BE@hw=Belgian;sw=AZERTY"\n)',
+      '(\n    "fr_CH@hw=SwissFrench;sw=QWERTZ"\n)',
+      '(\n    "fr_CA@hw=CanadianFrench;sw=CSA"\n)',
+      '(\n    "en_US@hw=Automatic;sw=QWERTY",\n    "fr_FR@hw=French;sw=AZERTY"\n)',
+      '(\n    "de_DE@hw=Automatic;sw=QWERTZ"\n)',
+    ]) {
+      expect(iosKeyboardLayoutFromDefaults(keyboards, '(\n    "fr-FR"\n)')).toBe('positions')
+    }
+  })
+
+  it('uses AppleLanguages only when AppleKeyboards has no list, and treats failures as unknown', () => {
+    for (const languages of ['(\n    "fr-FR",\n    "en-US"\n)', '(fr-FR)', '(\n    fr,\n    en\n)', '"fr"']) {
+      expect(iosKeyboardLayoutFromDefaults(null, languages)).toBe('french')
+      expect(iosKeyboardLayoutFromDefaults('()', languages)).toBe('french')
+      expect(iosKeyboardLayoutFromDefaults('(\n)\n', languages)).toBe('french')
+    }
+    for (const languages of ['(\n    "fr-CA",\n    "fr-FR"\n)', '(fr-BE)', '(fr-CH)', '(\n    "en-US",\n    "fr-FR"\n)', '()', '']) {
+      expect(iosKeyboardLayoutFromDefaults(null, languages)).toBe('positions')
+      expect(iosKeyboardLayoutFromDefaults('()', languages)).toBe('positions')
+    }
+    expect(iosKeyboardLayoutFromDefaults(null, null)).toBe('positions')
+  })
+})
+
+describe('French AZERTY key translation', () => {
+  it('maps US-layout letters and accented letters to the French key usages', () => {
+    const cases = [
+      ['KeyA', 'a', 0x14],
+      ['KeyQ', 'q', 0x04],
+      ['KeyZ', 'z', 0x1a],
+      ['KeyW', 'w', 0x1d],
+      ['KeyM', 'm', 0x33],
+      ['KeyE', 'é', 0x1f],
+    ] as const
+    for (const [code, key, usage] of cases) {
+      const { result, payloads } = translateKeys([keyEvent('down', code, key), keyEvent('up', code, key)])
+      expect(payloads).toEqual([
+        { type: 'down', usage, key },
+        { type: 'up', usage },
+      ])
+      expect(result.ok && Array.from(result.state.pressedUsages)).toEqual([])
+      expect(result.ok && result.state.pressedKeyUsages.size).toBe(0)
+    }
+  })
+
+  it('maps US-layout digits and punctuation with the modifiers the French key needs', () => {
+    const one = translateKeys([keyEvent('down', 'Digit1', '1'), keyEvent('up', 'Digit1', '1')])
+    expect(one.payloads).toEqual([
+      { type: 'down', usage: 0xe1 },
+      { type: 'down', usage: 0x1e, key: '1', shifted: true },
+      { type: 'up', usage: 0xe1 },
+      { type: 'up', usage: 0x1e },
+    ])
+    expect(one.result.ok && Array.from(one.result.state.pressedUsages)).toEqual([])
+
+    const period = translateKeys([keyEvent('down', 'Period', '.'), keyEvent('up', 'Period', '.')])
+    expect(period.payloads).toEqual([
+      { type: 'down', usage: 0xe1 },
+      { type: 'down', usage: 0x36, key: '.', shifted: true },
+      { type: 'up', usage: 0xe1 },
+      { type: 'up', usage: 0x36 },
+    ])
+
+    const exclamation = translateKeys([
+      keyEvent('down', 'ShiftLeft', 'Shift', { shift: true }),
+      keyEvent('down', 'Digit1', '!', { shift: true }),
+      keyEvent('up', 'Digit1', '!', { shift: true }),
+      keyEvent('up', 'ShiftLeft', 'Shift'),
+    ])
+    expect(exclamation.payloads).toEqual([
+      { type: 'down', usage: 0xe1 },
+      { type: 'up', usage: 0xe1 },
+      { type: 'down', usage: 0x25, key: '!' },
+      { type: 'down', usage: 0xe1 },
+      { type: 'up', usage: 0x25 },
+      { type: 'up', usage: 0xe1 },
+    ])
+    expect(exclamation.result.ok && Array.from(exclamation.result.state.pressedUsages)).toEqual([])
+
+    const question = translateKeys([
+      keyEvent('down', 'ShiftLeft', 'Shift', { shift: true }),
+      keyEvent('down', 'Slash', '?', { shift: true }),
+      keyEvent('up', 'Slash', '?', { shift: true }),
+      keyEvent('up', 'ShiftLeft', 'Shift'),
+    ])
+    expect(question.payloads).toEqual([
+      { type: 'down', usage: 0xe1 },
+      { type: 'down', usage: 0x10, key: '?', shifted: true },
+      { type: 'up', usage: 0x10 },
+      { type: 'up', usage: 0xe1 },
+    ])
+
+    const at = translateKeys([
+      keyEvent('down', 'ShiftLeft', 'Shift', { shift: true }),
+      keyEvent('down', 'Digit2', '@', { shift: true }),
+      keyEvent('up', 'Digit2', '@', { shift: true }),
+      keyEvent('up', 'ShiftLeft', 'Shift'),
+    ])
+    expect(at.payloads).toEqual([
+      { type: 'down', usage: 0xe1 },
+      { type: 'up', usage: 0xe1 },
+      { type: 'down', usage: 0x64, key: '@' },
+      { type: 'down', usage: 0xe1 },
+      { type: 'up', usage: 0x64 },
+      { type: 'up', usage: 0xe1 },
+    ])
+
+    const optionKey = translateKeys([
+      keyEvent('down', 'AltLeft', 'Alt', { alt: true }),
+      keyEvent('down', 'KeyE', 'é', { alt: true }),
+      keyEvent('up', 'KeyE', 'é', { alt: true }),
+      keyEvent('up', 'AltLeft', 'Alt'),
+    ])
+    expect(optionKey.payloads).toEqual([
+      { type: 'down', usage: 0xe2 },
+      { type: 'up', usage: 0xe2 },
+      { type: 'down', usage: 0x1f, key: 'é' },
+      { type: 'down', usage: 0xe2 },
+      { type: 'up', usage: 0x1f },
+      { type: 'up', usage: 0xe2 },
+    ])
+
+    const brace = translateKeys([keyEvent('down', 'BracketLeft', '{'), keyEvent('up', 'BracketLeft', '{')])
+    expect(brace.payloads).toEqual([
+      { type: 'down', usage: 0xe2 },
+      { type: 'down', usage: 0x22, key: '{' },
+      { type: 'up', usage: 0xe2 },
+      { type: 'up', usage: 0x22 },
+    ])
+  })
+
+  it('keeps Shift held across several keys and restores it after a key that needs none', () => {
+    const { result, payloads } = translateKeys([
+      keyEvent('down', 'ShiftLeft', 'Shift', { shift: true }),
+      keyEvent('down', 'KeyA', 'A', { shift: true }),
+      keyEvent('up', 'KeyA', 'A', { shift: true }),
+      keyEvent('down', 'Digit1', '!', { shift: true }),
+      keyEvent('up', 'Digit1', '!', { shift: true }),
+      keyEvent('down', 'KeyQ', 'Q', { shift: true }),
+      keyEvent('up', 'KeyQ', 'Q', { shift: true }),
+      keyEvent('up', 'ShiftLeft', 'Shift'),
+    ])
+    expect(payloads).toEqual([
+      { type: 'down', usage: 0xe1 },
+      { type: 'down', usage: 0x14, key: 'A', shifted: true },
+      { type: 'up', usage: 0x14 },
+      { type: 'up', usage: 0xe1 },
+      { type: 'down', usage: 0x25, key: '!' },
+      { type: 'down', usage: 0xe1 },
+      { type: 'up', usage: 0x25 },
+      { type: 'down', usage: 0x04, key: 'Q', shifted: true },
+      { type: 'up', usage: 0x04 },
+      { type: 'up', usage: 0xe1 },
+    ])
+    expect(result.ok && Array.from(result.state.pressedUsages)).toEqual([])
+  })
+
+  it('releases the usage really sent for a code when Shift changed before key-up, and repeats as up then down', () => {
+    const releasedShift = translateKeys([
+      keyEvent('down', 'ShiftLeft', 'Shift', { shift: true }),
+      keyEvent('down', 'Digit1', '!', { shift: true }),
+      keyEvent('up', 'ShiftLeft', 'Shift'),
+      keyEvent('up', 'Digit1', '1'),
+    ])
+    expect(releasedShift.payloads).toEqual([
+      { type: 'down', usage: 0xe1 },
+      { type: 'up', usage: 0xe1 },
+      { type: 'down', usage: 0x25, key: '!' },
+      { type: 'down', usage: 0xe1 },
+      { type: 'up', usage: 0xe1 },
+      { type: 'up', usage: 0x25 },
+    ])
+    expect(releasedShift.result.ok && Array.from(releasedShift.result.state.pressedUsages)).toEqual([])
+
+    const repeated = translateKeys([keyEvent('down', 'Digit1', '1'), keyEvent('down', 'Digit1', '1'), keyEvent('up', 'Digit1', '1')])
+    expect(repeated.payloads).toEqual([
+      { type: 'down', usage: 0xe1 },
+      { type: 'down', usage: 0x1e, key: '1', shifted: true },
+      { type: 'up', usage: 0xe1 },
+      { type: 'up', usage: 0x1e },
+      { type: 'down', usage: 0xe1 },
+      { type: 'down', usage: 0x1e, key: '1', shifted: true },
+      { type: 'up', usage: 0xe1 },
+      { type: 'up', usage: 0x1e },
+    ])
+  })
+
+  it('uses the French key of the letter for Control+A and keeps Command+R reaching R', () => {
+    const control = translateKeys([
+      keyEvent('down', 'ControlLeft', 'Control', { ctrl: true }),
+      keyEvent('down', 'KeyA', 'a', { ctrl: true }),
+      keyEvent('up', 'KeyA', 'a', { ctrl: true }),
+      keyEvent('up', 'ControlLeft', 'Control'),
+    ])
+    expect(control.payloads).toEqual([
+      { type: 'down', usage: 0xe0 },
+      { type: 'down', usage: 0x14, key: 'a' },
+      { type: 'up', usage: 0x14 },
+      { type: 'up', usage: 0xe0 },
+    ])
+
+    const command = translateKeys([keyEvent('down', 'KeyR', 'r', { meta: true }), keyEvent('up', 'KeyR', 'r', { meta: true })])
+    expect(command.payloads).toEqual([
+      { type: 'down', usage: 0xe3 },
+      { type: 'down', usage: 0x15 },
+      { type: 'up', usage: 0x15 },
+      { type: 'up', usage: 0xe3 },
+    ])
+    expect(command.result.ok && Array.from(command.result.state.pressedUsages)).toEqual([])
+    const laterUp = translateKeys([keyEvent('up', 'KeyR', 'r', { meta: true })], 'french', command.result.ok ? command.result.state : initialIosInputState())
+    expect(laterUp.payloads).toEqual([])
+  })
+
+  it('leaves unknown layouts, characters outside the table and non-character keys on physical positions', () => {
+    const positional = translateKeys(
+      [keyEvent('down', 'KeyA', 'a'), keyEvent('up', 'KeyA', 'a'), keyEvent('down', 'Digit1', '1'), keyEvent('up', 'Digit1', '1')],
+      'positions',
+    )
+    expect(positional.payloads).toEqual([
+      { type: 'down', usage: 0x04, key: 'a' },
+      { type: 'up', usage: 0x04 },
+      { type: 'down', usage: 0x1e, key: '1' },
+      { type: 'up', usage: 0x1e },
+    ])
+
+    const deadKeyCharacter = translateKeys([keyEvent('down', 'Digit6', '^', { shift: true }), keyEvent('up', 'Digit6', '^')], 'french')
+    const deadKeyPositional = translateKeys([keyEvent('down', 'Digit6', '^', { shift: true }), keyEvent('up', 'Digit6', '^')], 'positions')
+    expect(deadKeyCharacter.payloads).toEqual(deadKeyPositional.payloads)
+    expect(deadKeyCharacter.payloads).toEqual([
+      { type: 'down', usage: 0x23, key: '^', shifted: true },
+      { type: 'up', usage: 0x23 },
+    ])
+
+    const unchangedKeys = translateKeys([
+      keyEvent('down', 'Backspace', 'Backspace'),
+      keyEvent('up', 'Backspace', 'Backspace'),
+      keyEvent('down', 'Tab', 'Tab'),
+      keyEvent('up', 'Tab', 'Tab'),
+      keyEvent('down', 'Enter', 'Enter'),
+      keyEvent('up', 'Enter', 'Enter'),
+      keyEvent('down', 'ArrowLeft', 'ArrowLeft'),
+      keyEvent('up', 'ArrowLeft', 'ArrowLeft'),
+      keyEvent('down', 'F1', 'F1'),
+      keyEvent('up', 'F1', 'F1'),
+      keyEvent('down', 'Numpad1', '1'),
+      keyEvent('up', 'Numpad1', '1'),
+    ])
+    expect(unchangedKeys.payloads).toEqual([
+      { type: 'down', usage: 0x2a },
+      { type: 'up', usage: 0x2a },
+      { type: 'down', usage: 0x2b },
+      { type: 'up', usage: 0x2b },
+      { type: 'down', usage: 0x28 },
+      { type: 'up', usage: 0x28 },
+      { type: 'down', usage: 0x50 },
+      { type: 'up', usage: 0x50 },
+      { type: 'down', usage: 0x3a },
+      { type: 'up', usage: 0x3a },
+      { type: 'down', usage: 0x59 },
+      { type: 'up', usage: 0x59 },
+    ])
+  })
+
+  it('keeps AZERTY Mac a on KeyQ the same in both layouts', () => {
+    const events = [keyEvent('down', 'KeyQ', 'a'), keyEvent('up', 'KeyQ', 'a')]
+    const french = translateKeys(events, 'french')
+    const positions = translateKeys(events, 'positions')
+    expect(french.payloads).toEqual([
+      { type: 'down', usage: 0x14, key: 'a' },
+      { type: 'up', usage: 0x14 },
+    ])
+    expect(french.payloads).toEqual(positions.payloads)
   })
 })
