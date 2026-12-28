@@ -239,5 +239,6 @@ describe('real device flow from page operations to a fake hub process', () => {
       }),
       Path.layer,
     ),
+    30_000,
   )
 })

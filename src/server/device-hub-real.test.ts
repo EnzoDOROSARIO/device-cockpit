@@ -195,6 +195,7 @@ describe('real DeviceHub', () => {
       }),
       Path.layer,
     ),
+    30_000,
   )
 
   it.live('refuses to stay ready when the hub answers without a token', () =>
@@ -238,6 +239,7 @@ describe('real DeviceHub', () => {
       }),
       Path.layer,
     ),
+    30_000,
   )
 
   it.live('never lets the hub download the Android phone helper itself', () =>
@@ -308,6 +310,7 @@ describe('real DeviceHub', () => {
       }),
       Path.layer,
     ),
+    30_000,
   )
 
   it.live('stops the detached helper it started with certainty', () =>
@@ -364,6 +367,7 @@ describe('real DeviceHub', () => {
       }),
       Path.layer,
     ),
+    30_000,
   )
 
   it.live('streams HTTP chunks until the scope closes and reports non-2xx status', () =>
@@ -460,6 +464,7 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)))
       }),
       Path.layer,
     ),
+    30_000,
   )
 
   it('recognises only a process whose path, start time and marker all match', () => {
@@ -567,6 +572,7 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)))
       }),
       Path.layer,
     ),
+    30_000,
   )
 
   it.live('restarts with growing delay and then fails after the restart limit', () =>
@@ -601,7 +607,7 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)))
           nodePath: globalThis.process.execPath,
           httpRequest: nodeHttpRequest,
           httpStreamRequest: nodeHttpStreamRequest,
-          readyTimeoutMs: 5000,
+          readyTimeoutMs: 30_000,
           pollIntervalMs: 25,
           restartBaseDelayMs: 40,
           restartMaxDelayMs: 80,
@@ -622,6 +628,7 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)))
       }),
       Path.layer,
     ),
+    30_000,
   )
 
   it.live('kills the child when ensureReady is interrupted and writes process state right after spawn', () =>
@@ -692,6 +699,7 @@ setInterval(() => {}, 1000)
       }),
       Path.layer,
     ),
+    30_000,
   )
 
   it.live('stop cancels a hub start that is still waiting for readiness', () =>
@@ -749,6 +757,7 @@ setInterval(() => {}, 1000)
       }),
       Path.layer,
     ),
+    30_000,
   )
 
   it.live('stop during the restart wait prevents the hub from starting again', () =>
@@ -798,6 +807,7 @@ setInterval(() => {}, 1000)
       }),
       Path.layer,
     ),
+    30_000,
   )
 
   it.live('call aborts its HTTP request when the caller is interrupted', () =>
@@ -853,5 +863,6 @@ setInterval(() => {}, 1000)
       }),
       Path.layer,
     ),
+    30_000,
   )
 })

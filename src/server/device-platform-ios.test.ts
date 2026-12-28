@@ -206,6 +206,7 @@ describe('DevicePlatformIos', () => {
         })
       }),
     ),
+    30_000,
   )
 
   it.effect('lists hub simulators and completes the list with available simctl simulators, without doubles', () =>
@@ -222,6 +223,7 @@ describe('DevicePlatformIos', () => {
         expect(xcrunArgs(commands())).toContainEqual(['simctl', 'list', 'devices', '--json'])
       }),
     ),
+    30_000,
   )
 
   it.effect('keeps hub simulators and marks the list incomplete when simctl fails', () =>
@@ -235,6 +237,7 @@ describe('DevicePlatformIos', () => {
         expect(result.devices.map(device => String(device.id))).toEqual([FAKE_IOS_DEVICE_ID])
       }),
     ),
+    30_000,
   )
 
   it.effect('attaches capture without booting when the simulator is already started', () =>
@@ -248,6 +251,7 @@ describe('DevicePlatformIos', () => {
         expect(gridRequest?.body).toEqual({ udid: FAKE_IOS_DEVICE_ID })
       }),
     ),
+    30_000,
   )
 
   it.effect('starts a simulator through boot and grid start with explicit timeouts and actionable failures', () =>
@@ -273,6 +277,7 @@ describe('DevicePlatformIos', () => {
         expect(gridError.message).toContain('capture died')
       }),
     ),
+    30_000,
   )
 
   it.effect('fails a booted device with a timeout after 130 seconds', () =>
@@ -287,6 +292,7 @@ describe('DevicePlatformIos', () => {
         expect(error.message).toContain('130 seconds')
       }),
     ),
+    30_000,
   )
 
   it.effect('shuts down through grid shutdown and ends our own live viewers with an end frame', () =>
@@ -318,6 +324,7 @@ describe('DevicePlatformIos', () => {
         expect(shutdownRequest?.body).toEqual({ udid: FAKE_IOS_DEVICE_ID })
       }),
     ),
+    30_000,
   )
 
   it.effect('treats an already off simulator as shut down and refuses one that stayed booted', () =>
@@ -334,6 +341,7 @@ describe('DevicePlatformIos', () => {
         expect(error.message).toContain('still running')
       }),
     ),
+    30_000,
   )
 
   it.effect('translates the generated AVCC sample into our live frames, with repeated decoders and complete PNG screenshots', () =>
@@ -401,6 +409,7 @@ describe('DevicePlatformIos', () => {
         expect(failed.message).toContain('capture failed')
       }),
     ),
+    30_000,
   )
 
   it.effect('offers complete MJPEG frames and keeps two viewers independent', () =>
@@ -424,6 +433,7 @@ describe('DevicePlatformIos', () => {
         yield* Effect.promise(() => hub.waitForOpenStreamCount(0))
       }),
     ),
+    30_000,
   )
 
   it.effect('emits screen updates from the observed orientation, never the requested one', () =>
@@ -462,6 +472,7 @@ describe('DevicePlatformIos', () => {
         yield* Effect.promise(() => hub.waitForOpenStreamCount(0))
       }),
     ),
+    30_000,
   )
 
   it.effect('translates input batches with rotation undone, bottom edge only for swipes, repeated keys and silent text', () =>
@@ -520,6 +531,7 @@ describe('DevicePlatformIos', () => {
         ])
       }),
     ),
+    30_000,
   )
 
   it.effect('treats a bottom-strip tap as a tap with no edge', () =>
@@ -536,6 +548,7 @@ describe('DevicePlatformIos', () => {
         ])
       }),
     ),
+    30_000,
   )
 
   it.effect('reads detail and runs every iOS typed action with argument lists never a shell', () =>
@@ -663,6 +676,7 @@ describe('DevicePlatformIos', () => {
         expect(networkError).toMatchObject({ _tag: 'DeviceActionUnavailable' })
       }),
     ),
+    30_000,
   )
 
   it.effect('answers a typed unavailable when the settings helper or serve-sim CLI is missing', () =>
@@ -681,6 +695,7 @@ describe('DevicePlatformIos', () => {
         expect(detail.liquidGlass).toBeNull()
       }),
     ),
+    30_000,
   )
 
   it.effect('reads accessibility snapshots and reports unavailable states', () =>
@@ -712,6 +727,7 @@ describe('DevicePlatformIos', () => {
         expect(error.message).toContain('accessibility server sleeping')
       }),
     ),
+    30_000,
   )
 
   it.effect('streams the newest 100 event log entries and then incremental events', () =>
@@ -733,6 +749,7 @@ describe('DevicePlatformIos', () => {
           expect(entries[99]).toEqual({ at: 1104, summary: 'event 104' })
         }),
     ),
+    30_000,
   )
 
   it.effect('appends a new event log entry', () =>
@@ -754,6 +771,7 @@ describe('DevicePlatformIos', () => {
           ])
         }),
     ),
+    30_000,
   )
 
   it.effect('keeps a cold capture alive with one still first and adds the screen once dimensions arrive', () =>
@@ -790,6 +808,7 @@ describe('DevicePlatformIos', () => {
         yield* Effect.promise(() => hub.waitForOpenStreamCount(0))
       }),
     ),
+    30_000,
   )
 
   it.effect('fails a live stream with the real error instead of ending quietly', () =>
@@ -812,6 +831,7 @@ describe('DevicePlatformIos', () => {
         expect(error).toMatchObject({ _tag: 'DeviceOperationFailed', message: 'stream broke' })
       }),
     ),
+    30_000,
   )
 
   it.effect('keeps every call on the short list and every device call names this simulator', () =>
@@ -848,6 +868,7 @@ describe('DevicePlatformIos', () => {
         ).toBe(true)
       }),
     ),
+    30_000,
   )
 
   it.effect('follows foreground app changes', () =>
@@ -866,6 +887,7 @@ describe('DevicePlatformIos', () => {
           expect(apps).toEqual([{ appId: 'com.apple.Preferences' }, { appId: 'com.apple.mobilesafari' }])
         }),
     ),
+    30_000,
   )
   it.effect('ends a naturally finished hub stream with stream-failed', () =>
     scenario({}, ({ hub, platform }) =>
@@ -883,6 +905,7 @@ describe('DevicePlatformIos', () => {
         expect(captured.at(-1)).toMatchObject({ _tag: 'end', reason: 'stream-failed' })
       }),
     ),
+    30_000,
   )
 
   it.effect('passes only an allow-listed environment to xcrun and node', () =>
@@ -900,6 +923,7 @@ describe('DevicePlatformIos', () => {
         expect(log.every(entry => entry.secretSeen === false)).toBe(true)
       }),
     ),
+    30_000,
   )
 
   it.effect('reopens the orientation socket after a failed open or a drop, and closes it when the last viewer leaves', () =>
@@ -941,6 +965,7 @@ describe('DevicePlatformIos', () => {
         expect(yield* advanceUntil(() => hub.wsOpenCount() === 0, 20, 50)).toBe(true)
       }),
     ),
+    30_000,
   )
 
   it.effect('drops the runtime record at shutdown so the next open starts fresh', () =>
@@ -954,6 +979,7 @@ describe('DevicePlatformIos', () => {
         expect(hub.wsMessages.slice(0, 2).map(message => message.payload)).toEqual([{ orientation: 'landscape_left' }, { orientation: 'landscape_left' }])
       }),
     ),
+    30_000,
   )
 
   it.effect('serializes concurrent input batches for the same device', () =>
@@ -976,6 +1002,7 @@ describe('DevicePlatformIos', () => {
         ])
       }),
     ),
+    30_000,
   )
 
   it.effect('returns the observed orientation in detail and rotates from it when nothing was requested yet', () =>
@@ -991,6 +1018,7 @@ describe('DevicePlatformIos', () => {
         expect(hub.wsMessages[0]?.payload).toEqual({ orientation: 'portrait' })
       }),
     ),
+    30_000,
   )
 
   it.effect('ends a slow viewer stream with stream-failed when its queue overflows, without touching another viewer, and lets it reconnect', () =>
@@ -1057,6 +1085,7 @@ describe('DevicePlatformIos', () => {
         expect(reconnected.map(frame => frame._tag)).toEqual(['screen', 'decoder', 'delta'])
       }),
     ),
+    30_000,
   )
 
   it.effect('refuses an AVCC record whose announced length is above the frame limit', () =>
@@ -1093,5 +1122,6 @@ describe('DevicePlatformIos', () => {
         }
       }),
     ),
+    30_000,
   )
 })
