@@ -269,7 +269,6 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         Subscription.make('detail-visibility', [visible] as const, ([isVisible]) => Stream.make(DeviceWorkspaceMessage.VisibilityRead({ visible: isVisible }))),
       model.retryRequested && visible && Subscription.make('detail-retry', Stream.make(DeviceWorkspaceMessage.RequestedRetryDetail())),
       model.openMenu !== 'none' && HtmlSubscription.onDocument('keydown', ({ key }) => (key === 'Escape' ? DeviceWorkspaceMessage.ClosedMenu() : undefined)),
-      model.openMenu !== 'none' && HtmlSubscription.onDocument('click', () => DeviceWorkspaceMessage.ClosedMenu()),
     ]
   },
   update: {

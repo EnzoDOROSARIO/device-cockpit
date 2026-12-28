@@ -453,7 +453,7 @@ describe('DeviceWorkspace scene', () => {
       s.click(HtmlLocator.role('button', { name: 'Device text size' }))
         .expect(HtmlLocator.role('menu', { name: 'Device text size' }))
         .toExist()
-        .fireDocument('click')
+        .click(Locator.attr('data-menu-backdrop'))
         .expect(HtmlLocator.role('menu', { name: 'Device text size' }))
         .toBeAbsent()
         .expectHas(HtmlCommand.Focus)
