@@ -244,6 +244,18 @@ done
 exec ${shellQuote(emulatorPath)} "$@"
 `
 
+const avdmanagerShimScript = (realAvdmanagerPath: string): string => `#!/bin/sh
+if [ -x ${shellQuote(realAvdmanagerPath)} ]; then
+  exec ${shellQuote(realAvdmanagerPath)} "$@"
+fi
+if [ "$1" = "list" ] && [ "$2" = "avd" ]; then
+  printf '%s\\n' 'Available Android Virtual Devices:'
+  exit 0
+fi
+printf '%s\\n' 'avdmanager is not installed in this Android SDK.' >&2
+exit 1
+`
+
 export interface AndroidHubSdkInput {
   readonly fs: FileSystem.FileSystem
   readonly path: Path.Path
@@ -274,12 +286,17 @@ export const prepareAndroidHubSdkRoot = (input: AndroidHubSdkInput): Effect.Effe
     const emulatorPath = input.sdk.emulatorPath
     const shimRoot = input.path.join(input.hubDir, 'android-sdk')
     const scriptPath = input.path.join(shimRoot, 'emulator', 'emulator')
+    const avdmanagerScriptPath = input.path.join(shimRoot, 'cmdline-tools', 'latest', 'bin', 'avdmanager')
+    const realAvdmanagerPath = input.path.join(root, 'cmdline-tools', 'latest', 'bin', 'avdmanager')
     const prepared = yield* Effect.gen(function* () {
       yield* input.fs.remove(shimRoot, { recursive: true, force: true })
       yield* input.fs.makeDirectory(input.path.join(shimRoot, 'emulator'), { recursive: true, mode: 0o700 })
+      yield* input.fs.makeDirectory(input.path.join(shimRoot, 'cmdline-tools', 'latest', 'bin'), { recursive: true, mode: 0o700 })
       yield* input.fs.symlink(input.path.join(root, 'platform-tools'), input.path.join(shimRoot, 'platform-tools'))
       yield* input.fs.writeFileString(scriptPath, emulatorShimScript(root, emulatorPath), { mode: 0o755 })
       yield* input.fs.chmod(scriptPath, 0o755)
+      yield* input.fs.writeFileString(avdmanagerScriptPath, avdmanagerShimScript(realAvdmanagerPath), { mode: 0o755 })
+      yield* input.fs.chmod(avdmanagerScriptPath, 0o755)
       return true
     }).pipe(Effect.catch(() => Effect.succeed(false)))
     return prepared ? shimRoot : root

@@ -427,6 +427,11 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
           hubDir,
         })
         Object.assign(env, androidHubEnvironment({ sdk: { ...sdk, root: hubSdkRoot }, ffmpegPath, env: baseEnv }))
+        if (hubSdkRoot !== null && hubSdkRoot !== sdk.root) {
+          const cameraBlocker = path.join(hubDir, 'legacy-emulator-camera-disabled')
+          yield* fs.writeFileString(cameraBlocker, '', { mode: 0o600 }).pipe(Effect.ignore)
+          env['SERVE_EMU_CAMERA_DIR'] = cameraBlocker
+        }
         return env
       })
 

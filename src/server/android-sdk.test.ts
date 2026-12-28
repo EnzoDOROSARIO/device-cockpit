@@ -336,6 +336,55 @@ fs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
     ).pipe(Effect.provide(Path.layer)),
   )
 
+  it.effect('provides an avdmanager shim for an SDK without command-line tools', () =>
+    withTemp(dir =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path
+        const sdk = makeHubSdk(dir, 'sdk-without-cmdline-tools')
+        writeExecutable(sdk.emulatorPath, `process.stderr.write('unknown option: -no-metrics\\n'); process.exit(1)`)
+        const hubDir = join(dir, 'data', 'hub')
+        const shimRoot =
+          (yield* prepareAndroidHubSdkRoot({
+            fs: nodeFileSystem,
+            path,
+            runner: makeSpawnCommandRunner({}),
+            platform: 'linux',
+            sdk: { root: sdk.root, emulatorPath: sdk.emulatorPath, hasAdb: true },
+            hubDir,
+            timeoutMs: 1000,
+          })) ?? ''
+        const shimAvdmanager = join(shimRoot, 'cmdline-tools', 'latest', 'bin', 'avdmanager')
+        expect(existsSync(shimAvdmanager)).toBe(true)
+        expect(statSync(shimAvdmanager).mode & 0o111).not.toBe(0)
+        const emptyList = spawnSync(shimAvdmanager, ['list', 'avd'], { encoding: 'utf8' })
+        expect(emptyList.status).toBe(0)
+        expect(emptyList.stdout).toContain('Available Android Virtual Devices:')
+
+        const realAvdmanager = join(sdk.root, 'cmdline-tools', 'latest', 'bin', 'avdmanager')
+        const marker = join(dir, 'real-avdmanager.txt')
+        mkdirSync(join(sdk.root, 'cmdline-tools', 'latest', 'bin'), { recursive: true })
+        writeExecutable(
+          realAvdmanager,
+          `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2))); process.stdout.write('real avdmanager output\\n')`,
+        )
+        const rebuilt =
+          (yield* prepareAndroidHubSdkRoot({
+            fs: nodeFileSystem,
+            path,
+            runner: makeSpawnCommandRunner({}),
+            platform: 'linux',
+            sdk: { root: sdk.root, emulatorPath: sdk.emulatorPath, hasAdb: true },
+            hubDir,
+            timeoutMs: 1000,
+          })) ?? ''
+        const delegated = spawnSync(join(rebuilt, 'cmdline-tools', 'latest', 'bin', 'avdmanager'), ['list', 'avd'], { encoding: 'utf8' })
+        expect(delegated.status).toBe(0)
+        expect(delegated.stdout).toContain('real avdmanager output')
+        expect(JSON.parse(readFileSync(marker, 'utf8'))).toEqual(['list', 'avd'])
+      }),
+    ).pipe(Effect.provide(Path.layer)),
+  )
+
   it.effect('keeps the real SDK folder when the emulator check hangs', () =>
     withTemp(dir =>
       Effect.gen(function* () {

@@ -293,6 +293,9 @@ describe('real DeviceHub', () => {
               expect(firstSpawns).toHaveLength(1)
               const shimRoot = join(dataDir, 'hub', 'android-sdk')
               expect(firstSpawns[0]?.env['ANDROID_HOME']).toBe(shimRoot)
+              const cameraBlocker = firstSpawns[0]?.env['SERVE_EMU_CAMERA_DIR'] ?? ''
+              expect(cameraBlocker).not.toBe('')
+              expect((yield* Effect.promise(() => stat(cameraBlocker))).isFile()).toBe(true)
               expect(yield* Effect.promise(() => readlink(join(shimRoot, 'platform-tools')))).toBe(platformTools)
               expect(yield* Effect.promise(() => readlink(join(shimRoot, 'emulator', 'emulator')).catch(() => null))).toBeNull()
               expect((yield* Effect.promise(() => stat(join(shimRoot, 'emulator', 'emulator')))).isFile()).toBe(true)
