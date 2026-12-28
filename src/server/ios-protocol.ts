@@ -309,18 +309,31 @@ export const eventLogBatchFromSse = (
   return null
 }
 
+const appIdFromValue = (value: Json | null | undefined): string | null => {
+  if (typeof value !== 'string') {
+    return null
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') {
+    return null
+  }
+  const suffixStart = trimmed.indexOf('(')
+  const withoutSuffix = suffixStart >= 0 && trimmed.endsWith(')') ? trimmed.slice(0, suffixStart).trim() : trimmed
+  return withoutSuffix === '' ? null : withoutSuffix
+}
+
 export const foregroundAppFromAppState = (value: Json | null): DeviceForegroundApp | null => {
   if (!isJsonObject(value)) {
     return null
   }
-  const direct = value['bundleId']
-  if (typeof direct === 'string' && direct !== '') {
+  const direct = appIdFromValue(value['bundleId'])
+  if (direct !== null) {
     return { appId: direct }
   }
   const nested = value['app']
   if (isJsonObject(nested)) {
-    const nestedId = nested['bundleId']
-    if (typeof nestedId === 'string' && nestedId !== '') {
+    const nestedId = appIdFromValue(nested['bundleId'])
+    if (nestedId !== null) {
       return { appId: nestedId }
     }
   }
