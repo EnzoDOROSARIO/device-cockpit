@@ -515,8 +515,13 @@
         },
         {
           "kind": "unit",
-          "file": "src/domain/agent-commands.test.ts",
+          "file": "src/server/agent-commands.test.ts",
           "test": "records first when nothing is recorded, matches the recorded checksum and stops a change clearly"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-commands.test.ts",
+          "test": "closes several sessions and leftover launchers at the same time when the daemon does not answer"
         },
         {
           "kind": "unit",

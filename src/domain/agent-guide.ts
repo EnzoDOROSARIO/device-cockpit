@@ -32,7 +32,7 @@ export const agentOpenGuide = (input: AgentOpenGuideInput): string => {
     `- \`${command} fill "@e5" "text" --settle\``,
     `- \`${command} alert accept\``,
     `- \`${command} settings appearance dark\` (also text size and permission grants)`,
-    `- \`${command} screenshot /tmp/shot.png\` (on iOS, screenshots are 1x points; add \`--pixel-density\` for more detail)`,
+    `- \`${command} screenshot /tmp/shot.png\` (on iOS, screenshots are 1x points; add \`--pixel-density 3\` for more detail)`,
     `- \`${command} record start --scope device /tmp/run.mp4\`, then \`${command} record stop\``,
     `- \`${command} install <app> <path-to-.app-or-.apk>\``,
     '',

@@ -7,7 +7,7 @@ import { generateAgentIosHelperGuard, nodeOptionsWithIosHelperGuard } from './ag
 import { agentBoundArguments, agentDeviceNoUpdateNotifier, agentDeviceVersion, agentSessionName } from '../domain/agent-launch.ts'
 import type { DeviceId } from '../domain/device-values.ts'
 import type { AgentCommandHost } from './agent-command-host.ts'
-import { renderAgentLauncherModule, renderAgentShellScript } from './agent-launcher-script.ts'
+import { renderAgentDecisionModule, renderAgentLauncherModule, renderAgentShellScript } from './agent-launcher-script.ts'
 import type { AgentCommandsShape, AgentCommandTarget } from './agent-commands.ts'
 
 export interface AgentCommandTimeouts {
@@ -386,12 +386,12 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
           current.filter(entry => !matched.includes(entry)),
         )
         const daemon = yield* readDaemonFromDisk
-        for (const entry of matched) {
-          if (daemon !== null) {
-            yield* closeSessionRpc(daemon, entry.session, timeouts.rpcMs)
-          }
-          yield* host.remove(entry.targetDir, true)
+        if (daemon !== null) {
+          yield* Effect.forEach(matched, entry => closeSessionRpc(daemon, entry.session, timeouts.rpcMs), {
+            concurrency: 'unbounded',
+          })
         }
+        yield* Effect.forEach(matched, entry => host.remove(entry.targetDir, true), { concurrency: 'unbounded' })
         return matched.map(entry => entry.binding)
       })
 
@@ -427,13 +427,13 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
     if (leftovers.length > 0) {
       const leftoverDaemon = yield* readDaemonFromDisk
       if (leftoverDaemon !== null) {
-        for (const session of leftovers) {
-          yield* closeSessionRpc(leftoverDaemon, session, Math.min(timeouts.rpcMs, timeouts.startupCloseMs))
-        }
+        yield* Effect.forEach(leftovers, session => closeSessionRpc(leftoverDaemon, session, Math.min(timeouts.rpcMs, timeouts.startupCloseMs)), {
+          concurrency: 'unbounded',
+        })
       }
-      for (const leftover of leftovers) {
-        yield* host.remove(host.join(targetsDir, leftover), true)
-      }
+      yield* Effect.forEach(leftovers, leftover => host.remove(host.join(targetsDir, leftover), true), {
+        concurrency: 'unbounded',
+      })
     }
     const existingDaemonText = yield* host.readFile(daemonJsonPath)
     if (existingDaemonText !== null) {
@@ -448,6 +448,7 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
     const create = (target: AgentCommandTarget): Effect.Effect<AgentCommandBinding, DeviceCockpitOperationError> =>
       lock.withPermits(1)(
         Effect.gen(function* () {
+          yield* host.remove(refusalPath, false)
           const session = yield* Effect.promise(() => agentSessionName(target.threadId, target.deviceId))
           const current = yield* Ref.get(activeRef)
           const previous = current.filter(entry => entry.binding.threadId === target.threadId && entry.binding.deviceId === target.deviceId)
@@ -457,12 +458,12 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
               current.filter(entry => !previous.includes(entry)),
             )
             const daemon = yield* readDaemonFromDisk
-            for (const entry of previous) {
-              if (daemon !== null) {
-                yield* closeSessionRpc(daemon, entry.session, timeouts.rpcMs)
-              }
-              yield* host.remove(entry.targetDir, true)
+            if (daemon !== null) {
+              yield* Effect.forEach(previous, entry => closeSessionRpc(daemon, entry.session, timeouts.rpcMs), {
+                concurrency: 'unbounded',
+              })
             }
+            yield* Effect.forEach(previous, entry => host.remove(entry.targetDir, true), { concurrency: 'unbounded' })
           }
           const { daemon, entryPath } = yield* ensureDaemonLocked
           const targetDir = host.join(targetsDir, session)
@@ -470,6 +471,7 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
           yield* ensureDirectory(targetDir)
           const configPath = host.join(targetDir, 'config.json')
           yield* writeConfig(configPath, daemon)
+          const decisionPath = host.join(targetDir, 'agent-device-decision.mjs')
           const launcherPath = host.join(targetDir, 'agent-device-launcher.mjs')
           const scriptPath = host.join(targetDir, 'agent-device')
           const bound = agentBoundArguments({
@@ -478,6 +480,7 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
             configPath,
             session,
           })
+          yield* atomicWrite(decisionPath, renderAgentDecisionModule({ bound }), 0o700)
           const launcherSource = renderAgentLauncherModule({
             nodePath: host.nodePath,
             entryPath,

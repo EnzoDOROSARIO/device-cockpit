@@ -1,19 +1,22 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from '@effect/vitest'
-import { Effect, Schema } from 'effect'
+import { Effect, Ref, Schema } from 'effect'
 import { agentSessionName } from '../domain/agent-launch.ts'
-import { generateAgentIosHelperGuard, nodeOptionsWithIosHelperGuard } from './agent-ios-helper-guard.ts'
+import { agentIosHelperArtifact } from '../domain/agent-ios-helper.ts'
+import { DeviceOperationFailed } from '../domain/device-errors.ts'
+import { agentIosHelperRetryAdvice, generateAgentIosHelperGuard, nodeOptionsWithIosHelperGuard } from './agent-ios-helper-guard.ts'
 import { asDeviceId } from '../domain/device-values.ts'
+import { loadAgentGuardModule } from '../testing/agent-runtime-modules.ts'
 import { makeNodeAgentHttp, makeNodeCommandHost } from '../testing/node-agent-host.ts'
 import type { AgentProcessResult } from './agent-command-host.ts'
-import type { AgentCommandsOptions } from './agent-commands-real.ts'
+import type { AgentCommandsOptions, AgentHttp } from './agent-commands-real.ts'
 import { makeAgentCommands } from './agent-commands-real.ts'
 
 const fixture = fileURLToPath(new URL('../testing/fixtures/fake-agent-device.mjs', import.meta.url))
@@ -126,7 +129,7 @@ const optionsFor = (input: {
   readonly env?: Readonly<Record<string, string | undefined>>
 }): AgentCommandsOptions => ({
   dataDir: input.dir,
-  agentEntryPath: Effect.succeed(input.entryPath === undefined ? fixture : input.entryPath),
+  agentEntryPath: Effect.succeed(input.entryPath === undefined ? join(input.dir, 'fake-agent-device.mjs') : input.entryPath),
   env: {
     PATH: process.env['PATH'] ?? '/usr/bin:/bin',
     HOME: process.env['HOME'] ?? '/tmp',
@@ -154,6 +157,7 @@ const optionsFor = (input: {
 const withDir = <A, E>(body: (dir: string, logPath: string, daemon: FakeDaemon) => Effect.Effect<A, E>): Effect.Effect<A, E> => {
   const dir = mkdtempSync(join(tmpdir(), 'agent-commands-'))
   const logPath = join(dir, 'fake-agent.jsonl')
+  copyFileSync(fixture, join(dir, 'fake-agent-device.mjs'))
   let daemon: FakeDaemon | null = null
   return Effect.gen(function* () {
     daemon = yield* Effect.promise(() => startFakeDaemon())
@@ -203,6 +207,7 @@ describe('real AgentCommands', () => {
         expect(modeOf(dirname(binding.command))).toBe(0o700)
         expect(modeOf(binding.command)).toBe(0o700)
         expect(modeOf(join(dirname(binding.command), 'agent-device-launcher.mjs'))).toBe(0o700)
+        expect(modeOf(join(dirname(binding.command), 'agent-device-decision.mjs'))).toBe(0o700)
         expect(modeOf(join(dirname(binding.command), 'config.json'))).toBe(0o600)
         expect(modeOf(join(dir, 'agent', 'ios-helper-guard.mjs'))).toBe(0o600)
 
@@ -269,23 +274,33 @@ describe('real AgentCommands', () => {
         expect(commandLogs(logPath).at(-1)?.argv).toEqual(['--help'])
 
         const refusalPath = join(dir, 'agent', 'ios-helper-refused.txt')
-        writeFileSync(refusalPath, 'Device Cockpit stopped the agent-device iOS helper download: its checksum changed.\n', { mode: 0o600 })
+        writeFileSync(refusalPath, `Device Cockpit stopped the agent-device iOS helper download: its checksum changed. ${agentIosHelperRetryAdvice}\n`, {
+          mode: 0o600,
+        })
         const refusedByGuard = spawnSync(binding.command, ['snapshot'], { encoding: 'utf8', env: scriptEnv(logPath) })
         expect(refusedByGuard.status).toBe(1)
         expect(refusedByGuard.stderr).toContain('checksum changed')
-        unlinkSync(refusalPath)
+        expect(existsSync(refusalPath)).toBe(true)
+        expect(commandLogs(logPath)).toHaveLength(1)
+
+        const renewed = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('android-1'), platform: 'android' })
+        expect(existsSync(refusalPath)).toBe(false)
+        const afterRenew = spawnSync(renewed.command, ['snapshot'], { encoding: 'utf8', env: scriptEnv(logPath) })
+        expect(afterRenew.status).toBe(0)
+        const afterRenewCount = commandLogs(logPath).length
+        expect(afterRenewCount).toBe(2)
 
         const managed = spawnSync(binding.command, ['daemon', 'stop'], { encoding: 'utf8', env: scriptEnv(logPath) })
         expect(managed.status).toBe(1)
         expect(managed.stderr).toContain('manages this command')
         expect(managed.stderr).toContain('`daemon`')
-        expect(commandLogs(logPath)).toHaveLength(1)
+        expect(commandLogs(logPath)).toHaveLength(afterRenewCount)
 
         const device = spawnSync(binding.command, ['device', 'status'], { encoding: 'utf8', env: scriptEnv(logPath) })
         expect(device.status).toBe(1)
         expect(device.stderr).toContain('DEVICE_IN_USE')
         expect(device.stderr).toContain('local')
-        expect(commandLogs(logPath)).toHaveLength(1)
+        expect(commandLogs(logPath)).toHaveLength(afterRenewCount)
 
         const cdp = spawnSync(binding.command, ['cdp', 'list'], { encoding: 'utf8', env: scriptEnv(logPath) })
         expect(cdp.status).toBe(1)
@@ -319,17 +334,16 @@ describe('real AgentCommands', () => {
         expect(overridden).toContain('other-serial')
         expect(overridden.indexOf('--')).toBeGreaterThan(overridden.indexOf('--session'))
 
-        const renamed = `${fixture}.bak`
-        writeFileSync(renamed, readFileSync(fixture))
-        unlinkSync(fixture)
+        const fixtureCopy = join(dir, 'fake-agent-device.mjs')
+        const renamed = `${fixtureCopy}.bak`
+        renameSync(fixtureCopy, renamed)
         try {
           const stale = spawnSync(binding.command, ['snapshot'], { encoding: 'utf8', env: scriptEnv(logPath) })
           expect(stale.status).toBe(1)
           expect(stale.stderr).toContain('out of date')
           expect(stale.stderr).toContain('device_open again')
         } finally {
-          writeFileSync(fixture, readFileSync(renamed))
-          unlinkSync(renamed)
+          renameSync(renamed, fixtureCopy)
         }
 
         const beforeCount = commandLogs(logPath).length
@@ -457,6 +471,7 @@ describe('real AgentCommands', () => {
           dir: join(dir, 'failing'),
           logPath,
           daemon,
+          entryPath: join(dir, 'fake-agent-device.mjs'),
           overrides: { FAKE_AGENT_DEVICES_EXIT: '3' },
         })
         const failingCommands = yield* makeAgentCommands(makeNodeCommandHost({ env: failing.env }), failing)
@@ -465,7 +480,7 @@ describe('real AgentCommands', () => {
         expect(failingError.message).toContain('exit code 3')
         expect(existsSync(join(dir, 'failing', 'agent', 'agent-device', 'daemon.json'))).toBe(false)
 
-        const timeoutOptions = optionsFor({ dir: join(dir, 'timeout'), logPath, daemon })
+        const timeoutOptions = optionsFor({ dir: join(dir, 'timeout'), logPath, daemon, entryPath: join(dir, 'fake-agent-device.mjs') })
         const timeoutHost = makeNodeCommandHost({
           env: timeoutOptions.env,
           run: (): AgentProcessResult => ({ exitCode: null, timedOut: true, spawnError: null }),
@@ -475,7 +490,7 @@ describe('real AgentCommands', () => {
         expect(timeoutError._tag).toBe('DeviceOperationFailed')
         expect(timeoutError.message).toContain('did not start in time')
 
-        const deadOptions = optionsFor({ dir: join(dir, 'dead'), logPath, daemon })
+        const deadOptions = optionsFor({ dir: join(dir, 'dead'), logPath, daemon, entryPath: join(dir, 'fake-agent-device.mjs') })
         yield* makeAgentCommands(makeNodeCommandHost({ env: deadOptions.env }), deadOptions)
         writeFileSync(join(dir, 'dead', 'agent', 'agent-device', 'daemon.json'), JSON.stringify({ pid: 999_999, httpPort: 9, token: 'x' }))
         yield* makeAgentCommands(makeNodeCommandHost({ env: deadOptions.env }), deadOptions)
@@ -483,6 +498,108 @@ describe('real AgentCommands', () => {
       }),
     ),
   )
+
+  it.effect('points commands at a temporary copy of the fake agent-device program, not the tracked fixture', () =>
+    withDir((dir, logPath, daemon) =>
+      Effect.gen(function* () {
+        const before = readFileSync(fixture)
+        const beforeMtime = statSync(fixture, { bigint: true }).mtimeNs
+        const options = optionsFor({ dir, logPath, daemon })
+        const commands = yield* makeAgentCommands(makeNodeCommandHost({ env: options.env }), options)
+        const binding = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        const launcher = readFileSync(join(dirname(binding.command), 'agent-device-launcher.mjs'), 'utf8')
+        const copyPath = join(dir, 'fake-agent-device.mjs')
+        expect(launcher).toContain(JSON.stringify(copyPath))
+        expect(launcher).not.toContain(JSON.stringify(fixture))
+        const renamed = `${copyPath}.bak`
+        renameSync(copyPath, renamed)
+        try {
+          const stale = spawnSync(binding.command, ['snapshot'], { encoding: 'utf8', env: scriptEnv(logPath) })
+          expect(stale.status).toBe(1)
+          expect(stale.stderr).toContain('out of date')
+        } finally {
+          renameSync(renamed, copyPath)
+        }
+        expect(readFileSync(fixture)).toEqual(before)
+        expect(statSync(fixture, { bigint: true }).mtimeNs).toBe(beforeMtime)
+      }),
+    ),
+  )
+
+  it.effect('closes several sessions and leftover launchers at the same time when the daemon does not answer', () =>
+    withDir((dir, logPath, daemon) =>
+      Effect.gen(function* () {
+        const inFlight = yield* Ref.make(0)
+        const peak = yield* Ref.make(0)
+        const nonAnsweringHttp = (): AgentHttp => request => {
+          if (request.url.endsWith('/health')) {
+            return Effect.succeed({ status: 200, body: '{}' })
+          }
+          return Effect.gen(function* () {
+            const current = yield* Ref.updateAndGet(inFlight, count => count + 1)
+            yield* Ref.update(peak, max => Math.max(max, current))
+            yield* Effect.yieldNow
+            yield* Effect.yieldNow
+            const later = yield* Ref.get(inFlight)
+            yield* Ref.update(peak, max => Math.max(max, later))
+            yield* Ref.update(inFlight, count => count - 1)
+            return yield* Effect.fail(new DeviceOperationFailed({ message: 'daemon did not answer' }))
+          })
+        }
+        const baseOptions = optionsFor({ dir, logPath, daemon, timeouts: { rpcMs: 1000, startupCloseMs: 1000 } })
+        const commands = yield* makeAgentCommands(makeNodeCommandHost({ env: baseOptions.env }), {
+          ...baseOptions,
+          http: nonAnsweringHttp(),
+        })
+        const first = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-a'), platform: 'ios' })
+        const second = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-b'), platform: 'ios' })
+        const third = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-c'), platform: 'ios' })
+        const ended = yield* commands.endForThread('thread-a')
+        expect(ended).toHaveLength(3)
+        expect(yield* Ref.get(peak)).toBe(3)
+        for (const binding of [first, second, third]) {
+          expect(existsSync(binding.command)).toBe(false)
+        }
+
+        const leftOne = yield* commands.create({ threadId: 'thread-b', deviceId: asDeviceId('sim-d'), platform: 'ios' })
+        const leftTwo = yield* commands.create({ threadId: 'thread-b', deviceId: asDeviceId('sim-e'), platform: 'ios' })
+        yield* Ref.set(inFlight, 0)
+        yield* Ref.set(peak, 0)
+        const next = yield* makeAgentCommands(makeNodeCommandHost({ env: baseOptions.env }), {
+          ...baseOptions,
+          http: nonAnsweringHttp(),
+        })
+        expect(yield* Ref.get(peak)).toBe(2)
+        expect(existsSync(leftOne.command)).toBe(false)
+        expect(existsSync(leftTwo.command)).toBe(false)
+        yield* next.endAll
+      }),
+    ),
+  )
+
+  it('records first when nothing is recorded, matches the recorded checksum and stops a change clearly', async () => {
+    const recorded = 'a'.repeat(64)
+    const guard = await loadAgentGuardModule(
+      generateAgentIosHelperGuard({ recordedSha256: recorded, receiptPath: '/tmp/received.json', refusalPath: '/tmp/refused.txt' }),
+    )
+    expect(agentIosHelperArtifact).toBe('agent-device-ios-local-runner-0.22.0.tar.gz')
+    expect(guard.decideAgentIosHelperChecksum(recorded, null)).toEqual({ kind: 'record' })
+    expect(guard.decideAgentIosHelperChecksum(recorded, recorded)).toEqual({ kind: 'match' })
+    const changed = guard.decideAgentIosHelperChecksum('b'.repeat(64), recorded)
+    expect(changed.kind).toBe('changed')
+    if (changed.kind === 'changed') {
+      expect(changed.message).toContain(recorded)
+      expect(changed.message).toContain('b'.repeat(64))
+      expect(changed.message).toContain('checksum changed')
+      expect(changed.message).toContain('Nothing from the changed download was used')
+      expect(changed.message?.endsWith(agentIosHelperRetryAdvice)).toBe(true)
+    }
+    const invalid = guard.decideAgentIosHelperChecksum('not-a-sha', recorded)
+    expect(invalid.kind).toBe('changed')
+    if (invalid.kind === 'changed') {
+      expect(invalid.message?.endsWith(agentIosHelperRetryAdvice)).toBe(true)
+    }
+  })
 
   it('builds a preload guard for the exact version URL and appends it to NODE_OPTIONS', () => {
     const guard = generateAgentIosHelperGuard({
@@ -558,6 +675,7 @@ describe('real AgentCommands', () => {
         expect(changed.stderr).toContain(other)
         expect(changed.stderr).toContain(received)
         expect(changed.stderr).toContain('Nothing from the changed download was used')
+        expect(changed.stderr.trim().endsWith(agentIosHelperRetryAdvice)).toBe(true)
         const refusal = Schema.decodeUnknownSync(Schema.String)(readFileSync(refusalPath, 'utf8'))
         expect(refusal).toContain('checksum changed')
         expect(modeOf(refusalPath)).toBe(0o600)

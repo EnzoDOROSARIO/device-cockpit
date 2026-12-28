@@ -10,18 +10,9 @@ import {
   resolveAgentInstructionDocument,
   shortContentHash,
 } from './agent-instructions.ts'
-import { agentIosHelperArtifact, decideAgentIosHelperChecksum } from './agent-ios-helper.ts'
-import {
-  agentBoundArguments,
-  agentCallDeviceOpenMessage,
-  agentDeviceCommandMessage,
-  agentManagedCommandMessage,
-  agentSessionName,
-  agentSha256Hex,
-  decideAgentInvocation,
-  agentFlagValueBeforeSeparator,
-  parseAgentCommand,
-} from './agent-launch.ts'
+import { agentBoundArguments, agentCallDeviceOpenMessage, agentDeviceCommandMessage, agentManagedCommandMessage, agentSessionName } from './agent-launch.ts'
+import { renderAgentDecisionModule } from '../server/agent-launcher-script.ts'
+import { loadAgentDecisionModule } from '../testing/agent-runtime-modules.ts'
 import { defaultDeviceCockpitSettings } from './device-settings.ts'
 import type { Device } from './device-values.ts'
 import { asDeviceId } from './device-values.ts'
@@ -33,17 +24,18 @@ const bound = agentBoundArguments({
   session: 'cockpit-1',
 })
 
+const decisionModule = await loadAgentDecisionModule(renderAgentDecisionModule({ bound }))
 const flagsOf = (args: ReadonlyArray<string>): ReadonlyArray<string> => args.filter(token => token.startsWith('--'))
 
 describe('agent invocation decisions', () => {
   it('injects the bound device, config and session after the command arguments and before a separator', () => {
-    const decision = decideAgentInvocation(['snapshot', '-i'], bound)
+    const decision = decisionModule.decideAgentInvocation(['snapshot', '-i'])
     expect(decision).toEqual({
       kind: 'run',
       command: 'snapshot',
       args: ['snapshot', '-i', '--platform', 'ios', '--udid', 'sim-udid-1', '--config', bound[2]?.value, '--session', 'cockpit-1'],
     })
-    const separated = decideAgentInvocation(['press', '@e3', '--', '--settle'], bound)
+    const separated = decisionModule.decideAgentInvocation(['press', '@e3', '--', '--settle'])
     expect(separated.kind).toBe('run')
     if (separated.kind === 'run') {
       const separator = separated.args.indexOf('--')
@@ -64,7 +56,7 @@ describe('agent invocation decisions', () => {
   })
 
   it('lets an agent override a bound flag with its own value', () => {
-    const decision = decideAgentInvocation(['open', 'com.example.app', '--platform', 'ios', '--udid', 'other'], bound)
+    const decision = decisionModule.decideAgentInvocation(['open', 'com.example.app', '--platform', 'ios', '--udid', 'other'])
     expect(decision.kind).toBe('run')
     if (decision.kind === 'run') {
       expect(decision.args.filter((token, index, all) => all[index - 1] === '--platform' || all[index - 1] === '--udid')).toEqual(['ios', 'other'])
@@ -76,28 +68,28 @@ describe('agent invocation decisions', () => {
   })
 
   it('passes informational invocations through untouched and finds the command past value flags', () => {
-    expect(parseAgentCommand(['--platform', 'ios', 'snapshot', '-i'])).toEqual({ command: 'snapshot', informational: false })
-    expect(parseAgentCommand(['--version'])).toEqual({ command: null, informational: true })
-    expect(parseAgentCommand(['help', 'open'])).toEqual({ command: 'help', informational: true })
-    expect(parseAgentCommand(['open', '--help'])).toEqual({ command: 'open', informational: true })
-    expect(parseAgentCommand([])).toEqual({ command: null, informational: true })
-    expect(decideAgentInvocation(['--help'], bound)).toEqual({ kind: 'pass-through', args: ['--help'] })
-    expect(decideAgentInvocation(['open', 'app', '-h'], bound)).toEqual({ kind: 'pass-through', args: ['open', 'app', '-h'] })
-    expect(decideAgentInvocation(['--version'], bound)).toEqual({ kind: 'pass-through', args: ['--version'] })
+    expect(decisionModule.parseAgentCommand(['--platform', 'ios', 'snapshot', '-i'])).toEqual({ command: 'snapshot', informational: false })
+    expect(decisionModule.parseAgentCommand(['--version'])).toEqual({ command: null, informational: true })
+    expect(decisionModule.parseAgentCommand(['help', 'open'])).toEqual({ command: 'help', informational: true })
+    expect(decisionModule.parseAgentCommand(['open', '--help'])).toEqual({ command: 'open', informational: true })
+    expect(decisionModule.parseAgentCommand([])).toEqual({ command: null, informational: true })
+    expect(decisionModule.decideAgentInvocation(['--help'])).toEqual({ kind: 'pass-through', args: ['--help'] })
+    expect(decisionModule.decideAgentInvocation(['open', 'app', '-h'])).toEqual({ kind: 'pass-through', args: ['open', 'app', '-h'] })
+    expect(decisionModule.decideAgentInvocation(['--version'])).toEqual({ kind: 'pass-through', args: ['--version'] })
   })
 
   it('refuses the managed commands and device, and keeps the config/session rule for cdp', () => {
     for (const command of ['connect', 'disconnect', 'auth', 'daemon']) {
-      expect(decideAgentInvocation([command], bound)).toEqual({ kind: 'refuse', message: agentManagedCommandMessage(command) })
+      expect(decisionModule.decideAgentInvocation([command])).toEqual({ kind: 'refuse', message: agentManagedCommandMessage(command) })
     }
-    expect(decideAgentInvocation(['device', 'status'], bound)).toEqual({ kind: 'refuse', message: agentDeviceCommandMessage() })
-    expect(decideAgentInvocation(['cdp', 'list'], bound)).toEqual({ kind: 'refuse', message: agentCallDeviceOpenMessage })
-    const cdp = decideAgentInvocation(['cdp', 'list', '--config', '/tmp/custom.json', '--session', 'mine'], bound)
+    expect(decisionModule.decideAgentInvocation(['device', 'status'])).toEqual({ kind: 'refuse', message: agentDeviceCommandMessage() })
+    expect(decisionModule.decideAgentInvocation(['cdp', 'list'])).toEqual({ kind: 'refuse', message: agentCallDeviceOpenMessage })
+    const cdp = decisionModule.decideAgentInvocation(['cdp', 'list', '--config', '/tmp/custom.json', '--session', 'mine'])
     expect(cdp.kind).toBe('run')
     if (cdp.kind === 'run') {
       expect(cdp.args).toEqual(['cdp', 'list', '--config', '/tmp/custom.json', '--session', 'mine'])
     }
-    const connection = decideAgentInvocation(['connection', 'status'], bound)
+    const connection = decisionModule.decideAgentInvocation(['connection', 'status'])
     expect(connection.kind).toBe('run')
     if (connection.kind === 'run') {
       expect(flagsOf(connection.args)).toEqual(['--config', '--session'])
@@ -105,16 +97,15 @@ describe('agent invocation decisions', () => {
   })
 
   it('reads a flag value only before a separator and names sessions from the thread and device', async () => {
-    expect(agentFlagValueBeforeSeparator(['open', '--daemon-base-url', 'http://127.0.0.1:9', '--', '--session', 'x'], '--daemon-base-url')).toBe(
+    expect(decisionModule.flagValueBeforeSeparator(['open', '--daemon-base-url', 'http://127.0.0.1:9', '--', '--session', 'x'], '--daemon-base-url')).toBe(
       'http://127.0.0.1:9',
     )
-    expect(agentFlagValueBeforeSeparator(['open', '--', '--config', '/x'], '--config')).toBeNull()
+    expect(decisionModule.flagValueBeforeSeparator(['open', '--', '--config', '/x'], '--config')).toBeNull()
     const first = await agentSessionName('thread-a', 'device-1')
     const second = await agentSessionName('thread-a', 'device-1')
     expect(first).toBe(second)
     expect(first).toMatch(/^cockpit-[a-f0-9]{24}$/u)
     expect(await agentSessionName('thread-b', 'device-1')).not.toBe(first)
-    expect((await agentSha256Hex('abc')).startsWith('ba7816bf8f01cfea')).toBe(true)
   })
 })
 
@@ -155,6 +146,7 @@ describe('agent guide', () => {
     expect(guide).toContain('adb')
     expect(guide).toContain('DEVICE_IN_USE')
     expect(guide).toContain('XCTest runner')
+    expect(guide).toContain('--pixel-density 3')
     expect(guide).toContain('not a security lock')
     expect(guide).toContain('free shell on this computer can get around it')
   })
@@ -256,23 +248,4 @@ describe('agent instructions document', () => {
       expect(appendAgentInstructionDocument(output, null)).toBe(output)
     }),
   )
-})
-
-describe('agent iOS helper checksum', () => {
-  const recorded = 'a'.repeat(64)
-
-  it('records first when nothing is recorded, matches the recorded checksum and stops a change clearly', () => {
-    expect(agentIosHelperArtifact).toBe('agent-device-ios-local-runner-0.22.0.tar.gz')
-    expect(decideAgentIosHelperChecksum(recorded, null)).toEqual({ kind: 'record' })
-    expect(decideAgentIosHelperChecksum(recorded, recorded)).toEqual({ kind: 'match' })
-    const changed = decideAgentIosHelperChecksum('b'.repeat(64), recorded)
-    expect(changed.kind).toBe('changed')
-    if (changed.kind === 'changed') {
-      expect(changed.message).toContain(recorded)
-      expect(changed.message).toContain('b'.repeat(64))
-      expect(changed.message).toContain('checksum changed')
-      expect(changed.message).toContain('Nothing from the changed download was used')
-    }
-    expect(decideAgentIosHelperChecksum('not-a-sha', recorded).kind).toBe('changed')
-  })
 })
