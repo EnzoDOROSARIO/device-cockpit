@@ -1456,7 +1456,7 @@ describe('DevicePlatformIos', () => {
   )
 
   it.effect(
-    'opens the device and keeps positions after retrying a failing keyboard layout read once without reading languages',
+    'retries a failing keyboard layout read once after 500 ms, then reads AppleLanguages when no layout was ever known',
     () => {
       const layout = layoutRunner({
         keyboards: { failure: 'no keyboard defaults' },
@@ -1466,10 +1466,8 @@ describe('DevicePlatformIos', () => {
         Effect.gen(function* () {
           hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
           yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
-          for (let index = 0; index < 100 && defaultsKeys(layout.calls).length < 2; index += 1) {
-            yield* nextTick()
-          }
-          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleKeyboards'])
+          expect(yield* advanceUntil(() => defaultsKeys(layout.calls).length >= 4, 20, 100)).toBe(true)
+          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleKeyboards', 'AppleLanguages', 'AppleLanguages'])
           expect(yield* probeKeyA(hub, platform)).toEqual([
             { type: 'down', usage: 0x04, key: 'a' },
             { type: 'up', usage: 0x04 },
@@ -1481,7 +1479,7 @@ describe('DevicePlatformIos', () => {
   )
 
   it.effect(
-    'retries once after a timeout and uses the second keyboard layout result',
+    'retries once after a 500 ms pause and uses the second keyboard layout result',
     () => {
       const layout = layoutRunner({
         keyboards: {
@@ -1494,6 +1492,14 @@ describe('DevicePlatformIos', () => {
         Effect.gen(function* () {
           hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
           yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+          for (let index = 0; index < 100 && defaultsKeys(layout.calls).length === 0; index += 1) {
+            yield* nextTick()
+          }
+          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards'])
+          yield* TestClock.adjust(Duration.millis(499))
+          yield* nextTick()
+          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards'])
+          yield* TestClock.adjust(Duration.millis(1))
           expect(yield* waitForFrenchLayout(hub, platform)).not.toBeNull()
           expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleKeyboards'])
         }),
@@ -1525,7 +1531,49 @@ describe('DevicePlatformIos', () => {
   )
 
   it.effect(
-    'keeps the known French layout while a second session read is pending or fails',
+    'treats Could not find key as absent without retrying AppleKeyboards',
+    () => {
+      const layout = layoutRunner({
+        keyboards: { failure: '`xcrun simctl spawn 11111111-1111-4111-8111-111111111111 defaults read -g AppleKeyboards` failed: Could not find key' },
+        languages: { stdout: '(\n    "fr-FR"\n)\n' },
+      })
+      return scenario({ platform: { runner: layout.runner } }, ({ hub, platform }) =>
+        Effect.gen(function* () {
+          hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
+          yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+          expect(yield* waitForFrenchLayout(hub, platform)).not.toBeNull()
+          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleLanguages'])
+        }),
+      )
+    },
+    30_000,
+  )
+
+  it.effect(
+    'reads AppleLanguages after AppleKeyboards still errors when no layout was ever known',
+    () => {
+      const layout = layoutRunner({
+        keyboards: { failure: '`xcrun simctl spawn 11111111-1111-4111-8111-111111111111 defaults read -g AppleKeyboards` timed out after 5 s' },
+        languages: { stdout: '(\n    "fr-FR"\n)\n' },
+      })
+      return scenario({ platform: { runner: layout.runner } }, ({ hub, platform }) =>
+        Effect.gen(function* () {
+          hub.setHubDeviceBooted(FAKE_IOS_DEVICE_ID, true)
+          yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })
+          for (let index = 0; index < 100 && defaultsKeys(layout.calls).length === 0; index += 1) {
+            yield* nextTick()
+          }
+          yield* TestClock.adjust(Duration.millis(500))
+          expect(yield* waitForFrenchLayout(hub, platform)).not.toBeNull()
+          expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleKeyboards', 'AppleLanguages'])
+        }),
+      )
+    },
+    30_000,
+  )
+
+  it.effect(
+    'keeps the known French layout while a second session read is pending or fails, and updates on success',
     () =>
       Effect.gen(function* () {
         const behavior: LayoutBehavior = { keyboards: { stdout: '(\n    "fr_FR@hw=French;sw=AZERTY"\n)\n' } }
@@ -1550,6 +1598,7 @@ describe('DevicePlatformIos', () => {
               { type: 'up', usage: 0x14 },
             ])
             yield* Deferred.succeed(gate, undefined)
+            yield* TestClock.adjust(Duration.millis(500))
             for (let index = 0; index < 10; index += 1) {
               yield* nextTick()
             }
@@ -1557,6 +1606,7 @@ describe('DevicePlatformIos', () => {
               { type: 'down', usage: 0x14, key: 'a' },
               { type: 'up', usage: 0x14 },
             ])
+            expect(defaultsKeys(layout.calls)).toEqual(['AppleKeyboards', 'AppleKeyboards', 'AppleKeyboards'])
 
             behavior.keyboards = { stdout: '(\n    "fr_BE@hw=Belgian;sw=AZERTY"\n)\n' }
             yield* platform.start({ deviceId: DEVICE_ID, name: 'iPhone 15', booted: true })

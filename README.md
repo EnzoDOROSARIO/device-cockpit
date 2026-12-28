@@ -18,7 +18,8 @@ header, drawn with [Effect UI](https://github.com/Effect-TS/ui) and [YumCSS](htt
   other layout, physical key positions are sent and the Simulator's own layout applies. Only US and French layouts are
   mapped; after changing the keyboard layout inside iOS the device must be opened again. Characters such as `^`, `~`,
   `´`, `¨` and backquote that the French layout gives only by a dead key then Space are sent as that dead key then Space;
-  dead-key composition with a letter (such as `^` then `e`) is not composed. Two panels can watch the same device;
+  a single accented letter built from one base letter and one mark with a dead key on the French layout is sent as that
+  dead key then the base key, while other dead-key combinations are not composed. Two panels can watch the same device;
   closing one leaves the other running. The stream renews before its 60-second lifetime while a held drag keeps its
   finger.
 - **What is not there yet**: Android emulators and phones are only a stand-in and the list says Android support comes

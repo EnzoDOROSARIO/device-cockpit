@@ -371,9 +371,11 @@ describe('iOS keyboard layout defaults', () => {
     for (const keyboards of [
       '(\n    "fr_FR@hw=French;sw=AZERTY"\n)',
       '(\n    "fr_FR@hw=Automatic;sw=AZERTY-French"\n)',
+      '(\n    "fr_FR@hw=Automatic;sw=AZERTY"\n)',
       '(\n    "fr_FR@hw=Automatic"\n)',
       '(\n    "en_US@hw=Automatic;sw=AZERTY-French"\n)',
       '(\n    "fr_FR@sw=AZERTY-French"\n)',
+      '(\n    "fr_FR@sw=AZERTY"\n)',
       '(\n    "en_US@sw=AZERTY-French"\n)',
       '(\n    "fr_FR"\n)',
     ]) {
@@ -383,9 +385,9 @@ describe('iOS keyboard layout defaults', () => {
       '(\n    "fr_BE@hw=Belgian;sw=AZERTY"\n)',
       '(\n    "fr_CH@hw=SwissFrench;sw=QWERTZ"\n)',
       '(\n    "fr_CA@hw=CanadianFrench;sw=CSA"\n)',
-      '(\n    "fr_FR@hw=Automatic;sw=AZERTY"\n)',
       '(\n    "fr_FR@hw=Automatic;sw=QWERTY"\n)',
-      '(\n    "fr_FR@sw=AZERTY"\n)',
+      '(\n    "en_US@hw=Automatic;sw=AZERTY"\n)',
+      '(\n    "fr_BE@hw=Automatic;sw=AZERTY"\n)',
       '(\n    "fr_BE"\n)',
       '(\n    "en_US@hw=Automatic;sw=QWERTY",\n    "fr_FR@hw=French;sw=AZERTY"\n)',
       '(\n    "de_DE@hw=Automatic;sw=QWERTZ"\n)',
@@ -673,11 +675,13 @@ describe('French AZERTY key translation', () => {
     expect(caret.payloads).toEqual([
       { type: 'down', usage: 0xe1 },
       { type: 'up', usage: 0xe1 },
-      { type: 'down', usage: 0x2f, key: '^' },
+      { type: 'down', usage: 0x2f },
       { type: 'up', usage: 0x2f },
       { type: 'down', usage: 0xe1 },
-      { type: 'down', usage: 0x2c, key: ' ', shifted: true },
+      { type: 'up', usage: 0xe1 },
+      { type: 'down', usage: 0x2c },
       { type: 'up', usage: 0x2c },
+      { type: 'down', usage: 0xe1 },
       { type: 'up', usage: 0xe1 },
     ])
 
@@ -691,22 +695,93 @@ describe('French AZERTY key translation', () => {
       { type: 'down', usage: 0xe1 },
       { type: 'up', usage: 0xe1 },
       { type: 'down', usage: 0xe2 },
-      { type: 'down', usage: 0x11, key: '~' },
+      { type: 'down', usage: 0x11 },
       { type: 'up', usage: 0x11 },
       { type: 'up', usage: 0xe2 },
       { type: 'down', usage: 0xe1 },
-      { type: 'down', usage: 0x2c, key: ' ', shifted: true },
+      { type: 'up', usage: 0xe1 },
+      { type: 'down', usage: 0x2c },
       { type: 'up', usage: 0x2c },
+      { type: 'down', usage: 0xe1 },
       { type: 'up', usage: 0xe1 },
     ])
 
     const backquote = translateKeys([keyEvent('down', 'Backquote', '`'), keyEvent('up', 'Backquote', '`')])
     expect(backquote.payloads).toEqual([
-      { type: 'down', usage: 0x31, key: '`' },
+      { type: 'down', usage: 0x31 },
       { type: 'up', usage: 0x31 },
+      { type: 'down', usage: 0x2c },
+      { type: 'up', usage: 0x2c },
+    ])
+  })
+
+  it('composes accented letters from a dead key and a base key without Space', () => {
+    const circumflex = translateKeys([keyEvent('down', 'KeyA', 'â'), keyEvent('up', 'KeyA', 'â')])
+    expect(circumflex.payloads).toEqual([
+      { type: 'down', usage: 0x2f },
+      { type: 'up', usage: 0x2f },
+      { type: 'down', usage: 0x14 },
+      { type: 'up', usage: 0x14 },
+    ])
+    expect(circumflex.result.ok && Array.from(circumflex.result.state.pressedUsages)).toEqual([])
+
+    const tilde = translateKeys([keyEvent('down', 'KeyN', 'ñ'), keyEvent('up', 'KeyN', 'ñ')])
+    expect(tilde.payloads).toEqual([
+      { type: 'down', usage: 0xe2 },
+      { type: 'down', usage: 0x11 },
+      { type: 'up', usage: 0x11 },
+      { type: 'up', usage: 0xe2 },
+      { type: 'down', usage: 0x11 },
+      { type: 'up', usage: 0x11 },
+    ])
+
+    const unknownMark = translateKeys([keyEvent('down', 'KeyC', 'č'), keyEvent('up', 'KeyC', 'č')])
+    expect(unknownMark.payloads).toEqual([])
+  })
+
+  it('releases a held key on key-up even when the key-up reports an unmapped key', () => {
+    const held = translateKeys([keyEvent('down', 'KeyA', 'a'), keyEvent('up', 'KeyA', 'Dead')])
+    expect(held.payloads).toEqual([
+      { type: 'down', usage: 0x14, key: 'a' },
+      { type: 'up', usage: 0x14 },
+    ])
+    expect(held.result.ok && held.result.state.pressedKeyUsages.size).toBe(0)
+  })
+
+  it('sends a no-break space from Space as the ordinary space bar', () => {
+    const plain = translateKeys([keyEvent('down', 'Space', '\u00a0'), keyEvent('up', 'Space', '\u00a0')])
+    expect(plain.payloads).toEqual([
       { type: 'down', usage: 0x2c, key: ' ' },
       { type: 'up', usage: 0x2c },
     ])
+    const option = translateKeys([
+      keyEvent('down', 'AltLeft', 'Alt', { alt: true }),
+      keyEvent('down', 'Space', '\u00a0', { alt: true }),
+      keyEvent('up', 'Space', '\u00a0', { alt: true }),
+      keyEvent('up', 'AltLeft', 'Alt'),
+    ])
+    expect(option.payloads).toEqual([
+      { type: 'down', usage: 0xe2 },
+      { type: 'up', usage: 0xe2 },
+      { type: 'down', usage: 0x2c, key: ' ' },
+      { type: 'up', usage: 0x2c },
+      { type: 'down', usage: 0xe2 },
+      { type: 'up', usage: 0xe2 },
+    ])
+  })
+
+  it('releases a held Space before the closing Space of a dead key', () => {
+    const fast = translateKeys([keyEvent('down', 'Space', ' '), keyEvent('down', 'Digit6', '^'), keyEvent('up', 'Digit6', '^'), keyEvent('up', 'Space', ' ')])
+    expect(fast.payloads).toEqual([
+      { type: 'down', usage: 0x2c, key: ' ' },
+      { type: 'up', usage: 0x2c },
+      { type: 'down', usage: 0x2f },
+      { type: 'up', usage: 0x2f },
+      { type: 'down', usage: 0x2c },
+      { type: 'up', usage: 0x2c },
+    ])
+    expect(fast.result.ok && Array.from(fast.result.state.pressedUsages)).toEqual([])
+    expect(fast.result.ok && fast.result.state.pressedKeyUsages.size).toBe(0)
   })
 
   it('uses the character table for composed characters that arrive with code Space and keeps space as the space bar', () => {

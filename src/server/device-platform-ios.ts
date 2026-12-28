@@ -122,6 +122,7 @@ interface DeviceRuntime {
   readonly config: SubscriptionRef.SubscriptionRef<RuntimeConfig>
   readonly inputState: Ref.Ref<ReturnType<typeof initialIosInputState>>
   readonly layout: Ref.Ref<IosKeyboardLayout>
+  readonly layoutKnown: Ref.Ref<boolean>
   readonly layoutGeneration: Ref.Ref<number>
   readonly layoutRead: Ref.Ref<Fiber.Fiber<void, never> | null>
   readonly viewers: Ref.Ref<ReadonlyArray<ViewerRecord>>
@@ -581,6 +582,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
           const config = yield* SubscriptionRef.make<RuntimeConfig>(initialRuntimeConfig)
           const inputState = yield* Ref.make(initialIosInputState())
           const layout = yield* Ref.make<IosKeyboardLayout>('positions')
+          const layoutKnown = yield* Ref.make(false)
           const layoutGeneration = yield* Ref.make(0)
           const layoutRead = yield* Ref.make<Fiber.Fiber<void, never> | null>(null)
           const viewers = yield* Ref.make<ReadonlyArray<ViewerRecord>>([])
@@ -593,6 +595,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
             config,
             inputState,
             layout,
+            layoutKnown,
             layoutGeneration,
             layoutRead,
             viewers,
@@ -645,7 +648,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
       runXcrun(['spawn', String(deviceId), 'defaults', 'read', '-g', key], { timeoutMs: LAYOUT_READ_TIMEOUT_MS }).pipe(
         Effect.map((raw): DefaultsReadOutcome => ({ _tag: 'value', raw })),
         Effect.catch((error: DeviceCockpitOperationError): Effect.Effect<DefaultsReadOutcome> =>
-          Effect.succeed(/does not exist/iu.test(error.message) ? { _tag: 'absent' } : { _tag: 'error' }),
+          Effect.succeed(/does not exist|could not find key/iu.test(error.message) ? { _tag: 'absent' } : { _tag: 'error' }),
         ),
       )
 
@@ -655,6 +658,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
         if (first._tag !== 'error') {
           return first
         }
+        yield* Effect.sleep(Duration.millis(500))
         return yield* readDefaultsOnce(deviceId, key)
       })
 
@@ -668,10 +672,14 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
         }
         const read = Effect.gen(function* () {
           const keyboardsOutcome = yield* readDefaultsWithRetry(deviceId, 'AppleKeyboards')
+          let keyboardsRaw: string | null = null
           if (keyboardsOutcome._tag === 'error') {
-            return
+            if (yield* Ref.get(runtime.layoutKnown)) {
+              return
+            }
+          } else if (keyboardsOutcome._tag === 'value' && parseIosDefaultsStringList(keyboardsOutcome.raw).length > 0) {
+            keyboardsRaw = keyboardsOutcome.raw
           }
-          const keyboardsRaw = keyboardsOutcome._tag === 'value' && parseIosDefaultsStringList(keyboardsOutcome.raw).length > 0 ? keyboardsOutcome.raw : null
           let languagesRaw: string | null = null
           if (keyboardsRaw === null) {
             const languagesOutcome = yield* readDefaultsWithRetry(deviceId, 'AppleLanguages')
@@ -685,6 +693,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
           const layout = iosKeyboardLayoutFromDefaults(keyboardsRaw, languagesRaw)
           if ((yield* Ref.get(runtime.layoutGeneration)) === generation) {
             yield* Ref.set(runtime.layout, layout)
+            yield* Ref.set(runtime.layoutKnown, true)
           }
         }).pipe(Effect.ignore)
         const fiber = yield* read.pipe(Effect.forkDetach)
