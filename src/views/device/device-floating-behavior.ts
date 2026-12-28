@@ -3,6 +3,7 @@ import { Effect, Queue, Schema, Stream } from 'effect'
 import { dragFloatingRect, FLOATING_TAP_SLOP, isFloatingResizeHandle, resizeFloatingRect } from '../../domain/device-floating-layout.ts'
 import type { FloatingBounds, FloatingRect } from '../../domain/device-floating-layout.ts'
 import { DeviceFloatingMessage, FloatingRectSchema } from './device-floating-message.ts'
+import { forgetFloatingPictureShape, subscribeFloatingPictureShape } from './device-floating-picture.ts'
 
 const sameRect = (left: FloatingRect | null, right: FloatingRect): boolean =>
   left !== null && left.left === right.left && left.top === right.top && left.width === right.width && left.height === right.height
@@ -19,10 +20,30 @@ const windowBounds = (): FloatingBounds => {
   return { left: 0, top: 0, width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) }
 }
 
-const panelBounds = (element: HTMLElement): FloatingBounds => {
+const scrollContainerOf = (element: HTMLElement): HTMLElement | null => {
   const panel = element.closest<HTMLElement>('[data-thread-panel]')
-  if (panel !== null) {
-    const rect = panel.getBoundingClientRect()
+  if (panel === null) {
+    return null
+  }
+  let node = element.parentElement
+  while (node !== null && node !== panel) {
+    const style = getComputedStyle(node)
+    if (style.overflowY === 'auto' || style.overflowY === 'scroll') {
+      return node
+    }
+    node = node.parentElement
+  }
+  return panel
+}
+
+const measureBounds = (element: HTMLElement): FloatingBounds => {
+  const panel = element.closest<HTMLElement>('[data-thread-panel]')
+  const conversation = scrollContainerOf(element)
+  for (const container of [conversation, panel]) {
+    if (container === null) {
+      continue
+    }
+    const rect = container.getBoundingClientRect()
     if (rect.width > 1 && rect.height > 1) {
       return {
         left: Math.round(rect.left),
@@ -39,8 +60,7 @@ export const DeviceFloatingBehavior = Mount.makeStream(
   'DeviceFloatingWindowBehavior',
   {
     args: {
-      threadId: Schema.String,
-      activeKey: Schema.String,
+      pictureKey: Schema.String,
       aspect: Schema.Finite,
       rect: Schema.NullOr(FloatingRectSchema),
       pillOpen: Schema.Boolean,
@@ -50,9 +70,14 @@ export const DeviceFloatingBehavior = Mount.makeStream(
     Stream.callback<DeviceFloatingMessage>(queue =>
       Effect.gen(function* () {
         let args = { ...initialArgs }
-        let endDrag: (() => void) | null = null
+        let endGesture: (() => void) | null = null
+        let gesture: 'move' | 'resize' | null = null
+        let pendingAspect: number | null = null
+        let unsubscribeShape: (() => void) | null = null
+        let suppressNextClick = false
+        let suppressTimer: ReturnType<typeof globalThis.setTimeout> | null = null
         const sendBounds = (): void => {
-          Queue.offerUnsafe(queue, DeviceFloatingMessage.WindowBounds({ bounds: panelBounds(element) }))
+          Queue.offerUnsafe(queue, DeviceFloatingMessage.WindowBounds({ bounds: measureBounds(element) }))
         }
         const group = element.querySelector<HTMLElement>('[data-floating-handle-group]')
         const notifyPill = (open: boolean): void => {
@@ -60,6 +85,30 @@ export const DeviceFloatingBehavior = Mount.makeStream(
             return
           }
           Queue.offerUnsafe(queue, DeviceFloatingMessage.PillOpenChanged({ open }))
+        }
+        const applyShape = (aspect: number): void => {
+          if (aspect === args.aspect) {
+            return
+          }
+          if (gesture === 'resize') {
+            pendingAspect = aspect
+            return
+          }
+          Queue.offerUnsafe(queue, DeviceFloatingMessage.PictureShapeChanged({ aspect }))
+        }
+        const listenShape = (): void => {
+          unsubscribeShape?.()
+          unsubscribeShape = subscribeFloatingPictureShape(args.pictureKey, applyShape)
+        }
+        const flushPendingShape = (): void => {
+          if (pendingAspect === null) {
+            return
+          }
+          const aspect = pendingAspect
+          pendingAspect = null
+          if (aspect !== args.aspect) {
+            Queue.offerUnsafe(queue, DeviceFloatingMessage.PictureShapeChanged({ aspect }))
+          }
         }
 
         const onPointerEnter = (event: PointerEvent): void => {
@@ -89,7 +138,128 @@ export const DeviceFloatingBehavior = Mount.makeStream(
         const onWindowResize = (): void => {
           sendBounds()
         }
+        const onDocumentPointerDown = (down: PointerEvent): void => {
+          if (down.pointerType !== 'touch' || !args.pillOpen) {
+            return
+          }
+          const target = isElement(down.target) ? down.target : null
+          if (target !== null && group?.contains(target) === true) {
+            return
+          }
+          notifyPill(false)
+        }
+        const onClickCapture = (event: MouseEvent): void => {
+          if (!suppressNextClick) {
+            return
+          }
+          suppressNextClick = false
+          if (suppressTimer !== null) {
+            globalThis.clearTimeout(suppressTimer)
+            suppressTimer = null
+          }
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        const armSuppressClick = (): void => {
+          suppressNextClick = true
+          if (suppressTimer !== null) {
+            globalThis.clearTimeout(suppressTimer)
+          }
+          suppressTimer = globalThis.setTimeout(() => {
+            suppressNextClick = false
+            suppressTimer = null
+          }, 100)
+        }
+
         const onPointerDown = (down: PointerEvent): void => {
+          if (down.button !== 0) {
+            return
+          }
+          const target = isElement(down.target) ? down.target : null
+          if (target === null || group === null || !group.contains(target)) {
+            return
+          }
+          const resizer = target.closest<HTMLElement>('[data-floating-resize]')
+          if (resizer !== null) {
+            return
+          }
+          const button = target.closest('button')
+          const onPill = target.closest('[data-floating-pill]') !== null
+          const onHandle = target.closest('[data-floating-drag]') !== null
+          if (button === null && !onPill && !onHandle) {
+            return
+          }
+          const startRect = args.rect
+          if (startRect === null) {
+            return
+          }
+          if (button === null) {
+            down.preventDefault()
+          }
+          down.stopPropagation()
+          const startX = down.clientX
+          const startY = down.clientY
+          const bounds = measureBounds(element)
+          const pillWasOpen = args.pillOpen
+          const dragHandle = element.querySelector<HTMLElement>('[data-floating-drag]')
+          const previousCursor = dragHandle?.style.cursor ?? ''
+          let dragging = false
+          let lastSent: FloatingRect | null = null
+          const cleanup = (): void => {
+            globalThis.removeEventListener('pointermove', onMove)
+            globalThis.removeEventListener('pointerup', onUp)
+            globalThis.removeEventListener('pointercancel', onUp)
+            if (dragHandle !== null) {
+              dragHandle.style.cursor = previousCursor
+            }
+            if (endGesture === cleanup) {
+              endGesture = null
+            }
+          }
+          const onMove = (move: PointerEvent): void => {
+            const deltaX = move.clientX - startX
+            const deltaY = move.clientY - startY
+            if (!dragging && Math.max(Math.abs(deltaX), Math.abs(deltaY)) >= FLOATING_TAP_SLOP) {
+              dragging = true
+              gesture = 'move'
+              if (dragHandle !== null) {
+                dragHandle.style.cursor = 'grabbing'
+              }
+              move.preventDefault()
+            }
+            if (!dragging) {
+              return
+            }
+            const next = dragFloatingRect(startRect, { x: startX, y: startY }, { x: move.clientX, y: move.clientY }, bounds, FLOATING_TAP_SLOP)
+            if (lastSent === null || lastSent.left !== next.left || lastSent.top !== next.top) {
+              lastSent = next
+              Queue.offerUnsafe(queue, DeviceFloatingMessage.Moved({ left: next.left, top: next.top }))
+            }
+          }
+          const onUp = (): void => {
+            cleanup()
+            if (dragging) {
+              if (button !== null) {
+                armSuppressClick()
+              }
+              if (gesture === 'move') {
+                gesture = null
+              }
+              flushPendingShape()
+              return
+            }
+            if (button === null && !pillWasOpen) {
+              armSuppressClick()
+              notifyPill(true)
+            }
+          }
+          endGesture = cleanup
+          globalThis.addEventListener('pointermove', onMove)
+          globalThis.addEventListener('pointerup', onUp)
+          globalThis.addEventListener('pointercancel', onUp)
+        }
+
+        const onResizePointerDown = (down: PointerEvent): void => {
           if (down.button !== 0) {
             return
           }
@@ -98,79 +268,76 @@ export const DeviceFloatingBehavior = Mount.makeStream(
             return
           }
           const resizer = target.closest<HTMLElement>('[data-floating-resize]')
-          const drag = resizer === null ? target.closest<HTMLElement>('[data-floating-drag]') : null
-          if (resizer === null && drag === null) {
+          if (resizer === null) {
             return
           }
-          if (drag !== null && target.closest('button') !== null) {
+          const rawHandle = resizer.getAttribute('data-floating-resize') ?? ''
+          if (!isFloatingResizeHandle(rawHandle)) {
             return
           }
           const startRect = args.rect
           if (startRect === null) {
             return
           }
-          const rawHandle = resizer?.getAttribute('data-floating-resize') ?? ''
-          if (rawHandle !== '' && !isFloatingResizeHandle(rawHandle)) {
-            return
-          }
-          const handle = rawHandle === '' ? null : rawHandle
           down.preventDefault()
           down.stopPropagation()
+          gesture = 'resize'
           const startX = down.clientX
           const startY = down.clientY
-          const bounds = panelBounds(element)
+          const bounds = measureBounds(element)
           const aspect = args.aspect
-          let moved = false
           let lastSent: FloatingRect | null = null
-          const previousCursor = drag?.style.cursor ?? ''
-          if (drag !== null) {
-            drag.style.cursor = 'grabbing'
-          }
           const cleanup = (): void => {
             globalThis.removeEventListener('pointermove', onMove)
             globalThis.removeEventListener('pointerup', onUp)
             globalThis.removeEventListener('pointercancel', onUp)
-            if (drag !== null) {
-              drag.style.cursor = previousCursor
+            if (endGesture === cleanup) {
+              endGesture = null
             }
-            if (endDrag === cleanup) {
-              endDrag = null
+          }
+          const finish = (): void => {
+            cleanup()
+            if (gesture === 'resize') {
+              gesture = null
             }
+            flushPendingShape()
           }
           const onMove = (move: PointerEvent): void => {
-            if (handle !== null) {
-              const next = resizeFloatingRect(startRect, handle, { x: startX, y: startY }, { x: move.clientX, y: move.clientY }, bounds, aspect)
-              if (!sameRect(lastSent, next)) {
-                lastSent = next
-                Queue.offerUnsafe(queue, DeviceFloatingMessage.Resized({ rect: next }))
-              }
-              return
-            }
-            const next = dragFloatingRect(startRect, { x: startX, y: startY }, { x: move.clientX, y: move.clientY }, bounds, FLOATING_TAP_SLOP)
-            if (next.left !== startRect.left || next.top !== startRect.top) {
-              moved = true
-            }
-            if (lastSent === null || lastSent.left !== next.left || lastSent.top !== next.top) {
+            const next = resizeFloatingRect(startRect, rawHandle, { x: startX, y: startY }, { x: move.clientX, y: move.clientY }, bounds, aspect)
+            if (!sameRect(lastSent, next)) {
               lastSent = next
-              Queue.offerUnsafe(queue, DeviceFloatingMessage.Moved({ left: next.left, top: next.top }))
+              Queue.offerUnsafe(queue, DeviceFloatingMessage.Resized({ rect: next }))
             }
           }
-          const onUp = (up: PointerEvent): void => {
-            cleanup()
-            if (handle === null && !moved && (up.pointerType === 'touch' || up.pointerType === 'pen')) {
-              Queue.offerUnsafe(queue, DeviceFloatingMessage.PillOpenChanged({ open: !args.pillOpen }))
-            }
+          const onUp = (): void => {
+            finish()
           }
-          endDrag = cleanup
+          endGesture = cleanup
           globalThis.addEventListener('pointermove', onMove)
           globalThis.addEventListener('pointerup', onUp)
           globalThis.addEventListener('pointercancel', onUp)
         }
 
+        const onRootPointerDown = (down: PointerEvent): void => {
+          const target = isElement(down.target) ? down.target : null
+          if (target !== null && target.closest('[data-floating-resize]') !== null) {
+            onResizePointerDown(down)
+            return
+          }
+          onPointerDown(down)
+        }
+
         yield* changes.pipe(
           Stream.runForEach(next =>
             Effect.sync(() => {
+              const previousKey = args.pictureKey
               args = { ...next }
+              if (args.pictureKey !== previousKey) {
+                if (previousKey !== '') {
+                  forgetFloatingPictureShape(previousKey)
+                }
+                listenShape()
+              }
             }),
           ),
           Effect.forkScoped,
@@ -178,29 +345,47 @@ export const DeviceFloatingBehavior = Mount.makeStream(
 
         yield* Effect.acquireRelease(
           Effect.sync(() => {
-            element.addEventListener('pointerdown', onPointerDown)
+            element.addEventListener('pointerdown', onRootPointerDown)
             globalThis.addEventListener('resize', onWindowResize)
             group?.addEventListener('pointerenter', onPointerEnter)
             group?.addEventListener('pointerleave', onPointerLeave)
             group?.addEventListener('focusin', onFocusIn)
             group?.addEventListener('focusout', onFocusOut)
+            element.ownerDocument.addEventListener('pointerdown', onDocumentPointerDown, true)
+            element.ownerDocument.addEventListener('click', onClickCapture, true)
             let observer: ResizeObserver | null = null
             if (typeof ResizeObserver !== 'undefined') {
               observer = new ResizeObserver(() => {
                 sendBounds()
               })
               const panel = element.closest<HTMLElement>('[data-thread-panel]')
-              observer.observe(panel ?? element)
+              const conversation = scrollContainerOf(element)
+              if (conversation !== null) {
+                observer.observe(conversation)
+              }
+              if (panel !== null && panel !== conversation) {
+                observer.observe(panel)
+              }
             }
+            listenShape()
             sendBounds()
             return () => {
-              endDrag?.()
-              element.removeEventListener('pointerdown', onPointerDown)
+              endGesture?.()
+              if (suppressTimer !== null) {
+                globalThis.clearTimeout(suppressTimer)
+                suppressTimer = null
+              }
+              unsubscribeShape?.()
+              unsubscribeShape = null
+              forgetFloatingPictureShape(args.pictureKey)
+              element.removeEventListener('pointerdown', onRootPointerDown)
               globalThis.removeEventListener('resize', onWindowResize)
               group?.removeEventListener('pointerenter', onPointerEnter)
               group?.removeEventListener('pointerleave', onPointerLeave)
               group?.removeEventListener('focusin', onFocusIn)
               group?.removeEventListener('focusout', onFocusOut)
+              element.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown, true)
+              element.ownerDocument.removeEventListener('click', onClickCapture, true)
               observer?.disconnect()
             }
           }),

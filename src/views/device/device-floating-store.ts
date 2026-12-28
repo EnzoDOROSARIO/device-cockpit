@@ -1,6 +1,7 @@
 import type { DeviceAutoShowMemory } from '../../domain/device-auto-show.ts'
 import { emptyDeviceAutoShowMemory } from '../../domain/device-auto-show.ts'
-import type { FloatingRect } from '../../domain/device-floating-layout.ts'
+import type { FloatingChoice } from '../../domain/device-floating-layout.ts'
+import { emptyFloatingChoice } from '../../domain/device-floating-layout.ts'
 import type { DevicePlatform } from '../../domain/device-values.ts'
 
 export interface StoredFloatingActive {
@@ -11,12 +12,13 @@ export interface StoredFloatingActive {
   readonly openedAt: number
   readonly name: string
   readonly version: string
+  readonly aspect: number
 }
 
 export interface StoredFloatingThread {
   readonly memory: DeviceAutoShowMemory
   readonly active: StoredFloatingActive | null
-  readonly rect: FloatingRect | null
+  readonly choice: FloatingChoice
 }
 
 const stores = new Map<string, StoredFloatingThread>()
@@ -24,7 +26,7 @@ const stores = new Map<string, StoredFloatingThread>()
 const emptyThread = (): StoredFloatingThread => ({
   memory: emptyDeviceAutoShowMemory,
   active: null,
-  rect: null,
+  choice: emptyFloatingChoice,
 })
 
 export const readDeviceFloatingStore = (threadId: string): StoredFloatingThread => stores.get(threadId) ?? emptyThread()

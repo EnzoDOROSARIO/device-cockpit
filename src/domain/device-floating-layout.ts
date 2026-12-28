@@ -1,5 +1,5 @@
 import { PORTRAIT_ASPECT } from './device-live-display.ts'
-import type { DevicePlatform } from './device-values.ts'
+import type { DeviceOrientation, DevicePlatform } from './device-values.ts'
 
 export const FLOATING_EDGE_GAP = 12
 export const FLOATING_DEFAULT_BOX = 320
@@ -36,6 +36,18 @@ export interface FloatingBounds {
 export interface FloatingPoint {
   readonly x: number
   readonly y: number
+}
+
+export interface FloatingChoice {
+  readonly left: number | null
+  readonly top: number | null
+  readonly width: number | null
+}
+
+export const emptyFloatingChoice: FloatingChoice = {
+  left: null,
+  top: null,
+  width: null,
 }
 
 const finite = (value: number, fallback: number): number => (Number.isFinite(value) ? value : fallback)
@@ -84,32 +96,79 @@ export const floatingLimits = (bounds: FloatingBounds, aspect: number): Floating
   return { minWidth, maxWidth, minHeight: minWidth / ratio, maxHeight: maxWidth / ratio }
 }
 
-export const clampFloatingRect = (rect: FloatingRect, bounds: FloatingBounds, aspect: number): FloatingRect => {
+export const computeFloatingRect = (choice: FloatingChoice, bounds: FloatingBounds, aspect: number): FloatingRect => {
   const ratio = aspectOf(aspect)
   const limits = floatingLimits(bounds, ratio)
-  const width = Math.round(clampAxis(finite(rect.width, limits.minWidth), limits.minWidth, limits.maxWidth))
+  const defaultSize = defaultFloatingSize(ratio)
+  const requestedWidth = choice.width === null ? defaultSize.width : finite(choice.width, defaultSize.width)
+  const width = Math.round(clampAxis(requestedWidth, limits.minWidth, limits.maxWidth))
   const height = Math.max(1, Math.round(width / ratio))
+  const hasPlace = choice.left !== null && choice.top !== null
+  const defaultLeft = finite(bounds.left, 0) + finite(bounds.width, 1) - FLOATING_EDGE_GAP - width
+  const defaultTop = finite(bounds.top, 0) + finite(bounds.height, 1) - FLOATING_EDGE_GAP - height
   const minLeft = finite(bounds.left, 0) + FLOATING_EDGE_GAP
   const minTop = finite(bounds.top, 0) + FLOATING_EDGE_GAP
   const maxLeft = finite(bounds.left, 0) + finite(bounds.width, 1) - FLOATING_EDGE_GAP - width
   const maxTop = finite(bounds.top, 0) + finite(bounds.height, 1) - FLOATING_EDGE_GAP - height
   return {
-    left: Math.round(clampAxis(finite(rect.left, minLeft), minLeft, maxLeft)),
-    top: Math.round(clampAxis(finite(rect.top, minTop), minTop, maxTop)),
+    left: Math.round(clampAxis(hasPlace ? finite(choice.left ?? defaultLeft, defaultLeft) : defaultLeft, minLeft, maxLeft)),
+    top: Math.round(clampAxis(hasPlace ? finite(choice.top ?? defaultTop, defaultTop) : defaultTop, minTop, maxTop)),
     width,
     height,
   }
 }
 
-export const defaultFloatingRect = (bounds: FloatingBounds, aspect: number): FloatingRect => {
+export const clampFloatingRect = (rect: FloatingRect, bounds: FloatingBounds, aspect: number): FloatingRect =>
+  computeFloatingRect({ left: rect.left, top: rect.top, width: rect.width }, bounds, aspect)
+
+export const defaultFloatingRect = (bounds: FloatingBounds, aspect: number): FloatingRect => computeFloatingRect(emptyFloatingChoice, bounds, aspect)
+
+export const choiceAfterMove = (choice: FloatingChoice, rect: FloatingRect): FloatingChoice => ({
+  ...choice,
+  left: rect.left,
+  top: rect.top,
+})
+
+export const choiceAfterResize = (rect: FloatingRect): FloatingChoice => ({
+  left: rect.left,
+  top: rect.top,
+  width: rect.width,
+})
+
+export const reshapeFloatingRect = (
+  previousRect: FloatingRect,
+  choice: FloatingChoice,
+  bounds: FloatingBounds,
+  aspect: number,
+): { readonly rect: FloatingRect; readonly choice: FloatingChoice } => {
   const ratio = aspectOf(aspect)
+  if (choice.left === null || choice.top === null) {
+    return { rect: computeFloatingRect(choice, bounds, ratio), choice }
+  }
   const limits = floatingLimits(bounds, ratio)
-  const size = defaultFloatingSize(ratio)
-  const width = Math.round(clampAxis(size.width, limits.minWidth, limits.maxWidth))
+  const defaultSize = defaultFloatingSize(ratio)
+  const requestedWidth = choice.width === null ? defaultSize.width : finite(choice.width, defaultSize.width)
+  const width = Math.round(clampAxis(requestedWidth, limits.minWidth, limits.maxWidth))
   const height = Math.max(1, Math.round(width / ratio))
-  const left = finite(bounds.left, 0) + finite(bounds.width, 1) - FLOATING_EDGE_GAP - width
-  const top = finite(bounds.top, 0) + finite(bounds.height, 1) - FLOATING_EDGE_GAP - height
-  return clampFloatingRect({ left, top, width, height }, bounds, ratio)
+  const innerLeft = finite(bounds.left, 0) + FLOATING_EDGE_GAP
+  const innerTop = finite(bounds.top, 0) + FLOATING_EDGE_GAP
+  const innerRight = finite(bounds.left, 0) + finite(bounds.width, 1) - FLOATING_EDGE_GAP
+  const innerBottom = finite(bounds.top, 0) + finite(bounds.height, 1) - FLOATING_EDGE_GAP
+  const anchorLeft = previousRect.left - innerLeft <= innerRight - (previousRect.left + previousRect.width)
+  const anchorTop = previousRect.top - innerTop <= innerBottom - (previousRect.top + previousRect.height)
+  const left = anchorLeft ? previousRect.left : previousRect.left + previousRect.width - width
+  const top = anchorTop ? previousRect.top : previousRect.top + previousRect.height - height
+  const rect = computeFloatingRect({ left, top, width }, bounds, ratio)
+  return { rect, choice: { ...choice, left: rect.left, top: rect.top } }
+}
+
+export const floatingPictureAspect = (width: number, height: number, orientation: DeviceOrientation): number | null => {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null
+  }
+  const longSide = Math.max(width, height)
+  const shortSide = Math.min(width, height)
+  return orientation === 'landscape_left' || orientation === 'landscape_right' ? longSide / shortSide : shortSide / longSide
 }
 
 export const moveFloatingRect = (rect: FloatingRect, deltaX: number, deltaY: number, bounds: FloatingBounds): FloatingRect => {

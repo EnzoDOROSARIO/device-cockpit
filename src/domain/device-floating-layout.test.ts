@@ -1,9 +1,13 @@
 import { describe, expect, it } from '@effect/vitest'
 import {
+  choiceAfterMove,
+  choiceAfterResize,
   clampFloatingRect,
+  computeFloatingRect,
   defaultFloatingRect,
   defaultFloatingSize,
   dragFloatingRect,
+  emptyFloatingChoice,
   floatingAspect,
   floatingCornerRadius,
   floatingDragHandleInset,
@@ -11,9 +15,11 @@ import {
   floatingLimits,
   floatingMinimumSize,
   floatingPageAllowsAutoShow,
+  floatingPictureAspect,
   floatingPillOffset,
   moveFloatingRect,
   resizeFloatingRect,
+  reshapeFloatingRect,
 } from './device-floating-layout.ts'
 import type { FloatingBounds, FloatingRect } from './device-floating-layout.ts'
 
@@ -99,6 +105,65 @@ describe('floating window layout', () => {
     expect(floatingCornerRadius('android', 150, 325)).toBe(21)
     expect(floatingCornerRadius('android', 300, 650)).toBe(42)
     expect(floatingCornerRadius('android', 40, 80)).toBe(12)
+  })
+
+  it('keeps untouched windows lower-right across bounds changes and restores chosen place and width when space returns', () => {
+    const wide: FloatingBounds = { left: 0, top: 0, width: 1000, height: 800 }
+    const narrow: FloatingBounds = { left: 0, top: 0, width: 400, height: 400 }
+    expect(computeFloatingRect(emptyFloatingChoice, wide, ios)).toEqual({ left: 838, top: 463, width: 150, height: 325 })
+    expect(computeFloatingRect(emptyFloatingChoice, narrow, ios)).toEqual({ left: 238, top: 63, width: 150, height: 325 })
+    expect(computeFloatingRect(emptyFloatingChoice, wide, ios)).toEqual({ left: 838, top: 463, width: 150, height: 325 })
+
+    const chosen = choiceAfterResize({ left: 300, top: 200, width: 250, height: 542 })
+    expect(computeFloatingRect(chosen, wide, ios)).toEqual({ left: 300, top: 200, width: 250, height: 542 })
+    const squeezed = computeFloatingRect(chosen, narrow, ios)
+    expect(squeezed.width).toBe(174)
+    expect(squeezed.height).toBe(377)
+    expect(computeFloatingRect(chosen, wide, ios)).toEqual({ left: 300, top: 200, width: 250, height: 542 })
+
+    const moved = choiceAfterMove(emptyFloatingChoice, rect(700, 100, 150, 325))
+    expect(moved).toEqual({ left: 700, top: 100, width: null })
+    expect(computeFloatingRect(moved, narrow, ios).left).toBe(238)
+    expect(computeFloatingRect(moved, wide, ios)).toEqual({ left: 700, top: 100, width: 150, height: 325 })
+  })
+
+  it('reshapes with the nearest corner kept and keeps a chosen width as far as the limits allow', () => {
+    const bounds: FloatingBounds = { left: 0, top: 0, width: 1000, height: 800 }
+    const phone = rect(700, 400, 150, 325)
+    const untouched = reshapeFloatingRect(phone, emptyFloatingChoice, bounds, 0.75)
+    expect(untouched.rect).toEqual({ left: 1000 - 12 - 240, top: 800 - 12 - 320, width: 240, height: 320 })
+    expect(untouched.choice).toEqual(emptyFloatingChoice)
+
+    const chosen = choiceAfterResize(phone)
+    const ipad = reshapeFloatingRect(phone, chosen, bounds, 0.75)
+    expect(ipad.rect).toEqual({ left: 670, top: 485, width: 180, height: 240 })
+    expect(ipad.rect.left + ipad.rect.width).toBe(phone.left + phone.width)
+    expect(ipad.rect.top + ipad.rect.height).toBe(phone.top + phone.height)
+    expect(ipad.choice).toEqual({ left: 670, top: 485, width: 150 })
+
+    const topLeft = rect(20, 20, 150, 325)
+    const chosenTopLeft = choiceAfterResize(topLeft)
+    const landscape = reshapeFloatingRect(topLeft, chosenTopLeft, bounds, 650 / 300)
+    expect(landscape.rect.left).toBe(20)
+    expect(landscape.rect.top).toBe(20)
+    expect(landscape.rect.width).toBe(325)
+    expect(landscape.rect.height).toBe(150)
+
+    const huge = { left: 300, top: 200, width: 900, height: 1950 }
+    const hugeChoice = choiceAfterResize(huge)
+    const limited = reshapeFloatingRect(huge, hugeChoice, bounds, ios)
+    expect(limited.rect.width).toBe(Math.round(floatingLimits(bounds, ios).maxWidth))
+    expect(limited.choice.width).toBe(900)
+  })
+
+  it('takes the picture shape from the frame dimensions and orientation', () => {
+    expect(floatingPictureAspect(300, 650, 'portrait')).toBe(300 / 650)
+    expect(floatingPictureAspect(300, 650, 'portrait_upside_down')).toBe(300 / 650)
+    expect(floatingPictureAspect(300, 650, 'landscape_left')).toBe(650 / 300)
+    expect(floatingPictureAspect(650, 300, 'landscape_right')).toBe(650 / 300)
+    expect(floatingPictureAspect(600, 800, 'portrait')).toBe(0.75)
+    expect(floatingPictureAspect(0, 650, 'portrait')).toBeNull()
+    expect(floatingPictureAspect(Number.NaN, 650, 'portrait')).toBeNull()
   })
 
   it('sets handle inset, coarse pointer sizes and the wide-page threshold', () => {

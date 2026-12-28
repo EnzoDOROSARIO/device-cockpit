@@ -11,6 +11,8 @@ import { makeFakeDeviceService } from '../../testing/fake-device-service.ts'
 import { DeviceFloating, ReadFloatingParams, ReadFloatingSettings } from './device-floating.ts'
 import { DeviceFloatingBehavior } from './device-floating-behavior.ts'
 import { DeviceFloatingMessage } from './device-floating-message.ts'
+import { floatingPictureKey } from './device-floating-picture.ts'
+import { DeviceFloatingRequestsMount } from './device-floating-requests.ts'
 import { resetDeviceFloatingStores } from './device-floating-store.ts'
 
 const threadSession = (state: DeviceCockpitState, threadId: string, deviceId: string): DeviceSession => {
@@ -29,6 +31,7 @@ const floatingScene = (threadId: string) =>
     const baseline = yield* fake.state
     const s = yield* HtmlScene.make(DeviceFloating, {})
     s.resolve(ReadFloatingParams, DeviceFloatingMessage.Configured({ threadId }))
+    s.expectMount(DeviceFloatingRequestsMount({ threadId }))
     s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: baseline }))
     yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
     const state = yield* fake.state
@@ -37,8 +40,7 @@ const floatingScene = (threadId: string) =>
     s.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: 1, sessions: [session], autoShowFloating: true }))
     s.expectMount(
       DeviceFloatingBehavior({
-        threadId,
-        activeKey: 'ios:fake-ios-phone',
+        pictureKey: floatingPictureKey(threadId, 'ios:fake-ios-phone'),
         aspect: floatingAspect('ios'),
         rect: null,
         pillOpen: false,
@@ -97,6 +99,42 @@ describe('DeviceFloating scene', () => {
           beside: true,
         }),
       )
+      s.expect(Locator.attr('data-floating-preview')).toBeAbsent()
+    }),
+  )
+
+  it.effect('shows and docks a float from the page requests', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const baseline = yield* fake.state
+      const threadId = 'thread-3'
+      const s = yield* HtmlScene.make(DeviceFloating, {})
+      s.resolve(ReadFloatingParams, DeviceFloatingMessage.Configured({ threadId }))
+      s.expectMount(DeviceFloatingRequestsMount({ threadId }))
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: baseline }))
+      s.mounted(
+        DeviceFloatingRequestsMount,
+        DeviceFloatingMessage.FloatingRequested({
+          threadId,
+          platform: 'ios',
+          deviceId: 'fake-ios-phone',
+          name: 'Fake iPhone 17',
+          version: 'Fake iOS 1.0',
+        }),
+      )
+      s.expectMount(
+        DeviceFloatingBehavior({
+          pictureKey: floatingPictureKey(threadId, 'ios:fake-ios-phone'),
+          aspect: floatingAspect('ios'),
+          rect: null,
+          pillOpen: false,
+        }),
+      )
+      s.mounted(DeviceFloatingBehavior, DeviceFloatingMessage.WindowBounds({ bounds: { left: 40, top: 60, width: 1000, height: 700 } }))
+      s.expect(Locator.attr('data-floating-preview')).toExist().expect(Locator.attr('data-floating-device-key', 'ios:fake-ios-phone')).toExist()
+      s.mounted(DeviceFloatingRequestsMount, DeviceFloatingMessage.DockedRequested({ platform: 'ios', deviceId: 'fake-ios-phone' }))
       s.expect(Locator.attr('data-floating-preview')).toBeAbsent()
     }),
   )

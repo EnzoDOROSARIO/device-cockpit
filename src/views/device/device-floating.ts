@@ -13,14 +13,18 @@ import { deviceCockpitStateWatch } from '../../contracts/operations/state.ts'
 import { deviceAutoShowKey, emptyDeviceAutoShowMemory, stepDeviceAutoShow } from '../../domain/device-auto-show.ts'
 import { deviceCockpitPluginId } from '../../domain/device-cockpit-identity.ts'
 import {
+  choiceAfterMove,
+  choiceAfterResize,
   clampFloatingRect,
-  defaultFloatingRect,
+  computeFloatingRect,
   defaultFloatingSize,
+  emptyFloatingChoice,
   FLOATING_RESIZE_HANDLES,
   floatingAspect,
   floatingCornerRadius,
   floatingDragHandleInset,
   floatingPageAllowsAutoShow,
+  reshapeFloatingRect,
 } from '../../domain/device-floating-layout.ts'
 import type { DeviceSession } from '../../domain/device-state.ts'
 import { DeviceSession as DeviceSessionSchema } from '../../domain/device-state.ts'
@@ -29,12 +33,15 @@ import { DevicePlatform } from '../../domain/device-values.ts'
 import { css } from '../design/css.ts'
 import { LiveScreen } from './live-screen.ts'
 import { DeviceFloatingBehavior } from './device-floating-behavior.ts'
-import { DeviceFloatingMessage, FloatingBoundsSchema, FloatingRectSchema } from './device-floating-message.ts'
+import { DeviceFloatingMessage, FloatingBoundsSchema, FloatingChoiceSchema, FloatingRectSchema } from './device-floating-message.ts'
+import { forgetFloatingPictureShape, floatingPictureKey, publishFloatingPictureSource } from './device-floating-picture.ts'
+import { DeviceFloatingRequestsMount } from './device-floating-requests.ts'
 import { readDeviceFloatingStore, writeDeviceFloatingStore } from './device-floating-store.ts'
 
 const RECONNECT_DELAY_MS = 3000
 
 const styles = {
+  passthrough: css.class({ display: 'contents' }),
   root: css.class({
     position: 'fixed',
     zIndex: 30,
@@ -75,7 +82,6 @@ const styles = {
     position: 'absolute',
     top: 0,
     right: 0,
-    zIndex: 2,
     width: '12px',
     height: '12px',
     cursor: 'grab',
@@ -100,6 +106,7 @@ const styles = {
     boxShadow: '0 4px 12px rgb(0 0 0 / 0.16)',
     backdropFilter: 'blur(8px)',
     whiteSpace: 'nowrap',
+    touchAction: 'none',
     transitionProperty: 'opacity',
     transitionDuration: 'fast',
     touch: { marginTop: -1.25, marginRight: -1.25 },
@@ -163,6 +170,7 @@ const FloatingActiveSchema = Schema.Struct({
   openedAt: Schema.Finite,
   name: Schema.String,
   version: Schema.String,
+  aspect: Schema.Finite,
 })
 
 const FloatingDeviceSchema = Schema.Struct({
@@ -178,13 +186,17 @@ export const DeviceFloatingModel = Schema.Struct({
   threadId: Schema.String,
   memory: FloatingMemorySchema,
   devices: Schema.Array(FloatingDeviceSchema),
+  sessions: Schema.Array(DeviceSessionSchema),
   active: Schema.NullOr(FloatingActiveSchema),
+  choice: FloatingChoiceSchema,
   rect: Schema.NullOr(FloatingRectSchema),
   bounds: Schema.NullOr(FloatingBoundsSchema),
   measured: Schema.Boolean,
   pillOpen: Schema.Boolean,
   settingsRequestId: nonNegativeInt,
   pendingSettingsRequest: Schema.NullOr(nonNegativeInt),
+  settingsSessions: Schema.Array(DeviceSessionSchema),
+  retrySettings: Schema.Array(DeviceSessionSchema),
   watchEpoch: nonNegativeInt,
   reconnecting: Schema.Boolean,
 })
@@ -194,13 +206,17 @@ const initialModel: DeviceFloatingModel = {
   threadId: '',
   memory: emptyDeviceAutoShowMemory,
   devices: [],
+  sessions: [],
   active: null,
+  choice: emptyFloatingChoice,
   rect: null,
   bounds: null,
   measured: false,
   pillOpen: false,
   settingsRequestId: 0,
   pendingSettingsRequest: null,
+  settingsSessions: [],
+  retrySettings: [],
   watchEpoch: 0,
   reconnecting: false,
 }
@@ -209,7 +225,7 @@ const persist = (model: DeviceFloatingModel): void => {
   writeDeviceFloatingStore(model.threadId, {
     memory: model.memory,
     active: model.active,
-    rect: model.rect,
+    choice: model.choice,
   })
 }
 
@@ -217,6 +233,23 @@ const pageWidthNow = (): number => {
   const value = (globalThis as { readonly innerWidth?: unknown }).innerWidth
   return typeof value === 'number' && Number.isFinite(value) ? value : 1440
 }
+
+const sessionIdentity = (session: DeviceSession): string => `${deviceAutoShowKey(session)}:${session.openedAt}`
+
+const uniqueSessions = (sessions: ReadonlyArray<DeviceSession>): ReadonlyArray<DeviceSession> => {
+  const seen = new Set<string>()
+  return sessions.filter(session => {
+    const id = sessionIdentity(session)
+    if (seen.has(id)) {
+      return false
+    }
+    seen.add(id)
+    return true
+  })
+}
+
+const liveSessions = (sessions: ReadonlyArray<DeviceSession>, model: DeviceFloatingModel): ReadonlyArray<DeviceSession> =>
+  sessions.filter(session => model.sessions.some(live => sessionIdentity(live) === sessionIdentity(session)))
 
 const activeFromSession = (session: DeviceSession, model: DeviceFloatingModel) => {
   const device = model.devices.find(
@@ -231,18 +264,27 @@ const activeFromSession = (session: DeviceSession, model: DeviceFloatingModel) =
     openedAt: session.openedAt,
     name: device?.name ?? '',
     version: device?.version ?? '',
+    aspect: floatingAspect(session.platform),
   }
 }
 
-const rectForActive = (active: NonNullable<DeviceFloatingModel['active']>, rect: FloatingRect | null, model: DeviceFloatingModel): FloatingRect | null => {
-  const aspect = floatingAspect(active.platform)
-  if (model.bounds === null) {
-    if (rect === null) {
-      return null
-    }
-    return { ...rect, height: Math.max(1, Math.round(rect.width / aspect)) }
+const rectFor = (
+  active: NonNullable<DeviceFloatingModel['active']>,
+  choice: DeviceFloatingModel['choice'],
+  bounds: DeviceFloatingModel['bounds'],
+): FloatingRect | null => (bounds === null ? null : computeFloatingRect(choice, bounds, active.aspect))
+
+const clearActive = (model: DeviceFloatingModel): DeviceFloatingModel => {
+  if (model.active !== null) {
+    forgetFloatingPictureShape(floatingPictureKey(model.threadId, model.active.key))
   }
-  return rect === null ? defaultFloatingRect(model.bounds, aspect) : clampFloatingRect(rect, model.bounds, aspect)
+  return {
+    ...model,
+    active: null,
+    choice: emptyFloatingChoice,
+    rect: null,
+    pillOpen: false,
+  }
 }
 
 export class ReadFloatingParams extends Command.Service<ReadFloatingParams>()(`${deviceCockpitPluginId}/ReadFloatingParams`, {
@@ -330,7 +372,7 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
         threadId,
         memory: stored.memory,
         active: stored.active,
-        rect: stored.rect,
+        choice: stored.choice,
       })
     },
     ReceivedState: ($, { state }) => {
@@ -347,53 +389,58 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
       }))
       const sessions = state.sessions.filter(session => session.threadId === threadId)
       const step = stepDeviceAutoShow(model.memory, { _tag: 'State', sessions })
-      let active = model.active
-      let pillOpen = model.pillOpen
+      let current: DeviceFloatingModel = { ...model, devices, sessions, memory: step.memory }
       const previousActive = model.active
       if (previousActive !== null) {
         const match = sessions.find(session => deviceAutoShowKey(session) === previousActive.key)
-        if (match === undefined || match.openedBy !== 'agent') {
-          active = null
-          pillOpen = false
+        if (match === undefined) {
+          current = clearActive(current)
         } else {
           const device = devices.find(
             candidate =>
               candidate.platform === match.platform && (candidate.id === match.deviceId || (match.openedAs !== undefined && candidate.id === match.openedAs)),
           )
-          active = {
-            ...previousActive,
-            threadId,
-            platform: match.platform,
-            deviceId: match.openedAs ?? match.deviceId,
-            openedAt: match.openedAt,
-            name: device?.name ?? previousActive.name,
-            version: device?.version ?? previousActive.version,
+          current = {
+            ...current,
+            active: {
+              ...previousActive,
+              threadId,
+              platform: match.platform,
+              deviceId: match.openedAs ?? match.deviceId,
+              openedAt: match.openedAt,
+              name: device?.name ?? previousActive.name,
+              version: device?.version ?? previousActive.version,
+            },
           }
         }
       }
-      if (step.show.length === 0) {
+      const waiting = uniqueSessions([...liveSessions(model.settingsSessions, current), ...liveSessions(model.retrySettings, current), ...step.show])
+      if (waiting.length === 0) {
         const next: DeviceFloatingModel = {
-          ...model,
-          memory: step.memory,
-          devices,
-          active,
-          pillOpen,
+          ...current,
+          pendingSettingsRequest: null,
+          settingsSessions: [],
+          retrySettings: [],
         }
         persist(next)
         return $.set(next)
       }
+      const waitingSignature = waiting.map(sessionIdentity).join('|')
+      const pendingSignature = model.settingsSessions.map(sessionIdentity).join('|')
+      if (model.pendingSettingsRequest !== null && waitingSignature === pendingSignature) {
+        persist(current)
+        return $.set(current)
+      }
       const requestId = model.settingsRequestId + 1
       const next: DeviceFloatingModel = {
-        ...model,
-        memory: step.memory,
-        devices,
-        active,
-        pillOpen,
+        ...current,
         settingsRequestId: requestId,
         pendingSettingsRequest: requestId,
+        settingsSessions: waiting,
+        retrySettings: [],
       }
       persist(next)
-      return $.set(next).run(ReadFloatingSettings.make({ requestId, sessions: step.show }))
+      return $.set(next).run(ReadFloatingSettings.make({ requestId, sessions: waiting }))
     },
     StateStreamFailed: $ => ($.model.reconnecting ? $.evolve({}) : $.evolve({ reconnecting: true }).run(WaitFloatingReconnect.make())),
     ReconnectWatch: $ => $.evolve({ watchEpoch: $.model.watchEpoch + 1, reconnecting: false }),
@@ -402,36 +449,55 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
       if (requestId !== model.pendingSettingsRequest) {
         return $.evolve({})
       }
-      const cleared: DeviceFloatingModel = { ...model, pendingSettingsRequest: null }
-      if (!autoShowFloating || sessions.length === 0 || !floatingPageAllowsAutoShow(pageWidthNow())) {
+      const cleared: DeviceFloatingModel = {
+        ...model,
+        pendingSettingsRequest: null,
+        settingsSessions: [],
+        retrySettings: [],
+      }
+      if (!autoShowFloating || !floatingPageAllowsAutoShow(pageWidthNow())) {
         return $.set(cleared)
       }
-      const newest = [...sessions].sort((left, right) => left.openedAt - right.openedAt).at(-1)
-      if (newest === undefined) {
+      const candidates = liveSessions(sessions, model)
+      const newest = [...candidates].sort((left, right) => left.openedAt - right.openedAt).at(-1)
+      if (newest === undefined || model.memory.dismissed.includes(deviceAutoShowKey(newest))) {
         return $.set(cleared)
       }
-      if (cleared.active?.key === deviceAutoShowKey(newest)) {
+      if (cleared.active !== null && cleared.active.key === deviceAutoShowKey(newest)) {
         return $.set(cleared)
+      }
+      if (cleared.active !== null) {
+        forgetFloatingPictureShape(floatingPictureKey(cleared.threadId, cleared.active.key))
       }
       const active = activeFromSession(newest, cleared)
       const next: DeviceFloatingModel = {
         ...cleared,
         active,
-        rect: rectForActive(active, cleared.rect, cleared),
+        rect: rectFor(active, cleared.choice, cleared.bounds),
         pillOpen: false,
       }
       persist(next)
       return $.set(next)
     },
-    SettingsFailed: ($, { requestId }) => ($.model.pendingSettingsRequest === requestId ? $.evolve({ pendingSettingsRequest: null }) : $.evolve({})),
+    SettingsFailed: ($, { requestId }) => {
+      const model = $.model
+      if (requestId !== model.pendingSettingsRequest) {
+        return $.evolve({})
+      }
+      const retry = liveSessions(model.settingsSessions, model)
+      return $.evolve({
+        pendingSettingsRequest: null,
+        settingsSessions: [],
+        retrySettings: retry,
+      })
+    },
     WindowBounds: ($, { bounds }) => {
       const model = $.model
       if (bounds.width <= 0 || bounds.height <= 0) {
         return $.evolve({})
       }
-      const rect = model.active === null ? model.rect : rectForActive(model.active, model.rect, { ...model, bounds })
+      const rect = model.active === null ? null : rectFor(model.active, model.choice, bounds)
       const next: DeviceFloatingModel = { ...model, bounds, measured: true, rect }
-      persist(next)
       return $.set(next)
     },
     Moved: ($, { left, top }) => {
@@ -439,9 +505,11 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
       if (model.active === null || model.rect === null) {
         return $.evolve({})
       }
-      const aspect = floatingAspect(model.active.platform)
-      const rect = model.bounds === null ? { ...model.rect, left, top } : clampFloatingRect({ ...model.rect, left, top }, model.bounds, aspect)
-      const next: DeviceFloatingModel = { ...model, rect }
+      const candidate =
+        model.bounds === null ? { ...model.rect, left, top } : clampFloatingRect({ ...model.rect, left, top }, model.bounds, model.active.aspect)
+      const choice = choiceAfterMove(model.choice, candidate)
+      const rect = rectFor(model.active, choice, model.bounds) ?? candidate
+      const next: DeviceFloatingModel = { ...model, choice, rect }
       persist(next)
       return $.set(next)
     },
@@ -450,13 +518,91 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
       if (model.active === null) {
         return $.evolve({})
       }
-      const aspect = floatingAspect(model.active.platform)
-      const nextRect = model.bounds === null ? rect : clampFloatingRect(rect, model.bounds, aspect)
-      const next: DeviceFloatingModel = { ...model, rect: nextRect }
+      const choice = choiceAfterResize(rect)
+      const nextRect = rectFor(model.active, choice, model.bounds) ?? rect
+      const next: DeviceFloatingModel = { ...model, choice, rect: nextRect }
+      persist(next)
+      return $.set(next)
+    },
+    PictureShapeChanged: ($, { aspect }) => {
+      const model = $.model
+      const active = model.active
+      if (active === null || active.aspect === aspect) {
+        return $.evolve({})
+      }
+      if (model.bounds === null) {
+        const next: DeviceFloatingModel = { ...model, active: { ...active, aspect } }
+        persist(next)
+        return $.set(next)
+      }
+      const previousRect = model.rect ?? computeFloatingRect(model.choice, model.bounds, active.aspect)
+      const reshaped = reshapeFloatingRect(previousRect, model.choice, model.bounds, aspect)
+      const next: DeviceFloatingModel = {
+        ...model,
+        active: { ...active, aspect },
+        choice: reshaped.choice,
+        rect: reshaped.rect,
+      }
       persist(next)
       return $.set(next)
     },
     PillOpenChanged: ($, { open }) => $.evolve({ pillOpen: open }),
+    FloatingRequested: ($, { threadId, platform, deviceId, name, version }) => {
+      const model = $.model
+      if (threadId !== model.threadId || model.threadId === '') {
+        return $.evolve({})
+      }
+      const key = deviceAutoShowKey({ platform, deviceId })
+      const memory = model.memory.dismissed.includes(key)
+        ? { ...model.memory, dismissed: model.memory.dismissed.filter(candidate => candidate !== key) }
+        : model.memory
+      const liveSession = model.sessions.find(session => deviceAutoShowKey(session) === key)
+      if (model.active !== null && model.active.key === key) {
+        const next: DeviceFloatingModel = {
+          ...model,
+          memory,
+          active: {
+            ...model.active,
+            openedAt: model.active.openedAt === 0 && liveSession !== undefined ? liveSession.openedAt : model.active.openedAt,
+            name: name === '' ? model.active.name : name,
+            version: version === '' ? model.active.version : version,
+          },
+        }
+        persist(next)
+        return $.set(next)
+      }
+      if (model.active !== null) {
+        forgetFloatingPictureShape(floatingPictureKey(model.threadId, model.active.key))
+      }
+      const active = {
+        key,
+        threadId: model.threadId,
+        platform,
+        deviceId,
+        openedAt: liveSession?.openedAt ?? 0,
+        name,
+        version,
+        aspect: floatingAspect(platform),
+      }
+      const next: DeviceFloatingModel = {
+        ...model,
+        memory,
+        active,
+        rect: rectFor(active, model.choice, model.bounds),
+        pillOpen: false,
+      }
+      persist(next)
+      return $.set(next)
+    },
+    DockedRequested: ($, { platform, deviceId }) => {
+      const model = $.model
+      if (model.active === null || model.active.key !== deviceAutoShowKey({ platform, deviceId })) {
+        return $.evolve({})
+      }
+      const next = clearActive(model)
+      persist(next)
+      return $.set(next)
+    },
     ClickedOpenInPanel: ($, _) => {
       const model = $.model
       const active = model.active
@@ -468,7 +614,7 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
         platform: active.platform,
         deviceId: active.deviceId,
       })
-      const next: DeviceFloatingModel = { ...model, active: null, rect: null, pillOpen: false }
+      const next = clearActive(model)
       persist(next)
       return $.set(next).emit(
         IslandEvents.OpenPanel({
@@ -489,116 +635,118 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
       if (active === null) {
         return $.evolve({})
       }
-      const step = stepDeviceAutoShow(model.memory, {
-        _tag: 'PersonClosed',
-        session: { platform: active.platform, deviceId: active.deviceId },
-      })
-      const next: DeviceFloatingModel = {
-        ...model,
-        memory: step.memory,
-        active: null,
-        rect: null,
-        pillOpen: false,
-      }
+      const step = stepDeviceAutoShow(model.memory, { _tag: 'PersonClosed', key: active.key })
+      const next = clearActive({ ...model, memory: step.memory })
       persist(next)
       return $.set(next)
     },
   },
   view: (h, model) => {
-    const active = model.active
-    if (active === null) {
+    if (model.threadId === '') {
       return h.span([])
     }
-    const aspect = floatingAspect(active.platform)
+    const requestMount = DeviceFloatingRequestsMount({ threadId: model.threadId })
+    const active = model.active
+    if (active === null) {
+      return h.span.class(styles.passthrough).onMount(requestMount)
+    }
     const rect =
       model.rect ??
       (() => {
-        const size = defaultFloatingSize(aspect)
+        const size = defaultFloatingSize(active.aspect)
         return { left: 0, top: 0, width: Math.round(size.width), height: Math.round(size.height) }
       })()
     const radius = floatingCornerRadius(active.platform, rect.width, rect.height)
     const inset = floatingDragHandleInset(radius)
     const placed = model.measured && model.rect !== null
     const pillClass = model.pillOpen ? styles.pillOpen : styles.pillHidden
-    return h.section
-      .class(styles.root)
-      .attr('aria-label', 'Floating device preview')
-      .attr('data-floating-preview', '')
-      .attr('data-floating-thread-id', model.threadId)
-      .attr('data-floating-device-key', active.key)
-      .attr('data-floating-platform', active.platform)
-      .attr('data-placed', placed ? 'true' : 'false')
-      .attr('data-pill-open', model.pillOpen ? 'true' : 'false')
-      .style({
-        left: `${rect.left}px`,
-        top: `${rect.top}px`,
-        width: `${rect.width}px`,
-        height: `${rect.height}px`,
-        visibility: placed ? 'visible' : 'hidden',
-      })
-      .onMount(
-        DeviceFloatingBehavior({
-          threadId: model.threadId,
-          activeKey: active.key,
-          aspect,
-          rect: model.rect,
-          pillOpen: model.pillOpen,
-        }),
-      )
+    const pictureKey = floatingPictureKey(model.threadId, active.key)
+    return h.span
+      .class(styles.passthrough)
+      .onMount(requestMount)
       .children(
-        h.div
-          .class(styles.surface)
-          .attr('data-floating-surface', '')
-          .style({ borderRadius: `${radius}px` })
-          .children(
-            LiveScreen(h, {
-              key: active.key,
-              props: {
-                threadId: model.threadId,
-                deviceId: active.deviceId,
-                platform: active.platform,
-                deviceName: active.name,
-                deviceDescription: active.version === '' ? '' : `localhost · ${active.version}`,
-                reserveRail: false,
-              },
+        h.section
+          .class(styles.root)
+          .attr('aria-label', 'Floating device preview')
+          .attr('data-floating-preview', '')
+          .attr('data-floating-thread-id', model.threadId)
+          .attr('data-floating-device-key', active.key)
+          .attr('data-floating-platform', active.platform)
+          .attr('data-placed', placed ? 'true' : 'false')
+          .attr('data-pill-open', model.pillOpen ? 'true' : 'false')
+          .style({
+            left: `${rect.left}px`,
+            top: `${rect.top}px`,
+            width: `${rect.width}px`,
+            height: `${rect.height}px`,
+            visibility: placed ? 'visible' : 'hidden',
+          })
+          .onMount(
+            DeviceFloatingBehavior({
+              pictureKey,
+              aspect: active.aspect,
+              rect: model.rect,
+              pillOpen: model.pillOpen,
             }),
-          ),
-        h.div.class(styles.ring).style({ borderRadius: `${radius}px` }),
-        h.div
-          .class(styles.handleGroup)
-          .attr('data-floating-handle-group', '')
-          .style({ top: `${inset}px`, right: `${inset}px` })
+          )
           .children(
-            h.div.class(styles.dragHandle).attr('data-floating-drag', '').attr('aria-hidden', 'true'),
             h.div
-              .class(classes(styles.pill, pillClass))
-              .attr('data-floating-pill', '')
-              .style({
-                borderRadius: '8px',
-                backgroundColor: 'color-mix(in srgb, var(--notre-color-bg-raised) 92%, transparent)',
-              })
+              .class(styles.surface)
+              .attr('data-floating-surface', '')
+              .style({ borderRadius: `${radius}px` })
               .children(
-                h.button
-                  .attr('type', 'button')
-                  .attr('aria-label', 'Open preview in right panel')
-                  .attr('title', 'Open in right panel')
-                  .attr('data-floating-open-panel', '')
-                  .class(classes(buttonClasses.iconSm, styles.pillButton))
-                  .on('click', DeviceFloatingMessage.ClickedOpenInPanel())
-                  .children(h.span.attr('aria-hidden', 'true').class(styles.panelIcon)),
-                h.button
-                  .attr('type', 'button')
-                  .attr('aria-label', 'Close floating preview')
-                  .attr('title', 'Close floating preview')
-                  .attr('data-floating-close', '')
-                  .class(classes(buttonClasses.iconSm, styles.pillButton))
-                  .on('click', DeviceFloatingMessage.ClickedClose())
-                  .children(h.span.attr('aria-hidden', 'true').class(iconMasks.close)),
+                LiveScreen(h, {
+                  key: active.key,
+                  props: {
+                    threadId: model.threadId,
+                    deviceId: active.deviceId,
+                    platform: active.platform,
+                    deviceName: active.name,
+                    deviceDescription: active.version === '' ? '' : `localhost · ${active.version}`,
+                    reserveRail: false,
+                    onPictureSource: source => {
+                      publishFloatingPictureSource(pictureKey, source)
+                    },
+                  },
+                }),
               ),
+            h.div.class(styles.ring).style({ borderRadius: `${radius}px` }),
+            h.div
+              .class(styles.handleGroup)
+              .attr('data-floating-handle-group', '')
+              .style({ top: `${inset}px`, right: `${inset}px` })
+              .children(
+                h.div.class(styles.dragHandle).attr('data-floating-drag', '').attr('aria-hidden', 'true'),
+                h.div
+                  .class(classes(styles.pill, pillClass))
+                  .attr('data-floating-pill', '')
+                  .style({
+                    borderRadius: '8px',
+                    backgroundColor: 'color-mix(in srgb, var(--notre-color-bg-raised) 92%, transparent)',
+                  })
+                  .children(
+                    h.button
+                      .attr('type', 'button')
+                      .attr('aria-label', 'Open preview in right panel')
+                      .attr('title', 'Open in right panel')
+                      .attr('data-floating-open-panel', '')
+                      .class(classes(buttonClasses.iconSm, styles.pillButton))
+                      .on('click', DeviceFloatingMessage.ClickedOpenInPanel())
+                      .children(h.span.attr('aria-hidden', 'true').class(styles.panelIcon)),
+                    h.button
+                      .attr('type', 'button')
+                      .attr('aria-label', 'Close floating preview')
+                      .attr('title', 'Close floating preview')
+                      .attr('data-floating-close', '')
+                      .class(classes(buttonClasses.iconSm, styles.pillButton))
+                      .on('click', DeviceFloatingMessage.ClickedClose())
+                      .children(h.span.attr('aria-hidden', 'true').class(iconMasks.close)),
+                  ),
+              ),
+            FLOATING_RESIZE_HANDLES.map(handle =>
+              h.div.key(handle).class(classes(styles.resizeBase, resizeClassOf[handle])).attr('data-floating-resize', handle).attr('role', 'presentation'),
+            ),
           ),
-        FLOATING_RESIZE_HANDLES.map(handle =>
-          h.div.key(handle).class(classes(styles.resizeBase, resizeClassOf[handle])).attr('data-floating-resize', handle).attr('role', 'presentation'),
-        ),
       )
   },
 })

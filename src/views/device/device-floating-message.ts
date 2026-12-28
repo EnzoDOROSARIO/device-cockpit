@@ -1,6 +1,7 @@
 import { UiSchema } from '@effect/ui'
 import { Schema } from 'effect'
 import { DeviceCockpitState, DeviceSession } from '../../domain/device-state.ts'
+import { DevicePlatform } from '../../domain/device-values.ts'
 
 export const FloatingRectSchema = Schema.Struct({
   left: Schema.Finite,
@@ -14,6 +15,12 @@ export const FloatingBoundsSchema = Schema.Struct({
   top: Schema.Finite,
   width: Schema.Finite,
   height: Schema.Finite,
+})
+
+export const FloatingChoiceSchema = Schema.Struct({
+  left: Schema.NullOr(Schema.Finite),
+  top: Schema.NullOr(Schema.Finite),
+  width: Schema.NullOr(Schema.Finite),
 })
 
 const nonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
@@ -32,7 +39,16 @@ export const DeviceFloatingMessage = UiSchema.TaggedEnum({
   WindowBounds: { bounds: FloatingBoundsSchema },
   Moved: { left: Schema.Finite, top: Schema.Finite },
   Resized: { rect: FloatingRectSchema },
+  PictureShapeChanged: { aspect: Schema.Finite },
   PillOpenChanged: { open: Schema.Boolean },
+  FloatingRequested: {
+    threadId: Schema.String,
+    platform: DevicePlatform,
+    deviceId: Schema.String,
+    name: Schema.String,
+    version: Schema.String,
+  },
+  DockedRequested: { platform: DevicePlatform, deviceId: Schema.String },
   ClickedOpenInPanel: {},
   ClickedClose: {},
 })

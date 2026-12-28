@@ -612,7 +612,7 @@
     {
       "id": "device-floating-preview",
       "title": "The device floating preview over a thread",
-      "summary": "One draggable, resizable live device window per thread, shown when an agent opens a device with the floating setting on and the page wide enough, clamped inside the thread panel, remembered in memory per thread, dismissed after a person closes it, and gone when the session ends.",
+      "summary": "One draggable, resizable live device window per thread, shown when an agent opens a device with the floating setting on and the page wide enough, bounded to the conversation column, shaped from the live picture, remembering only the person's chosen place and width, receiving float and docked page requests, dismissed after a person closes it, and gone when the session ends.",
       "surfaces": ["web"],
       "operations": [
         "deviceCockpit.state.watch",
@@ -631,6 +631,11 @@
           "kind": "unit",
           "file": "src/domain/device-auto-show.test.ts",
           "test": "does not reopen a device the person closed, until the person opens it again"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-auto-show.test.ts",
+          "test": "shows a device closed and opened again with a new openedAt between two states"
         },
         {
           "kind": "unit",
@@ -653,9 +658,29 @@
           "test": "uses 12 px corners except dynamic Android corners based on the short side"
         },
         {
+          "kind": "unit",
+          "file": "src/domain/device-floating-layout.test.ts",
+          "test": "keeps untouched windows lower-right across bounds changes and restores chosen place and width when space returns"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-floating-layout.test.ts",
+          "test": "reshapes with the nearest corner kept and keeps a chosen width as far as the limits allow"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/device/device-floating-requests.test.ts",
+          "test": "delivers float and docked requests for its thread, ignores wrong payloads and other threads, and unsubscribes"
+        },
+        {
           "kind": "scene",
           "file": "src/views/device/device-floating.scene.test.ts",
           "test": "shows the floating screen for a new agent device with the fake service and closes it without closing the session"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-floating.scene.test.ts",
+          "test": "shows and docks a float from the page requests"
         },
         {
           "kind": "story",
@@ -665,7 +690,12 @@
         {
           "kind": "story",
           "file": "src/views/device/device-floating.story.test.ts",
-          "test": "replaces one source with a newer one, inherits its stored place, closes when the session ends, and stays closed after the person closes it"
+          "test": "replaces one source with a newer one, inherits its stored place, forgets it at session end, and stays closed after the person closes it"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/device-floating.story.test.ts",
+          "test": "keeps current sessions and retries a failed settings read at the next state instead of losing the device"
         }
       ]
     }
