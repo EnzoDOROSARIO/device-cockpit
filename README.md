@@ -1,142 +1,153 @@
 # Device Cockpit
 
-A [NOTREcode](https://github.com/astahmer/NOTREcode) plugin that shows iOS Simulators and Android devices live beside a
-NOTREcode thread and lets a person touch them. Each thread gets its own **Device** panel, opened from the **Device**
-button in the thread header, drawn with [Effect UI](https://github.com/Effect-TS/ui) and [YumCSS](https://github.com/astahmer/yumcss).
+A [NOTREcode](https://github.com/astahmer/notrecode) plugin that keeps iOS Simulators and Android devices live beside a thread, for you and your agents to use.
 
-## What it does today
+![A live iPhone Simulator beside a thread in NOTREcode](docs/images/panel.webp)
 
-- **First-use setup** with consent before every download: enable the device hub, check iOS Simulator and Android
-  support, and choose whether agents may control devices. The hub and Android phone helper downloads show their
-  package, source, size and destination; installing can be cancelled and retried. The progress bar has three steps and
-  finishes with **Done**.
-- **Device list**: iOS Simulators found by the hub and completed with `xcrun simctl`, and Android emulators and phones
-  found by the hub, `adb` and `emulator -list-avds`, grouped by platform. Each row can be started/opened or stopped;
-  **Refresh devices** and **Stop all devices** are there too.
-- **Live screen**: the started iOS Simulator or Android emulator/phone streams over H.264 on a canvas fitted to the
-  panel. You can tap, long-press, drag and scroll with touch gestures; iOS adds a bottom-edge swipe for Home, while
-  Android has Home, Back and Recents buttons, rotate and text input. On iOS, when the Simulator's hardware keyboard
-  layout is French AZERTY (read once when the device opens), each typed character is sent as that character with the
-  French key and modifiers, so US and AZERTY Mac keyboards both type what was typed; on any other layout, physical key
-  positions are sent and the Simulator's own layout applies. Only US and French layouts are mapped; after changing the
-  keyboard layout inside iOS the device must be opened again, and when several keyboards are configured inside iOS the
-  first keyboard of the list is used. Characters such as `^`, `~`, `´`, `¨` and backquote that the French layout gives
-  only by a dead key then Space are sent as that dead key then Space; a single accented letter built from one base
-  letter and one mark with a dead key on the French layout is sent as that dead key then the base key, while other
-  dead-key combinations are not composed. Android types characters by meaning, including paste chunks split at 300
-  UTF-8 bytes. Two panels can watch the same device; closing one leaves the other running. The stream renews before its
-  60-second lifetime while a held drag keeps its finger.
-- **Controls rail and tools**: Home, Back and Recents, rotate, appearance, text size, save screenshot, 3D/flat view and
-  the device menus, plus Duo and Android fold controls. Tools has App, Simulator or Emulator, Accessibility overlay
-  frames, Location, Permissions, Push notification and the iOS event log.
-- **3D view**: a plain WebGL device with the live picture on its screen. Drag the screen to touch it, drag outside or use
-  the wheel to turn the device, and pinch or use the controls to change a Duo hinge. When a picture is not ready yet the
-  flat live layer stays visible; 3D returns by itself when the picture arrives.
-- **Devices settings**: **Use devices**, **Agents can use devices** with per-project choices, outside tool versions and
-  **Auto-show floating preview**, updated when settings change elsewhere. The agent text says plainly that it is not a
-  security lock.
-- **Agents can drive devices**: when **Agents can use devices** is on for the project, agents list, open, screenshot
-  and close devices in their thread, then use the bound `agent-device` command for app launches, deep links, taps,
-  typing, alerts, settings, snapshots, recordings and screenshots. Screenshots are stored as artifacts and returned as
-  a PNG path the agent can open with its image tool or pass to `artifacts.get` by its id.
-- **What is not there yet**: Android live view uses H.264 only, and the event log is iOS-only.
+## What you see
 
-## What you need
+### A live device beside the thread
 
+Open a thread and press **Device** in its header to see its iOS Simulators, Android emulators and connected Android phones. Press **Start** or **Open** to show a live screen beside the thread, with a rail of controls along its side. **Stop** powers off a virtual device and **Stop all devices** powers off all running virtual devices.
+
+### A floating device
+
+Choose **Float device over chat** in the device rail menu to keep the device over the conversation; **Device** in the thread header docks it back in the panel. Drag the grab bar above the picture to move it, drag its edges to resize it, and hover to show its buttons. It keeps its place and open device when you change thread or reload the page in the same browser tab, until you close the device.
+
+![A floating iPhone Simulator with its grab bar over a conversation](docs/images/floating.webp)
+
+### Controls and tools
+
+The rail beside the picture has Home, Back and Recents (Android), rotate, appearance, text size, save screenshot, 3D and flat view, and **Tools**. Tools opens apps and URLs, overlays accessibility frames, sets a location or permissions, and on iOS sends push notifications and shows the event log. Tap, long-press, drag and scroll on the picture and type with your keyboard; fold controls appear for foldable devices.
+
+![The Device panel with the Tools open beside a live iPhone Simulator](docs/images/tools.webp)
+
+### 3D view
+
+**3D view** draws the device as a model with the live screen on its front. Drag the screen to touch it, drag outside it or scroll to turn the device, and pinch or use the fold controls to change a hinge. **Flat view** returns to the plain picture.
+
+![The iPhone Simulator turned at an angle in 3D view](docs/images/three-d.webp)
+
+### Agents who use devices
+
+Turn on **Allow agent control** in the **Agent access** setup step to let new agent sessions use devices; **Agents can use devices** in **Settings**, under **Devices**, switches them on per project but does not install the agent tools. If you skipped it, turn **Use devices** off in **Settings** and press **Device** in a thread header: the setup returns at **Device hub**, and turning the hub on lets you continue to **Agent access** to download the tools (the same setup offers the Android phone helper under **Simulators** when a phone is connected). Agents can list, open, screenshot and close devices, and launch apps, tap, type, change settings, snapshot and record the screen; the setting is off by default and is not a security lock, because an agent with a free shell on this computer can get around it.
+
+![Device settings showing Agents can use devices and its note that it is not a security lock](docs/images/agents.webp)
+
+## Install
+
+Requirements:
+
+- NOTREcode from its `main` branch, run from source. Follow [Work from a checkout](https://github.com/astahmer/NOTREcode/blob/main/CONTRIBUTING.md#work-from-a-checkout); run the commands on this page from that checkout with `node apps/cli/src/main.ts` in place of `notre`.
+- Node 24.11 or newer with npm beside it, and pnpm.
 - For iOS Simulators: macOS with Xcode and at least one installed iOS Simulator runtime (Xcode Settings → Components).
-- For Android emulators: Android Studio / Android SDK with Platform-Tools and the Emulator program, a virtual device,
-  and `ffmpeg` with libx264 on `PATH` (or in `/opt/homebrew/bin` or `/usr/local/bin`, or set `SERVE_EMU_FFMPEG`).
-- For Android phones: Platform-Tools (`adb`) and USB debugging on; setup offers the checksummed
-  `scrcpy-server` 4.0 helper download after asking.
-- Node.js 24 with npm beside it (used to install the hub package into the plugin's data folder) and network access the
-  first time an outside tool is downloaded.
+- For Android emulators: the Android SDK with Platform-Tools and the Emulator, a virtual device, and `ffmpeg` with libx264.
+- For Android phones: Platform-Tools (`adb`), USB debugging on the phone, and the Android phone helper the setup offers.
+- Network access for the first downloads.
 
-## Build and load
+Devices stay off until you turn them on in setup, and each download asks before it starts.
+
+1. Get and build:
 
 ```sh
+git clone https://github.com/EnzoDOROSARIO/device-cockpit.git
+cd device-cockpit
 pnpm install
-node --run check
-```
-
-`node --run check` formats, lints, typechecks, builds the islands into `src/ui/`, and runs the tests.
-
-To try the real plugin in NOTREcode:
-
-```sh
 node --run build
-notre config set plugins.directories '["/absolute/path/to/device-cockpit/src"]'
-notre plugins list device-cockpit
 ```
 
-NOTREcode loads plugins from the folders in the `plugins.directories` setting in
-`<NOTRECODE_HOME>/config.json` (the `notre config set` line above writes it): point that line at the plugin's `src`
-folder, exactly `/absolute/path/to/device-cockpit/src`, which holds `device-cockpit.plugin.ts` and the built `ui/`
-folder. `notre config set plugins.directories` replaces the whole list, so keep the folders already in your list and
-add this one to them; going back is setting the list again without this folder. Do not use
-`notre config unset plugins.directories`, which removes every folder. For the fake device service used for screen work,
-point it at the repository root `/absolute/path/to/device-cockpit`, which holds `fake-device-cockpit.plugin.ts`; nothing
-in the real entry can switch the fake on. The plugin loads with the default `plugins.imports` setting (`file`);
-`plugins.imports: "closure"` is optional and only reloads changed helper files and rebuilt views without a restart.
+Keep the clone where it is: NOTREcode loads the plugin from it.
 
-## First use
-
-1. Open a thread and click **Device** in the thread header. It docks the thread's floating preview when one is open,
-   showing its device back in the right panel; otherwise one Device list tab opens per thread; device tabs stay separate.
-   A floating preview is dragged by its grab bar above the picture, keeps its place and open device when switching
-   thread and reloading the page in the same browser tab until the device is closed, and can be docked again from the
-   same header button.
-2. On **Device hub**, turn on **Enable the device hub**. Review the download details and press **Download and
-   install**. When it says **Device hub is ready.**, press **Continue**.
-3. On **Simulators**, check the iOS card (Xcode and iOS Simulator) and the Android card. The Android card says exactly
-   what is missing and how to fix it: the SDK, Platform-Tools, the Emulator program, a virtual device, `ffmpeg`, or
-   `ffmpeg` with libx264. When an Android phone is connected, setup also offers the Android phone helper download.
-   **Check again** re-lists. Press **Continue**. The hub reads the Android SDK and `ffmpeg` when it starts; after
-   installing or updating the Android SDK or `ffmpeg` while devices are on, switch **Enable the device hub** off and on
-   again in Device setup, then press **Check again**.
-4. On **Agent access**, turn on **Agents can use devices** if new agent sessions may control devices; after consent
-   this downloads `agent-device` 0.22.0. Leave it off for manual control. Press **Done**.
-5. In the list press **Start** beside a Simulator or Android emulator. The first cold start can take around half a
-   minute while the device boots and capture starts; the panel shows **Starting device…** then **Connecting video…**
-   and then the live picture. A connected Android phone opens without starting an emulator.
-
-## How to switch it off
-
-The hub can be switched off before **Done** with the **Enable device hub** switch in the setup dialog: turning it off
-also clears agent access, stops sessions, and closes the hub. After setup, turn **Use devices** off in the **Devices**
-section of Settings, or with the page operation:
+2. Add the clone's `src` folder. Check the list:
 
 ```sh
-notre ops run deviceCockpit.settings.save '{"useDevices":false}' --remote-url http://127.0.0.1:<port>
+notre config get plugins.directories
 ```
 
-That ends open streams, stops the hub (and any simulator capture helper it started) and keeps the saved settings.
-Switching off leaves running simulators and emulators on; use **Stop** or **Stop all devices** to power a device off. The
-hub package and the plugin's data stay in `<NOTRECODE_HOME>/plugins/device-cockpit/data` (`tools/`, `hub/`, `settings/`,
-`npm-cache/`); delete that folder after stopping NOTREcode to remove everything the plugin saved.
+When nothing is set, it prints `plugins.directories = []`. In that case, run:
 
-To attach `device.screenshot` pictures directly to the next model step, set `plugins.builtin.artifacts.config.toolAttachments` to the complete list `["artifacts.put", "artifacts.get", "artifacts.list", "tweets.context", "animations.frames", "device.screenshot"]` (that setting replaces the default list).
+```sh
+notre config set plugins.directories '["/path/to/device-cockpit/src"]'
+```
 
-## Known limits
+If the list already has a folder, keep it and add the new one, for example:
 
-- Installing Device Cockpit as an isolated plugin is not supported: an isolated plugin process receives no caller
-  identity or thread scope, so agent-access refusals would fail open and commands could not be bound to a thread.
-- **Agents can use devices** is not a security lock: turning it off stops normal agent use of devices, but an agent
-  with a free shell on this computer can get around it.
-- Closing the whole right panel does not float the device; use **Float device over chat** in the device rail menu
-  first.
-- A hub stream sends decoder and key frames only when it starts, not periodically; if a frame is lost the page waits one
-  second for a key and then reconnects (a slow server viewer ends with `stream-failed` and reconnects).
-- Android emulator video needs `ffmpeg` with libx264, and Android phone input needs the checksummed helper.
-- Older Android emulators that refuse the `-no-metrics` option are handled on macOS and Linux with a small folder of
-  our own; nothing is written in the Android SDK, and their camera shows no hub picture. On Windows the emulator must
-  be updated in Android Studio's SDK Manager.
-- The plugin data folder is readable by the same user and is wiped by `notre plugins remove`; do not store secrets there.
+```sh
+notre config set plugins.directories '["/folder/already/there", "/path/to/device-cockpit/src"]'
+```
 
-The plugin installs outside tools on this machine after the person agrees: `expo-device-hub` 0.26.1 (MIT,
-<https://github.com/expo/expo-device-hub/tree/main/packages/expo-device-hub>), which discovers, starts, stops and
-streams iOS Simulators and Android emulators and phones; `scrcpy-server` 4.0 (Apache-2.0,
-<https://github.com/Genymobile/scrcpy>), downloaded by the plugin only after consent and checked against its fixed
-SHA-256 checksum, for connected Android phones; and `agent-device` 0.22.0 (MIT,
-<https://github.com/callstack/agent-device>), which drives app UI, accessibility snapshots and screenshots and is
-downloaded when agent access is switched on. The first iOS use builds an XCTest runner and can take a few minutes;
-later commands are fast. Their licences and bundled notices are in `THIRD_PARTY_NOTICES.md`.
+Replace `/path/to/device-cockpit/src` with the full path to the clone's `src` folder.
+
+3. First use. Open a thread and press **Device** in its header. The **Set up devices** dialog has three steps:
+
+   - **Device hub**: turn on **Enable the device hub**, review the download, press **Download and install**, wait for **Device hub is ready.**, then press **Continue**.
+   - **Simulators**: check the **iOS** and **Android** cards, press **Check again** after fixing anything a card names, then press **Continue**.
+   - **Agent access**: turn on **Allow agent control** if new agent sessions may use devices, agree to the agent tools download, then press **Done**.
+
+   In the device list, press **Start** beside a simulator or emulator (or **Open** if it is already running). A first cold start takes about half a minute while the device boots and video starts: the panel shows **Starting device…**, then **Connecting video…**, then the live picture.
+
+### Update
+
+```sh
+git -C device-cockpit pull
+cd device-cockpit
+pnpm install
+node --run build
+```
+
+Restart NOTREcode and reload the page.
+
+### Turn it off
+
+In **Settings**, under **Devices**, turn off **Use devices**. Live streams close, the device hub stops, and agent access is turned off; the projects you had allowed are cleared (refused ones stay), so allow them again when you turn it back on. Simulators and emulators keep running until you press **Stop** or **Stop all devices** in the Device panel.
+
+### Remove
+
+Check the list:
+
+```sh
+notre config get plugins.directories
+```
+
+If Device Cockpit was the only folder, run:
+
+```sh
+notre config set plugins.directories '[]'
+```
+
+If there are other folders, keep them, for example:
+
+```sh
+notre config set plugins.directories '["/folder/already/there"]'
+```
+
+Stop NOTREcode, then delete the clone and the plugin's data folder, `<NOTRECODE_HOME>/plugins/device-cockpit/data` (usually `~/.notrecode/plugins/device-cockpit/data`). The data folder holds the downloaded tools, settings, logs and state.
+
+## What it downloads and stores
+
+Device Cockpit downloads three outside tools to this computer, each only after you agree:
+
+- `expo-device-hub` 0.26.1 (MIT, <https://github.com/expo/expo-device-hub/tree/main/packages/expo-device-hub>): discovers, starts, stops and streams simulators and emulators. Downloaded after you agree in the **Device hub** setup step.
+- `agent-device` 0.22.0 (MIT, <https://github.com/callstack/agent-device>): lets agents drive devices. Downloaded after you agree in the **Agent access** setup step.
+- The Android phone helper, `scrcpy-server` 4.0 (Apache-2.0, <https://github.com/Genymobile/scrcpy>): offered in the **Simulators** setup step when an Android phone is connected and the hub is on. Its checksum is verified; a mismatch stops it.
+
+Everything Device Cockpit saves stays in `<NOTRECODE_HOME>/plugins/device-cockpit/data` (usually `~/.notrecode/plugins/device-cockpit/data`): the downloaded tools, settings, logs and state. The floating preview's place and open device are kept in the browser tab. **Save screenshot** downloads the picture with your browser, and a screenshot an agent takes is stored by NOTREcode as an artifact and goes to that agent, so to its model provider.
+
+The device hub runs on this computer only. After those downloads, the plugin itself sends nothing to other servers; the only outside requests are the tool downloads above and, when an agent first uses an iOS Simulator, its helper, whose checksum is checked.
+
+## Limits
+
+- Typing on an iOS Simulator is mapped for French and US keyboard layouts; other layouts send physical key positions, and a layout change needs the device opened again.
+- Android emulators need `ffmpeg` with libx264 for live view; Android phones need the Android phone helper for live view and input.
+- The event log is iOS only.
+- After installing or updating the Android SDK or `ffmpeg` while devices are on, turn **Use devices** off in **Settings** and press **Device** again: the setup returns at **Device hub**, and the hub reads them again; you must also turn **Allow agent control** and your allowed projects back on.
+- The first time an agent uses an iOS Simulator, its helper is prepared and can take a few minutes.
+- Closing the whole right panel does not float the device; press **Float device over chat** in the device rail menu first.
+- On a page opened over plain HTTP from another machine, Android shows no live picture; use HTTPS or this computer.
+- 3D view needs WebGL, which nearly every browser has, and is off while accessibility frames are shown.
+- Installing Device Cockpit as an isolated plugin is not supported; load it from a folder in `plugins.directories` as above.
+- **Agents can use devices** is not a security lock: an agent with a free shell on this computer can get around it.
+
+Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+To work on the plugin, see [docs/development.md](docs/development.md).
