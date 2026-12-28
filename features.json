@@ -516,7 +516,7 @@
         {
           "kind": "unit",
           "file": "src/server/agent-commands.test.ts",
-          "test": "records first when nothing is recorded, matches the recorded checksum and stops a change clearly"
+          "test": "matches the recorded checksum and stops a change clearly"
         },
         {
           "kind": "unit",

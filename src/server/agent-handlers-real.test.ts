@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -23,6 +24,7 @@ import type { DeviceServiceShape } from './device-service.ts'
 import { deviceAgentHandlerEntries } from './handlers/index.ts'
 
 const fixture = fileURLToPath(new URL('../testing/fixtures/fake-agent-device.mjs', import.meta.url))
+const fixtureSha256 = createHash('sha256').update(readFileSync(fixture)).digest('hex')
 
 interface FakeDaemon {
   readonly port: number
@@ -139,7 +141,7 @@ const withRealAgentCommands = <A, E>(
       agentEntryPath: Effect.succeed(entryPath),
       env,
       http: makeNodeAgentHttp(),
-      recordedIosHelperSha256: null,
+      recordedIosHelperSha256: fixtureSha256,
       timeouts: {
         daemonStartMs: 3000,
         pollMs: 5,

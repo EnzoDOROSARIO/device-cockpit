@@ -4,11 +4,11 @@ import { agentIosHelperArtifact, agentIosHelperUrlSuffix, agentIosHelperVersion 
 export const agentIosHelperRetryAdvice = 'Call device_open again to try a new download.'
 
 export const generateAgentIosHelperGuard = (options: {
-  readonly recordedSha256: string | null
+  readonly recordedSha256: string
   readonly receiptPath: string
   readonly refusalPath: string
 }): string => {
-  const recorded = options.recordedSha256?.trim().toLowerCase() ?? ''
+  const recorded = options.recordedSha256.trim().toLowerCase()
   return [
     "import { createHash } from 'node:crypto'",
     "import { rmSync, writeFileSync } from 'node:fs'",
@@ -27,7 +27,6 @@ export const generateAgentIosHelperGuard = (options: {
     '  if (!/^[a-f0-9]{64}$/.test(normalized)) {',
     "    return { kind: 'changed', message: `${PRODUCT} stopped the agent-device iOS helper download because its checksum could not be read. ${RETRY_ADVICE}` }",
     '  }',
-    "  if (recorded === null || recorded === undefined || String(recorded).trim() === '') return { kind: 'record' }",
     '  const expected = String(recorded).trim().toLowerCase()',
     "  return expected === normalized ? { kind: 'match' } : { kind: 'changed', message: mismatchMessage(expected, normalized) }",
     '}',

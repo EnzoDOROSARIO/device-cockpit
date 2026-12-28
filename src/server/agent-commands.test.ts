@@ -20,6 +20,7 @@ import type { AgentCommandsOptions, AgentHttp } from './agent-commands-real.ts'
 import { makeAgentCommands } from './agent-commands-real.ts'
 
 const fixture = fileURLToPath(new URL('../testing/fixtures/fake-agent-device.mjs', import.meta.url))
+const fixtureSha256 = createHash('sha256').update(readFileSync(fixture)).digest('hex')
 
 interface DaemonCall {
   readonly method: string
@@ -159,7 +160,7 @@ const optionsFor = (input: {
   readonly logPath: string
   readonly daemon: FakeDaemon
   readonly overrides?: Readonly<Record<string, string>>
-  readonly recordedIosHelperSha256?: string | null
+  readonly recordedIosHelperSha256?: string
   readonly entryPath?: string | null
   readonly timeouts?: AgentCommandsOptions['timeouts']
   readonly env?: Readonly<Record<string, string | undefined>>
@@ -178,7 +179,7 @@ const optionsFor = (input: {
     ...input.overrides,
   },
   http: makeNodeAgentHttp(),
-  recordedIosHelperSha256: input.recordedIosHelperSha256 ?? null,
+  recordedIosHelperSha256: input.recordedIosHelperSha256 ?? fixtureSha256,
   timeouts: {
     daemonStartMs: 3000,
     pollMs: 5,
@@ -874,13 +875,12 @@ describe('real AgentCommands', () => {
     ),
   )
 
-  it('records first when nothing is recorded, matches the recorded checksum and stops a change clearly', async () => {
-    const recorded = 'a'.repeat(64)
+  it('matches the recorded checksum and stops a change clearly', async () => {
+    const recorded = fixtureSha256
     const guard = await loadAgentGuardModule(
       generateAgentIosHelperGuard({ recordedSha256: recorded, receiptPath: '/tmp/received.json', refusalPath: '/tmp/refused.txt' }),
     )
     expect(agentIosHelperArtifact).toBe('agent-device-ios-local-runner-0.22.0.tar.gz')
-    expect(guard.decideAgentIosHelperChecksum(recorded, null)).toEqual({ kind: 'record' })
     expect(guard.decideAgentIosHelperChecksum(recorded, recorded)).toEqual({ kind: 'match' })
     const changed = guard.decideAgentIosHelperChecksum('b'.repeat(64), recorded)
     expect(changed.kind).toBe('changed')
@@ -900,12 +900,12 @@ describe('real AgentCommands', () => {
 
   it('builds a preload guard for the exact version URL and appends it to NODE_OPTIONS', () => {
     const guard = generateAgentIosHelperGuard({
-      recordedSha256: 'a'.repeat(64),
+      recordedSha256: fixtureSha256,
       receiptPath: '/tmp/received.json',
       refusalPath: '/tmp/refused.txt',
     })
     expect(guard).toContain('agent-device-ios-local-runner-0.22.0.tar.gz')
-    expect(guard).toContain('a'.repeat(64))
+    expect(guard).toContain(fixtureSha256)
     expect(guard).toContain('/tmp/received.json')
     expect(guard).toContain('/tmp/refused.txt')
     expect(guard).toContain('createHash')
@@ -914,7 +914,7 @@ describe('real AgentCommands', () => {
     expect(nodeOptionsWithIosHelperGuard('--import="/tmp/guard.mjs"', '/tmp/guard.mjs')).toBe('--import="/tmp/guard.mjs"')
   })
 
-  it.effect('records the iOS helper checksum on first download and stops a changed helper with a clear message', () =>
+  it.effect('writes the iOS helper receipt and only accepts the recorded checksum', () =>
     withDir((dir, _logPath, _daemon) =>
       Effect.sync(() => {
         const body = 'fake-agent-device-ios-helper-tarball'
@@ -945,7 +945,7 @@ describe('real AgentCommands', () => {
             '',
           ].join('\n'),
         )
-        const runGuard = (recorded: string | null) => {
+        const runGuard = (recorded: string) => {
           writeFileSync(guardPath, generateAgentIosHelperGuard({ recordedSha256: recorded, receiptPath, refusalPath }))
           return spawnSync(process.execPath, ['--import', shimPath, '--import', guardPath, runnerPath], {
             encoding: 'utf8',
@@ -953,17 +953,13 @@ describe('real AgentCommands', () => {
           })
         }
 
-        const first = runGuard(null)
-        expect(first.status).toBe(0)
-        expect(first.stdout).toBe(`200:${body}`)
+        const matched = runGuard(received)
+        expect(matched.status).toBe(0)
+        expect(matched.stdout).toBe(`200:${body}`)
         const ReceiptSchema = Schema.Struct({ sha256: Schema.String })
         const receipt = Schema.decodeUnknownSync(Schema.fromJsonString(ReceiptSchema))(readFileSync(receiptPath, 'utf8'))
         expect(receipt.sha256).toBe(received)
         expect(modeOf(receiptPath)).toBe(0o600)
-
-        const matched = runGuard(received)
-        expect(matched.status).toBe(0)
-        expect(matched.stdout).toBe(`200:${body}`)
 
         const changed = runGuard(other)
         expect(changed.status).toBe(1)

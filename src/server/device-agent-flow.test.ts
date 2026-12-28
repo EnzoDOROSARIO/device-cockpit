@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
@@ -38,6 +39,7 @@ import { resetDeviceFloatingStores } from '../views/device/device-floating-store
 import { floatingAspect } from '../domain/device-floating-layout.ts'
 
 const fakeAgentFixture = fileURLToPath(new URL('../testing/fixtures/fake-agent-device.mjs', import.meta.url))
+const fixtureSha256 = createHash('sha256').update(readFileSync(fakeAgentFixture)).digest('hex')
 const screenshotFixture = fileURLToPath(new URL('../testing/fixtures/ios/screenshot-1179.png', import.meta.url))
 const project = '/work/project-a'
 const threadId = 'thread-1'
@@ -241,7 +243,7 @@ const withFlow = <A, E, R>(body: (flow: Flow) => Effect.Effect<A, E, R>) =>
         agentEntryPath: tools.entryPath('agent'),
         env,
         http: makeNodeAgentHttp(),
-        recordedIosHelperSha256: null,
+        recordedIosHelperSha256: fixtureSha256,
         timeouts: {
           daemonStartMs: 3000,
           pollMs: 5,

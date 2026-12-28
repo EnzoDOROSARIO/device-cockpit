@@ -48,7 +48,7 @@ export interface AgentCommandsOptions {
   readonly agentEntryPath: Effect.Effect<string | null, DeviceCockpitOperationError>
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly http?: AgentHttp
-  readonly recordedIosHelperSha256?: string | null
+  readonly recordedIosHelperSha256?: string
   readonly timeouts?: Partial<AgentCommandTimeouts>
 }
 
@@ -422,7 +422,7 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
     yield* atomicWrite(
       guardPath,
       generateAgentIosHelperGuard({
-        recordedSha256: options.recordedIosHelperSha256 ?? recordedAgentIosHelperSha256,
+        recordedSha256: options.recordedIosHelperSha256 === undefined ? recordedAgentIosHelperSha256 : options.recordedIosHelperSha256,
         receiptPath,
         refusalPath,
       }),

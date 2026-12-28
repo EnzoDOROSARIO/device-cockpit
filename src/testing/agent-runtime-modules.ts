@@ -14,12 +14,12 @@ export interface AgentDecisionModule {
 }
 
 export interface AgentChecksumDecision {
-  readonly kind: 'record' | 'match' | 'changed'
+  readonly kind: 'match' | 'changed'
   readonly message?: string
 }
 
 export interface AgentGuardModule {
-  readonly decideAgentIosHelperChecksum: (received: string, recorded: string | null) => AgentChecksumDecision
+  readonly decideAgentIosHelperChecksum: (received: string, recorded: string) => AgentChecksumDecision
 }
 
 const loadModule = async <A>(source: string, validate: (value: unknown) => value is A): Promise<A> => {
