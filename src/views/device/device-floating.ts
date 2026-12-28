@@ -197,6 +197,7 @@ export const DeviceFloatingModel = Schema.Struct({
   pendingSettingsRequest: Schema.NullOr(nonNegativeInt),
   settingsSessions: Schema.Array(DeviceSessionSchema),
   retrySettings: Schema.Array(DeviceSessionSchema),
+  docked: Schema.Array(Schema.String),
   watchEpoch: nonNegativeInt,
   reconnecting: Schema.Boolean,
 })
@@ -217,6 +218,7 @@ const initialModel: DeviceFloatingModel = {
   pendingSettingsRequest: null,
   settingsSessions: [],
   retrySettings: [],
+  docked: [],
   watchEpoch: 0,
   reconnecting: false,
 }
@@ -388,8 +390,10 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
         version: device.version,
       }))
       const sessions = state.sessions.filter(session => session.threadId === threadId)
+      const docked = model.docked.filter(key => sessions.some(session => deviceAutoShowKey(session) === key))
       const step = stepDeviceAutoShow(model.memory, { _tag: 'State', sessions })
-      let current: DeviceFloatingModel = { ...model, devices, sessions, memory: step.memory }
+      const show = step.show.filter(session => !docked.includes(deviceAutoShowKey(session)))
+      let current: DeviceFloatingModel = { ...model, devices, sessions, memory: step.memory, docked }
       const previousActive = model.active
       if (previousActive !== null) {
         const match = sessions.find(session => deviceAutoShowKey(session) === previousActive.key)
@@ -414,7 +418,7 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
           }
         }
       }
-      const waiting = uniqueSessions([...liveSessions(model.settingsSessions, current), ...liveSessions(model.retrySettings, current), ...step.show])
+      const waiting = uniqueSessions([...liveSessions(model.settingsSessions, current), ...liveSessions(model.retrySettings, current), ...show])
       if (waiting.length === 0) {
         const next: DeviceFloatingModel = {
           ...current,
@@ -554,6 +558,7 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
         return $.evolve({})
       }
       const key = deviceAutoShowKey({ platform, deviceId })
+      const docked = model.docked.filter(candidate => candidate !== key)
       const memory = model.memory.dismissed.includes(key)
         ? { ...model.memory, dismissed: model.memory.dismissed.filter(candidate => candidate !== key) }
         : model.memory
@@ -562,6 +567,7 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
         const next: DeviceFloatingModel = {
           ...model,
           memory,
+          docked,
           active: {
             ...model.active,
             openedAt: model.active.openedAt === 0 && liveSession !== undefined ? liveSession.openedAt : model.active.openedAt,
@@ -588,6 +594,7 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
       const next: DeviceFloatingModel = {
         ...model,
         memory,
+        docked,
         active,
         rect: rectFor(active, model.choice, model.bounds),
         pillOpen: false,
@@ -600,12 +607,18 @@ export const DeviceFloatingNoDeps = DeviceFloatingDef.make({
       const key = deviceAutoShowKey({ platform, deviceId })
       const settingsSessions = model.settingsSessions.filter(session => deviceAutoShowKey(session) !== key)
       const retrySettings = model.retrySettings.filter(session => deviceAutoShowKey(session) !== key)
+      const docked = model.docked.includes(key) ? model.docked : [...model.docked, key]
       const activeMatches = model.active !== null && model.active.key === key
-      if (!activeMatches && settingsSessions.length === model.settingsSessions.length && retrySettings.length === model.retrySettings.length) {
+      if (
+        !activeMatches &&
+        settingsSessions.length === model.settingsSessions.length &&
+        retrySettings.length === model.retrySettings.length &&
+        docked === model.docked
+      ) {
         return $.evolve({})
       }
       const base = activeMatches ? clearActive(model) : model
-      const next = { ...base, settingsSessions, retrySettings }
+      const next = { ...base, settingsSessions, retrySettings, docked }
       persist(next)
       return $.set(next)
     },

@@ -1,6 +1,7 @@
 import { Story } from '@effect/ui/testing'
 import { describe, expect, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Duration, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { IslandEvents } from '@notrecode/web-plugin'
 import { DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
 import { emptyFloatingChoice, floatingAspect } from '../../domain/device-floating-layout.ts'
@@ -9,7 +10,7 @@ import { asDeviceId } from '../../domain/device-values.ts'
 import { makeFakeDeviceService } from '../../testing/fake-device-service.ts'
 import { DeviceFloating, ReadFloatingParams, ReadFloatingSettings, WaitFloatingReconnect } from './device-floating.ts'
 import { DeviceFloatingMessage } from './device-floating-message.ts'
-import { resetDeviceFloatingStores } from './device-floating-store.ts'
+import { readDeviceFloatingStore, resetDeviceFloatingStores } from './device-floating-store.ts'
 
 const configured = (threadId: string) =>
   Effect.gen(function* () {
@@ -194,6 +195,56 @@ describe('DeviceFloating story', () => {
       s.send(DeviceFloatingMessage.DockedRequested({ platform: 'ios', deviceId: 'fake-ios-tablet' }))
       expect(s.model.retrySettings).toEqual([])
       expect(s.model.active).toBeNull()
+    }),
+  )
+
+  it.effect('remembers a docked device before its session arrives, does not auto-show it, and forgets it at session end or on a float request', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-17'
+      const s = yield* configured(threadId)
+      const base = yield* fake.state
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: base }))
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const opened = yield* fake.state
+      s.send(DeviceFloatingMessage.DockedRequested({ platform: 'ios', deviceId: 'fake-ios-phone' }))
+      expect(s.model.docked).toEqual(['ios:fake-ios-phone'])
+      expect(readDeviceFloatingStore(threadId)).not.toHaveProperty('docked')
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: opened }))
+      expect(s.pending).toEqual([])
+      expect(s.model.active).toBeNull()
+      expect(s.model.docked).toEqual(['ios:fake-ios-phone'])
+
+      s.send(
+        DeviceFloatingMessage.FloatingRequested({
+          threadId,
+          platform: 'ios',
+          deviceId: 'fake-ios-phone',
+          name: 'Demo iPhone 1',
+          version: 'Fake iOS 1.0',
+        }),
+      )
+      expect(s.model.active?.key).toBe('ios:fake-ios-phone')
+      expect(s.model.docked).toEqual([])
+      s.send(DeviceFloatingMessage.DockedRequested({ platform: 'ios', deviceId: 'fake-ios-phone' }))
+      expect(s.model.active).toBeNull()
+      expect(s.model.docked).toEqual(['ios:fake-ios-phone'])
+
+      yield* fake.close({ threadId, deviceId: asDeviceId('fake-ios-phone') })
+      const ended = yield* fake.state
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: ended }))
+      expect(s.model.docked).toEqual([])
+      yield* TestClock.adjust(Duration.millis(50))
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const reopened = yield* fake.state
+      const reopenedSession = threadSession(reopened, threadId, 'fake-ios-phone')
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: reopened }))
+      const requestId = s.model.pendingSettingsRequest
+      expect(requestId).not.toBeNull()
+      s.resolve(ReadFloatingSettings, DeviceFloatingMessage.SettingsRead({ requestId: requestId ?? 0, sessions: [reopenedSession], autoShowFloating: true }))
+      expect(s.model.active?.key).toBe('ios:fake-ios-phone')
     }),
   )
 

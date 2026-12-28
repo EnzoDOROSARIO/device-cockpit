@@ -515,6 +515,7 @@ export const DevicePanel = DevicePanelNoDeps.pipe(
       OpenPanelDevice.layer,
       ShutdownPanelDevice.layer,
       RestoreFocusBeforeClose.layer,
+      DockFloatingDevice.layer,
       WaitBeforeReconnect.layer,
     ],
     { local: true },
