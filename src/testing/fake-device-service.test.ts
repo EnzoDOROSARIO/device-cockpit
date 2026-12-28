@@ -119,6 +119,28 @@ describe('FakeDeviceService', () => {
     }),
   )
 
+  it.effect('keeps openedAt only for the same opener on a running device and sets a new time for a new opener or an outside quit', () =>
+    Effect.gen(function* () {
+      const service = yield* enabledService()
+      const input = { threadId: thread, deviceId: iosPhone, platform: 'ios' as const, openedBy: 'agent' as const }
+      const first = yield* service.open(input)
+      yield* TestClock.adjust(Duration.millis(50))
+      const same = yield* service.open(input)
+      expect(same.openedAt).toBe(first.openedAt)
+      yield* TestClock.adjust(Duration.millis(50))
+      const person = yield* service.open({ ...input, openedBy: 'person' })
+      expect(person.openedAt).not.toBe(first.openedAt)
+      yield* TestClock.adjust(Duration.millis(50))
+      const agentAgain = yield* service.open(input)
+      expect(agentAgain.openedAt).not.toBe(person.openedAt)
+      yield* TestClock.adjust(Duration.millis(50))
+      yield* service.setDeviceBooted(iosPhone, false)
+      const afterQuit = yield* service.open(input)
+      expect(afterQuit.openedAt).not.toBe(agentAgain.openedAt)
+      expect((yield* service.state).devices.find(device => device.id === iosPhone)?.booted).toBe(true)
+    }),
+  )
+
   it.effect('starts a stopped Android AVD with a controllable delay and keeps openedAs when its id becomes a serial', () =>
     Effect.gen(function* () {
       const service = yield* enabledService()

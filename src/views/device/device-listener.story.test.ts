@@ -131,6 +131,60 @@ describe('DevicePanelListener story', () => {
     }),
   )
 
+  it.effect('shows a device when an agent opens a person device and when it opens a device quit outside the app', () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-1'
+      const s = yield* mounted()
+      yield* fake.open({ threadId, platform: 'ios', deviceId: iosPhone, openedBy: 'person' })
+      const personState = yield* fake.state
+      const personSession = personState.sessions.find(session => session.threadId === threadId && session.deviceId === iosPhone)
+      expect(personSession).toBeDefined()
+      if (personSession === undefined) {
+        return
+      }
+      s.subscription('device-listener-state', DeviceListenerMessage.ReceivedState({ state: personState }))
+      expect(s.pending).toEqual([])
+      yield* TestClock.adjust(Duration.millis(50))
+      yield* fake.open({ threadId, platform: 'ios', deviceId: iosPhone, openedBy: 'agent' })
+      const personThenAgent = yield* fake.state
+      const agentSession = personThenAgent.sessions.find(session => session.threadId === threadId && session.deviceId === iosPhone)
+      expect(agentSession?.openedAt).not.toBe(personSession.openedAt)
+      if (agentSession === undefined) {
+        return
+      }
+      s.subscription('device-listener-state', DeviceListenerMessage.ReceivedState({ state: personThenAgent })).expectExact(
+        ReadListenerSettings.make({ sessions: [agentSession] }),
+      )
+      s.resolve(
+        ReadListenerSettings.make({ sessions: [agentSession] }),
+        DeviceListenerMessage.ListenerSettingsRead({ sessions: [agentSession], autoShowFloating: false }),
+      ).emitted(panelOpen('thread-1', 'ios', iosPhone))
+
+      yield* TestClock.adjust(Duration.millis(50))
+      yield* fake.setDeviceBooted(iosPhone, false)
+      const quitState = yield* fake.state
+      s.subscription('device-listener-state', DeviceListenerMessage.ReceivedState({ state: quitState }))
+      expect(s.pending).toEqual([])
+      yield* TestClock.adjust(Duration.millis(50))
+      yield* fake.open({ threadId, platform: 'ios', deviceId: iosPhone, openedBy: 'agent' })
+      const reopened = yield* fake.state
+      const reopenedSession = reopened.sessions.find(session => session.threadId === threadId && session.deviceId === iosPhone)
+      expect(reopenedSession?.openedAt).not.toBe(agentSession.openedAt)
+      if (reopenedSession === undefined) {
+        return
+      }
+      s.subscription('device-listener-state', DeviceListenerMessage.ReceivedState({ state: reopened })).expectExact(
+        ReadListenerSettings.make({ sessions: [reopenedSession] }),
+      )
+      s.resolve(
+        ReadListenerSettings.make({ sessions: [reopenedSession] }),
+        DeviceListenerMessage.ListenerSettingsRead({ sessions: [reopenedSession], autoShowFloating: false }),
+      ).emitted(panelOpen('thread-1', 'ios', iosPhone))
+    }),
+  )
+
   it.effect('waits and resubscribes after a failed watch, keeping its baseline and seeing devices opened during the gap', () =>
     Effect.gen(function* () {
       const s = yield* mounted()

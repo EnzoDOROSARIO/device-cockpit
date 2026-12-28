@@ -239,6 +239,15 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
     const publish = (change: (state: DeviceCockpitState) => DeviceCockpitState) =>
       SubscriptionRef.updateAndGet(stateRef, state => ({ ...change(state), revision: state.revision + 1 }))
 
+    const noSessionInState = (threadId: string, deviceId: DeviceId): Effect.Effect<boolean> =>
+      Effect.map(
+        SubscriptionRef.get(stateRef),
+        state => !state.sessions.some(session => session.threadId === threadId && (session.deviceId === deviceId || session.openedAs === deviceId)),
+      )
+
+    const noDeviceSessionInState = (deviceId: DeviceId): Effect.Effect<boolean> =>
+      Effect.map(SubscriptionRef.get(stateRef), state => !state.sessions.some(session => session.deviceId === deviceId || session.openedAs === deviceId))
+
     const deviceLock = (platform: DevicePlatform, deviceId: string): Effect.Effect<Semaphore.Semaphore> =>
       Effect.gen(function* () {
         const key = `${platform}:${deviceId}`
@@ -544,11 +553,12 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
                       (session.deviceId === started.id || (openedAs !== undefined && (session.openedAs === openedAs || session.deviceId === openedAs))),
                   )
                   const openedAsFinal = openedAs ?? existing?.openedAs
+                  const keepOpenedAt = existing !== undefined && existing.openedBy === input.openedBy && device.booted
                   const session: DeviceSession = {
                     threadId: input.threadId,
                     deviceId: started.id,
                     platform: input.platform,
-                    openedAt: existing?.openedAt ?? now,
+                    openedAt: keepOpenedAt ? existing.openedAt : now,
                     openedBy: input.openedBy,
                     ...(openedAsFinal === undefined ? null : { openedAs: openedAsFinal }),
                   }
@@ -631,7 +641,9 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
                   }),
                 )
                 for (const session of matches) {
-                  yield* agentCommands.endForSession(session.threadId, session.deviceId).pipe(Effect.ignore)
+                  yield* agentCommands
+                    .endForSession(session.threadId, session.deviceId, noSessionInState(session.threadId, session.deviceId))
+                    .pipe(Effect.ignore)
                 }
                 return { closedSessions: matches.length, poweredOff: false }
               }),
@@ -749,7 +761,7 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
               return { current, generation }
             }),
           )
-          yield* agentCommands.endForDevice(prepared.current.id).pipe(Effect.ignore)
+          yield* agentCommands.endForDevice(prepared.current.id, noDeviceSessionInState(prepared.current.id)).pipe(Effect.ignore)
           if (!prepared.current.booted) {
             return { poweredOff: true as const }
           }

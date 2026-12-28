@@ -78,6 +78,7 @@ export interface FakeDeviceServiceShape extends DeviceServiceShape {
   readonly agentCommands: FakeAgentCommandsShape
   readonly setStartBehavior: (behavior: Partial<FakeOperationBehavior>) => Effect.Effect<void>
   readonly setStopBehavior: (behavior: Partial<FakeOperationBehavior>) => Effect.Effect<void>
+  readonly setDeviceBooted: (deviceId: DeviceId, booted: boolean) => Effect.Effect<void>
   readonly recordedInputBatches: Effect.Effect<ReadonlyArray<RecordedInputBatch>>
   readonly recordedInputReleases: Effect.Effect<ReadonlyArray<RecordedInputRelease>>
   readonly recordedActions: Effect.Effect<ReadonlyArray<RecordedAction>>
@@ -432,6 +433,23 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
         }
       })
 
+    const setDeviceBooted = (deviceId: DeviceId, booted: boolean): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const state = yield* SubscriptionRef.get(stateRef)
+        const device = state.devices.find(candidate => candidate.id === deviceId)
+        if (device === undefined || device.physical) {
+          return
+        }
+        const inventory = yield* Ref.get(inventoryRef)
+        if (device.platform === 'ios') {
+          yield* Ref.set(inventoryRef, { ...inventory, iosBooted: { ...inventory.iosBooted, [deviceId]: booted } })
+        } else {
+          yield* Ref.set(inventoryRef, { ...inventory, androidEmulatorBooted: booted })
+        }
+        const nextInventory = yield* Ref.get(inventoryRef)
+        yield* publish(previous => ({ ...previous, devices: listDevices(nextInventory) }))
+      })
+
     const startInventoryDevice = (device: Device): Effect.Effect<Device> =>
       Effect.gen(function* () {
         const inventory = yield* Ref.get(inventoryRef)
@@ -489,11 +507,12 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
               (session.deviceId === current.id || (openedAs !== undefined && (session.openedAs === openedAs || session.deviceId === openedAs))),
           )
           const openedAsFinal = openedAs ?? existing?.openedAs
+          const keepOpenedAt = existing !== undefined && existing.openedBy === input.openedBy && device.booted
           const session: DeviceSession = {
             threadId: input.threadId,
             deviceId: current.id,
             platform: input.platform,
-            openedAt: existing?.openedAt ?? now,
+            openedAt: keepOpenedAt ? existing.openedAt : now,
             openedBy: input.openedBy,
             ...(openedAsFinal === undefined ? null : { openedAs: openedAsFinal }),
           }
@@ -1034,6 +1053,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
       agentCommands,
       setStartBehavior: behavior => Ref.update(startBehaviorRef, previous => resolveBehavior(previous, behavior)),
       setStopBehavior: behavior => Ref.update(stopBehaviorRef, previous => resolveBehavior(previous, behavior)),
+      setDeviceBooted,
       recordedInputBatches: Ref.get(recordedInputBatchesRef),
       recordedInputReleases: Ref.get(recordedInputReleasesRef),
       recordedActions: Ref.get(recordedActionsRef),

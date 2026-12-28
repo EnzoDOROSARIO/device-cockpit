@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from '@effect/vitest'
-import { Effect, Ref, Schema } from 'effect'
+import { Deferred, Effect, Fiber, Ref, Schema } from 'effect'
 import { agentDeviceVersion, agentSessionName } from '../domain/agent-launch.ts'
 import { agentIosHelperArtifact } from '../domain/agent-ios-helper.ts'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
@@ -406,6 +406,48 @@ describe('real AgentCommands', () => {
         expect(existsSync(first.command)).toBe(true)
         expect(existsSync(second.command)).toBe(true)
         expect(readLog(logPath).filter(entry => entry.kind === 'devices')).toHaveLength(devicesBefore + 1)
+      }),
+    ),
+  )
+
+  it.effect('evaluates an end condition inside the command lock and keeps the binding when it turns false while waiting', () =>
+    withDir((dir, logPath, daemon) =>
+      Effect.gen(function* () {
+        const options = optionsFor({ dir, logPath, daemon })
+        const baseHost = makeNodeCommandHost({ env: options.env })
+        const started = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        let blockDevices = false
+        const host = {
+          ...baseHost,
+          run: (request: Parameters<typeof baseHost.run>[0]) =>
+            Effect.gen(function* () {
+              if (blockDevices && request.args[1] === 'devices') {
+                yield* Deferred.succeed(started, undefined)
+                yield* Deferred.await(release)
+              }
+              return yield* baseHost.run(request)
+            }),
+        }
+        const commands = yield* makeAgentCommands(host, options)
+        const binding = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        writeFileSync(join(dir, 'agent', 'ios-helper-refused.txt'), 'refused')
+        writeFileSync(join(dir, 'agent', 'agent-device', 'daemon.json'), JSON.stringify({ pid: 999_999, httpPort: 9, token: 'x', version: '0.21.0' }))
+        blockDevices = true
+        const createFiber = yield* Effect.forkChild(commands.create({ threadId: 'thread-b', deviceId: asDeviceId('sim-2'), platform: 'ios' }))
+        yield* Deferred.await(started)
+        const allow = yield* Ref.make(true)
+        const endFiber = yield* Effect.forkChild(commands.endForSession('thread-a', asDeviceId('sim-1'), Ref.get(allow)))
+        for (let index = 0; index < 5; index += 1) {
+          yield* Effect.yieldNow
+        }
+        yield* Ref.set(allow, false)
+        yield* Deferred.succeed(release, undefined)
+        const created = yield* Fiber.join(createFiber)
+        const ended = yield* Fiber.join(endFiber)
+        expect(ended).toEqual([])
+        expect((yield* commands.active).map(entry => entry.command).toSorted()).toEqual([binding.command, created.command].toSorted())
+        expect(existsSync(binding.command)).toBe(true)
       }),
     ),
   )

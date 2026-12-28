@@ -248,6 +248,29 @@ describe('DeviceFloating story', () => {
     }),
   )
 
+  it.effect('does not float a device already visible in the panel when an agent opens it', () =>
+    Effect.gen(function* () {
+      resetDeviceFloatingStores()
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const threadId = 'thread-18'
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'person' })
+      const personState = yield* fake.state
+      const personSession = threadSession(personState, threadId, 'fake-ios-phone')
+      const s = yield* configured(threadId)
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: personState }))
+      s.send(DeviceFloatingMessage.DockedRequested({ platform: 'ios', deviceId: 'fake-ios-phone' }))
+      yield* TestClock.adjust(Duration.millis(50))
+      yield* fake.open({ threadId, platform: 'ios', deviceId: asDeviceId('fake-ios-phone'), openedBy: 'agent' })
+      const agentState = yield* fake.state
+      const agentSession = threadSession(agentState, threadId, 'fake-ios-phone')
+      expect(agentSession.openedAt).not.toBe(personSession.openedAt)
+      s.subscription('device-floating-state', DeviceFloatingMessage.ReceivedState({ state: agentState }))
+      expect(s.pending).toEqual([])
+      expect(s.model.active).toBeNull()
+    }),
+  )
+
   it.effect('does not show a device that ended before the settings read answers', () =>
     Effect.gen(function* () {
       resetDeviceFloatingStores()

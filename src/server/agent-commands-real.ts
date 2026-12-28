@@ -544,13 +544,23 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
         }),
       )
 
+    const endFor = (
+      predicate: (binding: AgentCommandBinding) => boolean,
+      condition?: Effect.Effect<boolean>,
+    ): Effect.Effect<ReadonlyArray<AgentCommandBinding>> =>
+      lock.withPermits(1)(
+        condition === undefined
+          ? endBindingsLocked(predicate)
+          : Effect.flatMap(condition, shouldEnd => (shouldEnd ? endBindingsLocked(predicate) : Effect.succeed<ReadonlyArray<AgentCommandBinding>>([]))),
+      )
+
     return {
       active: lock.withPermits(1)(Effect.map(Ref.get(activeRef), entries => entries.map(entry => entry.binding))),
       create,
-      endForThread: threadId => lock.withPermits(1)(endBindingsLocked(binding => binding.threadId === threadId)),
-      endForDevice: deviceId => lock.withPermits(1)(endBindingsLocked(binding => binding.deviceId === deviceId)),
-      endForSession: (threadId: string, deviceId: DeviceId) =>
-        lock.withPermits(1)(endBindingsLocked(binding => binding.threadId === threadId && binding.deviceId === deviceId)),
+      endForThread: (threadId, condition) => endFor(binding => binding.threadId === threadId, condition),
+      endForDevice: (deviceId, condition) => endFor(binding => binding.deviceId === deviceId, condition),
+      endForSession: (threadId: string, deviceId: DeviceId, condition) =>
+        endFor(binding => binding.threadId === threadId && binding.deviceId === deviceId, condition),
       endAll: lock.withPermits(1)(Effect.suspend(() => endAllLocked())),
     }
   })

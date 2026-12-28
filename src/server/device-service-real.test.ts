@@ -398,7 +398,7 @@ describe('real DeviceService', () => {
     ),
   )
 
-  it.effect('keeps openedAt when an already open device opens again and sets a new time after it closes', () =>
+  it.effect('keeps openedAt only for the same opener on a running device and sets a new time for a new opener, a quit device or a closed session', () =>
     Effect.provide(
       Effect.gen(function* () {
         const dir = yield* Effect.promise(() => tempDir('device-service-opened-at-'))
@@ -423,10 +423,31 @@ describe('real DeviceService', () => {
         const again = yield* service.open(input)
         expect(again.openedAt).toBe(first.openedAt)
         expect((yield* service.state).sessions).toHaveLength(1)
+
+        yield* TestClock.adjust(Duration.millis(50))
+        const person = yield* service.open({ ...input, openedBy: 'person' })
+        expect(person.openedAt).not.toBe(first.openedAt)
+        yield* TestClock.adjust(Duration.millis(50))
+        const agentAgain = yield* service.open(input)
+        expect(agentAgain.openedAt).not.toBe(person.openedAt)
+
         yield* service.close({ threadId: 'thread-1', deviceId: asDeviceId('ios-1') })
         yield* TestClock.adjust(Duration.millis(50))
         const reopened = yield* service.open(input)
-        expect(reopened.openedAt).not.toBe(first.openedAt)
+        expect(reopened.openedAt).not.toBe(agentAgain.openedAt)
+
+        yield* Ref.update(ios.state, current => ({
+          ...current,
+          listed: {
+            ...current.listed,
+            devices: current.listed.devices.map(device => ({ ...device, booted: false })),
+          },
+        }))
+        yield* service.refresh
+        yield* TestClock.adjust(Duration.millis(50))
+        const afterQuit = yield* service.open(input)
+        expect(afterQuit.openedAt).not.toBe(reopened.openedAt)
+        expect((yield* service.state).devices.find(device => device.id === 'ios-1')?.booted).toBe(true)
         yield* service.stop
       }),
       Path.layer,
@@ -927,6 +948,77 @@ echo ok > node_modules/expo-device-hub/dist/server/cli.mjs
     ),
   )
 
+  it.live('keeps a new command when the session reopens before close ends the old one', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-close-reopen-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const base = yield* makeFakeAgentCommands()
+        const gate = yield* Semaphore.make(1)
+        const createStarted = yield* Deferred.make<void>()
+        const releaseCreate = yield* Deferred.make<void>()
+        let firstCreate = true
+        const commands: AgentCommandsShape = {
+          ...base,
+          create: target =>
+            gate.withPermit(
+              Effect.gen(function* () {
+                if (firstCreate) {
+                  firstCreate = false
+                  yield* Deferred.succeed(createStarted, undefined)
+                  yield* Deferred.await(releaseCreate)
+                }
+                return yield* base.create(target)
+              }),
+            ),
+          endForThread: threadId => gate.withPermit(base.endForThread(threadId)),
+          endForDevice: (deviceId, condition) => gate.withPermit(base.endForDevice(deviceId, condition)),
+          endForSession: (threadId, deviceId, condition) => gate.withPermit(base.endForSession(threadId, deviceId, condition)),
+          endAll: gate.withPermit(base.endAll),
+        }
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: commands,
+        })
+        yield* service.saveSettings({ useDevices: true, agentAccess: true })
+        const target = { threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios' as const }
+        yield* service.open({ ...target, openedBy: 'agent' })
+        const createFiber = yield* Effect.forkChild(commands.create(target))
+        yield* Deferred.await(createStarted)
+        const closeFiber = yield* Effect.forkChild(service.close(target))
+        const published = yield* Effect.timeoutOption(
+          Effect.gen(function* () {
+            while ((yield* service.state).sessions.length !== 0) {
+              yield* Effect.sleep(Duration.millis(5))
+            }
+            return true
+          }),
+          Duration.millis(500),
+        )
+        expect(Option.isSome(published)).toBe(true)
+        yield* service.open({ ...target, openedBy: 'agent' })
+        yield* Deferred.succeed(releaseCreate, undefined)
+        const binding = yield* Fiber.join(createFiber)
+        const closed = yield* Fiber.join(closeFiber)
+        expect(closed).toEqual({ closedSessions: 1, poweredOff: false })
+        expect(yield* base.active).toEqual([binding])
+        expect((yield* base.ended).some(entry => entry.command === binding.command)).toBe(false)
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
   it.live('removes a shut down device from state before ending its command and powers off after the command ends', () =>
     Effect.provide(
       Effect.gen(function* () {
@@ -1008,6 +1100,76 @@ echo ok > node_modules/expo-device-hub/dist/server/cli.mjs
         expect(yield* Fiber.join(shutdownFiber)).toEqual({ poweredOff: true })
         expect(yield* Ref.get(order)).toEqual(['end', 'shutdown'])
         expect(yield* base.active).toEqual([])
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.live('keeps a new command when the session reopens before shutDown ends the old one', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-shutdown-reopen-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const base = yield* makeFakeAgentCommands()
+        const gate = yield* Semaphore.make(1)
+        const createStarted = yield* Deferred.make<void>()
+        const releaseCreate = yield* Deferred.make<void>()
+        let firstCreate = true
+        const commands: AgentCommandsShape = {
+          ...base,
+          create: target =>
+            gate.withPermit(
+              Effect.gen(function* () {
+                if (firstCreate) {
+                  firstCreate = false
+                  yield* Deferred.succeed(createStarted, undefined)
+                  yield* Deferred.await(releaseCreate)
+                }
+                return yield* base.create(target)
+              }),
+            ),
+          endForThread: threadId => gate.withPermit(base.endForThread(threadId)),
+          endForDevice: (deviceId, condition) => gate.withPermit(base.endForDevice(deviceId, condition)),
+          endForSession: (threadId, deviceId, condition) => gate.withPermit(base.endForSession(threadId, deviceId, condition)),
+          endAll: gate.withPermit(base.endAll),
+        }
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: commands,
+        })
+        yield* service.saveSettings({ useDevices: true, agentAccess: true })
+        const target = { threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios' as const }
+        yield* service.open({ ...target, openedBy: 'agent' })
+        const createFiber = yield* Effect.forkChild(commands.create(target))
+        yield* Deferred.await(createStarted)
+        const shutdownFiber = yield* Effect.forkChild(service.shutDown({ deviceId: asDeviceId('ios-1'), platform: 'ios' }))
+        const emptied = yield* Effect.timeoutOption(
+          Effect.gen(function* () {
+            while ((yield* service.state).sessions.length !== 0) {
+              yield* Effect.sleep(Duration.millis(5))
+            }
+            return true
+          }),
+          Duration.millis(500),
+        )
+        expect(Option.isSome(emptied)).toBe(true)
+        yield* service.open({ ...target, openedBy: 'agent' })
+        yield* Deferred.succeed(releaseCreate, undefined)
+        const binding = yield* Fiber.join(createFiber)
+        expect(yield* Fiber.join(shutdownFiber)).toEqual({ poweredOff: true })
+        expect(yield* base.active).toEqual([binding])
+        expect((yield* base.ended).some(entry => entry.command === binding.command)).toBe(false)
         yield* service.stop
       }),
       Path.layer,

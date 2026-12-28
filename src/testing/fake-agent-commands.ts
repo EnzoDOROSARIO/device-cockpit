@@ -51,6 +51,15 @@ export const makeFakeAgentCommands = (options: { readonly baseDir?: string } = {
         return matched
       })
 
+    const endWhere = (
+      predicate: (binding: AgentCommandBinding) => boolean,
+      reason: AgentCommandEndReason,
+      condition?: Effect.Effect<boolean>,
+    ): Effect.Effect<ReadonlyArray<AgentCommandBinding>> =>
+      condition === undefined
+        ? removeWhere(predicate, reason)
+        : Effect.flatMap(condition, shouldEnd => (shouldEnd ? removeWhere(predicate, reason) : Effect.succeed<ReadonlyArray<AgentCommandBinding>>([])))
+
     return {
       active: Ref.get(active),
       create: (target: AgentCommandTarget) =>
@@ -76,9 +85,10 @@ export const makeFakeAgentCommands = (options: { readonly baseDir?: string } = {
           yield* Ref.update(created, current => [...current, binding])
           return binding
         }),
-      endForThread: threadId => removeWhere(binding => binding.threadId === threadId, 'thread'),
-      endForDevice: deviceId => removeWhere(binding => binding.deviceId === deviceId, 'device'),
-      endForSession: (threadId, deviceId) => removeWhere(binding => binding.threadId === threadId && binding.deviceId === deviceId, 'session'),
+      endForThread: (threadId, condition) => endWhere(binding => binding.threadId === threadId, 'thread', condition),
+      endForDevice: (deviceId, condition) => endWhere(binding => binding.deviceId === deviceId, 'device', condition),
+      endForSession: (threadId, deviceId, condition) =>
+        endWhere(binding => binding.threadId === threadId && binding.deviceId === deviceId, 'session', condition),
       endAll: removeWhere(() => true, 'all'),
       created: Ref.get(created),
       ended: Ref.get(ended),
