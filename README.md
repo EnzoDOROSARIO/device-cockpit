@@ -46,9 +46,12 @@ notre plugins list device-cockpit
 NOTREcode loads plugins from the folders in the `plugins.directories` setting in
 `<NOTRECODE_HOME>/config.json` (the `notre config set` line above writes it): point that line at the plugin's `src`
 folder, exactly `/absolute/path/to/device-cockpit/src`, which holds `device-cockpit.plugin.ts` and the built `ui/`
-folder. For the fake device service used for screen work, point it at the repository root
-`/absolute/path/to/device-cockpit`, which holds `fake-device-cockpit.plugin.ts`; nothing in the real entry can switch
-the fake on.
+folder. `notre config set plugins.directories` replaces the whole list, so keep the folders already in your list and
+add this one to them; going back is setting the list again without this folder. Do not use
+`notre config unset plugins.directories`, which removes every folder. For the fake device service used for screen work,
+point it at the repository root `/absolute/path/to/device-cockpit`, which holds `fake-device-cockpit.plugin.ts`; nothing
+in the real entry can switch the fake on. The plugin loads with the default `plugins.imports` setting (`file`);
+`plugins.imports: "closure"` is optional and only reloads changed helper files and rebuilt views without a restart.
 
 ## First use
 
