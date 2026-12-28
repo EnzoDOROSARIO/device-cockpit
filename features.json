@@ -571,6 +571,41 @@
           "kind": "unit",
           "file": "src/server/agent-handlers.test.ts",
           "test": "hides and restores the agent tool entries as settings change"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-handlers.test.ts",
+          "test": "refuses malformed agent input before decoding when access is off and decodes it with a typed error when access is on"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-handlers.test.ts",
+          "test": "gives a new command after access is switched off and on while the device stays open"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-handlers.test.ts",
+          "test": "warns the later of two concurrent opens on the same device"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-handlers-real.test.ts",
+          "test": "answers a command file that exists, keeps it on reopen, and removes it on close and after access is off"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-handlers.test.ts",
+          "test": "refuses after a held open when agent access is switched off and leaves no active command"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-handlers.test.ts",
+          "test": "refuses after a held open when the project choice is switched off and leaves no active command"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-handlers.test.ts",
+          "test": "opens another booted device while a cold boot is still held"
         }
       ]
     }

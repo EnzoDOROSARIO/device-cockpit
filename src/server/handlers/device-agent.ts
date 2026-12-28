@@ -1,8 +1,9 @@
 import { CurrentInvocation } from '@notrecode/kernel/invocation'
 import { Kernel } from '@notrecode/kernel/kernel-service'
-import { Effect, Option, Schema } from 'effect'
+import { Effect, Option, Schema, Semaphore } from 'effect'
 import { Base64 } from 'effect/encoding'
 import { deviceClose, deviceList, deviceOpen, deviceScreenshot } from '../../contracts/device-agent-operations.ts'
+import { agentOpenGuide } from '../../domain/agent-guide.ts'
 import { deviceAgentAccessRefusal } from '../../domain/device-agent-access.ts'
 import { pngDimensions } from '../../domain/device-agent-png.ts'
 import { chooseAgentDevice } from '../../domain/device-agent-selection.ts'
@@ -13,10 +14,7 @@ import type { DeviceCockpitOperationError } from '../../domain/device-errors.ts'
 import type { DeviceCockpitSettings } from '../../domain/device-settings.ts'
 import type { DeviceSession } from '../../domain/device-state.ts'
 import type { DeviceId, DevicePlatform } from '../../domain/device-values.ts'
-import { agentOpenGuide } from '../../domain/agent-guide.ts'
 import { agentEntry } from '../agent-handler.ts'
-import type { DeviceAgentClaimsShape } from '../device-agent-claims.ts'
-import { makeDeviceAgentClaims } from '../device-agent-claims.ts'
 import { lookupDeviceAgentThread, readDeviceAgentThreadActivity } from '../device-agent-host.ts'
 import type { DeviceServiceShape } from '../device-service.ts'
 import type { UnaryPageHandlerEntry } from '../page-handler.ts'
@@ -91,26 +89,22 @@ const requireAgentCall = (deviceService: DeviceServiceShape) =>
 
 const settleAgentClaims = (input: {
   readonly deviceService: DeviceServiceShape
-  readonly claims: DeviceAgentClaimsShape
   readonly deviceId: DeviceId
   readonly ownThreadId: string
-  readonly sessions: ReadonlyArray<DeviceSession>
 }): Effect.Effect<string | undefined, DeviceCockpitOperationError, Kernel> =>
   Effect.gen(function* () {
-    yield* input.claims.prune(input.sessions)
-    const holders = (yield* input.claims.forDevice(input.deviceId)).filter(record => record.binding.threadId !== input.ownThreadId)
+    const active = yield* input.deviceService.agentCommands.active
+    const holders = active.filter(binding => binding.deviceId === input.deviceId && binding.threadId !== input.ownThreadId)
     const remaining: Array<AgentDeviceHolder> = []
     for (const holder of holders) {
-      const activity = yield* readDeviceAgentThreadActivity(holder.binding.threadId)
+      const activity = yield* readDeviceAgentThreadActivity(holder.threadId)
       if (activity.state === 'idle' || activity.state === 'missing') {
-        const released = yield* input.deviceService.agentCommands.endForSession(holder.binding.threadId, input.deviceId).pipe(Effect.option)
-        if (Option.isSome(released)) {
-          yield* input.claims.remove(holder.binding.threadId, input.deviceId)
-        } else {
-          remaining.push({ threadId: holder.binding.threadId, title: activity.thread?.title ?? null })
+        const released = yield* input.deviceService.agentCommands.endForSession(holder.threadId, input.deviceId).pipe(Effect.option)
+        if (Option.isNone(released)) {
+          remaining.push({ threadId: holder.threadId, title: activity.thread?.title ?? null })
         }
       } else {
-        remaining.push({ threadId: holder.binding.threadId, title: activity.thread?.title ?? null })
+        remaining.push({ threadId: holder.threadId, title: activity.thread?.title ?? null })
       }
     }
     return agentDeviceHolderWarning(remaining)
@@ -143,27 +137,25 @@ const storeScreenshot = (
     return { uri: artifact.uri, path: joinWorkspacePath(workspace.root, materialized.path) }
   })
 
-const listDevices = (deviceService: DeviceServiceShape) =>
+const listDevices = (deviceService: DeviceServiceShape, threadId: string) =>
   Effect.gen(function* () {
-    const call = yield* requireAgentCall(deviceService)
     const state = yield* deviceService.refresh
     return {
       service: state.service,
       platforms: state.platforms,
       devices: state.devices,
-      open: state.sessions.filter(session => session.threadId === call.threadId),
+      open: state.sessions.filter(session => session.threadId === threadId),
     }
   })
 
 const openDevice = (
   deviceService: DeviceServiceShape,
-  claims: DeviceAgentClaimsShape,
+  lock: Semaphore.Semaphore,
+  threadId: string,
   input: { readonly deviceId?: DeviceId; readonly platform?: DevicePlatform },
 ) =>
   Effect.gen(function* () {
-    const call = yield* requireAgentCall(deviceService)
     const listed = yield* deviceService.refresh
-    yield* claims.prune(listed.sessions)
     const chosen = yield* chooseAgentDevice({
       devices: listed.devices,
       platforms: listed.platforms,
@@ -171,52 +163,58 @@ const openDevice = (
       ...(input.platform === undefined ? null : { platform: input.platform }),
     })
     const session = yield* deviceService.open({
-      threadId: call.threadId,
+      threadId,
       deviceId: chosen.id,
       platform: chosen.platform,
       openedBy: 'agent',
     })
-    const afterOpen = yield* deviceService.state
-    const sessionStillOpen = afterOpen.sessions.some(
-      candidate => candidate.threadId === call.threadId && candidate.deviceId === session.deviceId && candidate.platform === session.platform,
+    return yield* Semaphore.withPermit(lock)(
+      Effect.gen(function* () {
+        const afterOpen = yield* deviceService.state
+        const sessionStillOpen = afterOpen.sessions.some(
+          candidate => candidate.threadId === threadId && candidate.deviceId === session.deviceId && candidate.platform === session.platform,
+        )
+        if (!sessionStillOpen) {
+          return yield* new DeviceOperationFailed({
+            message: 'The device was closed while device_open was preparing it. Call device_open again only if you still need it.',
+          })
+        }
+        const openedDevice =
+          afterOpen.devices.find(device => device.platform === session.platform && device.id === session.deviceId) ??
+          (chosen.id === session.deviceId ? chosen : { ...chosen, id: session.deviceId, booted: true })
+        const active = yield* deviceService.agentCommands.active
+        const own = active.find(binding => binding.threadId === threadId && binding.deviceId === session.deviceId && binding.platform === session.platform)
+        const binding =
+          own ??
+          (yield* deviceService.agentCommands.create({
+            threadId,
+            deviceId: session.deviceId,
+            platform: session.platform,
+          }))
+        const warning = yield* settleAgentClaims({
+          deviceService,
+          deviceId: session.deviceId,
+          ownThreadId: threadId,
+        })
+        const admission = yield* Effect.result(requireAgentCall(deviceService))
+        if (admission._tag === 'Failure') {
+          yield* deviceService.agentCommands.endForSession(threadId, session.deviceId).pipe(Effect.ignore)
+          return yield* admission.failure
+        }
+        const guide = agentOpenGuide({
+          device: openedDevice,
+          command: binding.command,
+          ...(warning === undefined ? null : { leadingWarning: warning }),
+        })
+        return { device: openedDevice, guide, command: binding.command }
+      }),
     )
-    if (!sessionStillOpen) {
-      return yield* new DeviceOperationFailed({
-        message: 'The device was closed while device_open was preparing it. Call device_open again only if you still need it.',
-      })
-    }
-    const openedDevice =
-      afterOpen.devices.find(device => device.platform === session.platform && device.id === session.deviceId) ??
-      (chosen.id === session.deviceId ? chosen : { ...chosen, id: session.deviceId, booted: true })
-    const warning = yield* settleAgentClaims({
-      deviceService,
-      claims,
-      deviceId: session.deviceId,
-      ownThreadId: call.threadId,
-      sessions: afterOpen.sessions,
-    })
-    const existing = yield* claims.get(call.threadId, session.deviceId)
-    const binding =
-      existing?.binding ??
-      (yield* deviceService.agentCommands.create({
-        threadId: call.threadId,
-        deviceId: session.deviceId,
-        platform: session.platform,
-      }))
-    yield* claims.set({ binding })
-    const guide = agentOpenGuide({
-      device: openedDevice,
-      command: binding.command,
-      ...(warning === undefined ? null : { leadingWarning: warning }),
-    })
-    return { device: openedDevice, guide, command: binding.command }
   })
 
-const screenshotDevice = (deviceService: DeviceServiceShape, input: { readonly deviceId?: DeviceId }) =>
+const screenshotDevice = (deviceService: DeviceServiceShape, threadId: string, input: { readonly deviceId?: DeviceId }) =>
   Effect.gen(function* () {
-    const call = yield* requireAgentCall(deviceService)
     const state = yield* deviceService.state
-    const sessions = state.sessions.filter(session => session.threadId === call.threadId)
+    const sessions = state.sessions.filter(session => session.threadId === threadId)
     let session: DeviceSession | undefined
     if (input.deviceId !== undefined) {
       const requested = input.deviceId
@@ -230,35 +228,33 @@ const screenshotDevice = (deviceService: DeviceServiceShape, input: { readonly d
         return yield* deviceNotOpenError()
       }
     }
-    const png = yield* deviceService.screenshot({ threadId: call.threadId, deviceId: session.deviceId })
+    const png = yield* deviceService.screenshot({ threadId, deviceId: session.deviceId })
     const dimensions = pngDimensions(png)
     if (dimensions === null) {
       return yield* new DeviceOperationFailed({ message: 'The device screenshot was not a valid PNG.' })
     }
-    const stored = yield* storeScreenshot(call.threadId, png)
+    const stored = yield* storeScreenshot(threadId, png)
     return { uri: stored.uri, path: stored.path, width: dimensions.width, height: dimensions.height }
   })
 
-const closeDevice = (deviceService: DeviceServiceShape, claims: DeviceAgentClaimsShape, input: { readonly deviceId?: DeviceId; readonly shutdown?: boolean }) =>
+const closeDevice = (deviceService: DeviceServiceShape, threadId: string, input: { readonly deviceId?: DeviceId; readonly shutdown?: boolean }) =>
   Effect.gen(function* () {
-    const call = yield* requireAgentCall(deviceService)
     const result = yield* deviceService.close({
-      threadId: call.threadId,
+      threadId,
       ...(input.deviceId === undefined ? null : { deviceId: input.deviceId }),
       ...(input.shutdown === undefined ? null : { shutdown: input.shutdown }),
     })
-    const state = yield* deviceService.state
-    yield* claims.prune(state.sessions)
     return result
   })
 
 export const deviceAgentHandlerEntries = (deviceService: DeviceServiceShape): Effect.Effect<ReadonlyArray<UnaryPageHandlerEntry<Kernel>>> =>
   Effect.gen(function* () {
-    const claims = yield* makeDeviceAgentClaims
+    const lock = yield* Semaphore.make(1)
+    const admitted = requireAgentCall(deviceService)
     return [
-      agentEntry(deviceList, () => listDevices(deviceService)),
-      agentEntry(deviceOpen, input => openDevice(deviceService, claims, input)),
-      agentEntry(deviceScreenshot, input => screenshotDevice(deviceService, input)),
-      agentEntry(deviceClose, input => closeDevice(deviceService, claims, input)),
+      agentEntry(deviceList, admitted, call => listDevices(deviceService, call.threadId)),
+      agentEntry(deviceOpen, admitted, (call, input) => openDevice(deviceService, lock, call.threadId, input)),
+      agentEntry(deviceScreenshot, admitted, (call, input) => screenshotDevice(deviceService, call.threadId, input)),
+      agentEntry(deviceClose, admitted, (call, input) => closeDevice(deviceService, call.threadId, input)),
     ]
   })

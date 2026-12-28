@@ -5,7 +5,8 @@ import type { KernelShape } from '@notrecode/kernel/kernel-service'
 import type { Invocation } from '@notrecode/kernel/invocation'
 import type { OperationDef } from '@notrecode/kernel/operation'
 import type { WireError } from '@notrecode/kernel/errors'
-import { Effect, Layer, Option, Schema } from 'effect'
+import { Duration, Effect, Fiber, Layer, Option, Schema } from 'effect'
+import { TestClock } from 'effect/testing'
 import { Base64 } from 'effect/encoding'
 import { deviceAgentOperations, deviceClose, deviceList, deviceOpen, deviceScreenshot } from '../contracts/device-agent-operations.ts'
 import { defaultDeviceCockpitSettings } from '../domain/device-settings.ts'
@@ -24,6 +25,7 @@ const tagOf = (value: unknown): string | undefined =>
   typeof value === 'object' && value !== null && '_tag' in value && typeof value._tag === 'string' ? value._tag : undefined
 
 const iosPhone = asDeviceId('fake-ios-phone')
+const iosTablet = asDeviceId('fake-ios-tablet')
 const projectA = '/work/project-a'
 const projectB = '/work/project-b'
 
@@ -158,7 +160,7 @@ const setup = (host: HostState, settings?: Partial<DeviceCockpitSettings>) =>
       ...entry,
       invoke: (input: unknown) => entry.invoke(input).pipe(Effect.provide(host.layer)),
     }))
-    return { service, kernel: kernelForEntries(hostedEntries) }
+    return { service, entries, kernel: kernelForEntries(hostedEntries) }
   })
 
 const call = <I, O, E>(host: HostState, kernel: FakeKernelClient, invocation: Invocation, operation: OperationDef<I, O, E, 'query' | 'mutation'>, input: I) =>
@@ -224,6 +226,138 @@ describe('agent device operations', () => {
       expect(listed.devices).toHaveLength(5)
       const refused = yield* Effect.flip(call(host, kernel, agentInThread('thread-2', projectB), deviceClose, {}))
       expect(tagOf(refused)).toBe('AgentAccessOff')
+    }),
+  )
+
+  it.effect('refuses malformed agent input before decoding when access is off and decodes it with a typed error when access is on', () =>
+    Effect.gen(function* () {
+      const offHost = makeHost()
+      const off = yield* setup(offHost, {})
+      const offEntry = off.entries.find(entry => entry.operation.id === deviceOpen.id)
+      expect(offEntry).toBeDefined()
+      if (offEntry === undefined) {
+        return
+      }
+      const offError = yield* Effect.flip(
+        withInvocation(agentInThread('thread-1', projectA))(offEntry.invoke({ deviceId: 123 })).pipe(Effect.provide(offHost.layer)),
+      )
+      expect(tagOf(offError)).toBe('DevicesOff')
+
+      const onHost = makeHost()
+      const on = yield* setup(onHost, { useDevices: true, agentAccess: true })
+      const onEntry = on.entries.find(entry => entry.operation.id === deviceOpen.id)
+      expect(onEntry).toBeDefined()
+      if (onEntry === undefined) {
+        return
+      }
+      const onError = yield* Effect.flip(
+        withInvocation(agentInThread('thread-1', projectA))(onEntry.invoke({ deviceId: 123 })).pipe(Effect.provide(onHost.layer)),
+      )
+      expect(tagOf(onError)).toBe('DeviceInputInvalid')
+    }),
+  )
+
+  it.effect('gives a new command after access is switched off and on while the device stays open', () =>
+    Effect.gen(function* () {
+      const host = makeHost()
+      host.threads.set('thread-1', { id: 'thread-1', title: 'Build the app', project: projectA })
+      const { service, kernel } = yield* setup(host, { useDevices: true, agentAccess: true })
+      const invocation = agentInThread('thread-1', projectA)
+      const first = yield* call(host, kernel, invocation, deviceOpen, { deviceId: iosPhone })
+      expect(yield* service.agentCommands.active).toHaveLength(1)
+      yield* service.saveSettings({ agentAccess: false })
+      expect(yield* service.agentCommands.active).toEqual([])
+      expect((yield* service.state).sessions).toHaveLength(1)
+      yield* service.saveSettings({ agentAccess: true })
+      const second = yield* call(host, kernel, invocation, deviceOpen, { deviceId: iosPhone })
+      expect(second.command).not.toBe(first.command)
+      expect((yield* service.agentCommands.active).map(binding => binding.command)).toEqual([second.command])
+      expect(second.guide).toContain(second.command)
+    }),
+  )
+
+  it.effect('warns the later of two concurrent opens on the same device', () =>
+    Effect.gen(function* () {
+      const host = makeHost()
+      host.threads.set('thread-1', { id: 'thread-1', title: 'Build the app', project: projectA })
+      host.threads.set('thread-2', { id: 'thread-2', title: 'Run tests', project: projectA })
+      host.activeThreads.add('thread-1')
+      host.activeThreads.add('thread-2')
+      const { kernel } = yield* setup(host, { useDevices: true, agentAccess: true })
+      const [first, second] = yield* Effect.all(
+        [
+          call(host, kernel, agentInThread('thread-1', projectA), deviceOpen, { deviceId: iosPhone }),
+          call(host, kernel, agentInThread('thread-2', projectA), deviceOpen, { deviceId: iosPhone }),
+        ],
+        { concurrency: 'unbounded' },
+      )
+      expect([first.guide, second.guide].some(guide => guide.includes('also has this device open'))).toBe(true)
+    }),
+  )
+
+  it.effect('refuses after a held open when agent access is switched off and leaves no active command', () =>
+    Effect.gen(function* () {
+      const host = makeHost()
+      const { service, kernel } = yield* setup(host, { useDevices: true, agentAccess: true })
+      yield* service.setStartBehavior({ delayMs: 5000 })
+      const opening = yield* Effect.forkChild(call(host, kernel, agentInThread('thread-1', projectA), deviceOpen, { deviceId: iosTablet }))
+      yield* TestClock.adjust(Duration.millis(100))
+      expect((yield* service.state).starting).toHaveLength(1)
+      yield* service.saveSettings({ agentAccess: false })
+      yield* TestClock.adjust(Duration.millis(5000))
+      const error = yield* Effect.flip(Fiber.join(opening))
+      expect(tagOf(error)).toBe('AgentAccessOff')
+      expect(yield* service.agentCommands.active).toEqual([])
+      expect((yield* service.state).sessions).toHaveLength(1)
+    }),
+  )
+
+  it.effect('refuses after a held open when the project choice is switched off and leaves no active command', () =>
+    Effect.gen(function* () {
+      const host = makeHost()
+      const { service, kernel } = yield* setup(host, {
+        useDevices: true,
+        agentAccess: true,
+        projectAgentAccess: { [projectA]: true },
+      })
+      yield* service.setStartBehavior({ delayMs: 5000 })
+      const opening = yield* Effect.forkChild(call(host, kernel, agentInThread('thread-1', projectA), deviceOpen, { deviceId: iosTablet }))
+      yield* TestClock.adjust(Duration.millis(100))
+      expect((yield* service.state).starting).toHaveLength(1)
+      yield* service.saveSettings({ projectAgentAccess: { [projectA]: false } })
+      yield* TestClock.adjust(Duration.millis(5000))
+      const error = yield* Effect.flip(Fiber.join(opening))
+      expect(tagOf(error)).toBe('AgentAccessOff')
+      expect(yield* service.agentCommands.active).toEqual([])
+      expect((yield* service.state).sessions).toHaveLength(1)
+    }),
+  )
+
+  it.effect('opens another booted device while a cold boot is still held', () =>
+    Effect.gen(function* () {
+      const host = makeHost()
+      const { service, kernel } = yield* setup(host, { useDevices: true, agentAccess: true })
+      yield* service.setStartBehavior({ delayMs: 5000 })
+      const opening = yield* Effect.forkChild(call(host, kernel, agentInThread('thread-1', projectA), deviceOpen, { deviceId: iosTablet }))
+      yield* TestClock.adjust(Duration.millis(100))
+      expect((yield* service.state).starting).toHaveLength(1)
+      const second = yield* Effect.forkChild(
+        Effect.race(
+          call(host, kernel, agentInThread('thread-2', projectA), deviceOpen, { deviceId: iosPhone }).pipe(
+            Effect.map(result => ({ _tag: 'opened' as const, result })),
+          ),
+          Effect.sleep(Duration.millis(100)).pipe(Effect.as({ _tag: 'timeout' as const })),
+        ),
+      )
+      yield* TestClock.adjust(Duration.millis(100))
+      const secondResult = yield* Fiber.join(second)
+      expect(secondResult._tag).toBe('opened')
+      if (secondResult._tag === 'opened') {
+        expect(secondResult.result.device.id).toBe('fake-ios-phone')
+      }
+      yield* TestClock.adjust(Duration.millis(5000))
+      const first = yield* Fiber.join(opening)
+      expect(first.device.id).toBe('fake-ios-tablet')
     }),
   )
 

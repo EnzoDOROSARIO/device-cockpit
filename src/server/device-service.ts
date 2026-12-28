@@ -86,6 +86,7 @@ const makeOffTools = (): DeviceToolsShape => {
 const makeOffAgentCommands = (): AgentCommandsShape => {
   const unavailable = Effect.fail(new DeviceOperationFailed({ message: 'The device service is off, so no agent command is available.' }))
   return {
+    active: Effect.succeed([]),
     create: () => unavailable,
     endForThread: () => Effect.succeed([]),
     endForDevice: () => Effect.succeed([]),

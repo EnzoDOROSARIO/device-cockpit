@@ -509,6 +509,7 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
       )
 
     return {
+      active: lock.withPermits(1)(Effect.map(Ref.get(activeRef), entries => entries.map(entry => entry.binding))),
       create,
       endForThread: threadId => lock.withPermits(1)(endBindingsLocked(binding => binding.threadId === threadId)),
       endForDevice: deviceId => lock.withPermits(1)(endBindingsLocked(binding => binding.deviceId === deviceId)),

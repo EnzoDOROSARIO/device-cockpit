@@ -100,7 +100,9 @@ describe('operations', () => {
   it('lists exactly the exposed operations in the plugin manifest capabilities', () => {
     const Manifest = Schema.Struct({ capabilities: Schema.Struct({ operations: Schema.Array(Schema.String) }) })
     const manifest = Schema.decodeUnknownSync(Manifest)(JSON.parse(readFileSync(`${root}notrecode.plugin.json`, 'utf8')))
-    expect(manifest.capabilities.operations.toSorted()).toEqual(deviceCockpitViewExposures.map(exposure => exposure.operation).toSorted())
+    expect(manifest.capabilities.operations.toSorted()).toEqual(
+      [...deviceCockpitViewExposures, ...deviceAgentExposures].map(exposure => exposure.operation).toSorted(),
+    )
   })
 
   it('exposes every device.* operation to agents only, never as a view or a person’s channel', () => {

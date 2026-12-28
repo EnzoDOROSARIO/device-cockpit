@@ -52,6 +52,7 @@ export const makeFakeAgentCommands = (options: { readonly baseDir?: string } = {
       })
 
     return {
+      active: Ref.get(active),
       create: (target: AgentCommandTarget) =>
         Effect.gen(function* () {
           yield* removeWhere(binding => binding.threadId === target.threadId && binding.deviceId === target.deviceId, 'replaced')

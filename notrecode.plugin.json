@@ -25,7 +25,11 @@
       "deviceCockpit.live.input",
       "deviceCockpit.tools.plan",
       "deviceCockpit.tools.install",
-      "deviceCockpit.tools.cancel"
+      "deviceCockpit.tools.cancel",
+      "device.list",
+      "device.open",
+      "device.screenshot",
+      "device.close"
     ],
     "permissions": []
   }

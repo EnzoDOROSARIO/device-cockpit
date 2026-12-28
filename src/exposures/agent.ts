@@ -1,4 +1,10 @@
-import type { Exposure } from '@notrecode/runtime-contracts/exposure'
+import type { Exposure, ToolChannelOmission } from '@notrecode/runtime-contracts/exposure'
+
+const agentToolOmissions: ReadonlyArray<ToolChannelOmission> = [
+  { channel: 'cli', reason: 'Agent device tools are reached through the agent MCP server.' },
+  { channel: 'palette', reason: 'Agent device tools are not palette actions for the person.' },
+  { channel: 'tools', reason: 'Agent device tools are reached through the agent MCP server, not tools.call.' },
+]
 
 export const deviceAgentExposures: ReadonlyArray<Exposure> = [
   {
@@ -7,11 +13,7 @@ export const deviceAgentExposures: ReadonlyArray<Exposure> = [
     title: 'List devices',
     readOnly: true,
     audience: 'agents',
-    omit: [
-      { channel: 'cli', reason: 'Agent device tools are reached through the agent MCP server.' },
-      { channel: 'palette', reason: 'Agent device tools are not palette actions for the person.' },
-      { channel: 'tools', reason: 'Agent device tools are reached through the agent MCP server, not tools.call.' },
-    ],
+    omit: agentToolOmissions,
   },
   {
     _tag: 'Tool',
@@ -20,11 +22,7 @@ export const deviceAgentExposures: ReadonlyArray<Exposure> = [
     readOnly: false,
     destructive: false,
     audience: 'agents',
-    omit: [
-      { channel: 'cli', reason: 'Agent device tools are reached through the agent MCP server.' },
-      { channel: 'palette', reason: 'Agent device tools are not palette actions for the person.' },
-      { channel: 'tools', reason: 'Agent device tools are reached through the agent MCP server, not tools.call.' },
-    ],
+    omit: agentToolOmissions,
   },
   {
     _tag: 'Tool',
@@ -32,11 +30,7 @@ export const deviceAgentExposures: ReadonlyArray<Exposure> = [
     title: 'Screenshot device',
     readOnly: true,
     audience: 'agents',
-    omit: [
-      { channel: 'cli', reason: 'Agent device tools are reached through the agent MCP server.' },
-      { channel: 'palette', reason: 'Agent device tools are not palette actions for the person.' },
-      { channel: 'tools', reason: 'Agent device tools are reached through the agent MCP server, not tools.call.' },
-    ],
+    omit: agentToolOmissions,
   },
   {
     _tag: 'Tool',
@@ -45,10 +39,6 @@ export const deviceAgentExposures: ReadonlyArray<Exposure> = [
     readOnly: false,
     destructive: true,
     audience: 'agents',
-    omit: [
-      { channel: 'cli', reason: 'Agent device tools are reached through the agent MCP server.' },
-      { channel: 'palette', reason: 'Agent device tools are not palette actions for the person.' },
-      { channel: 'tools', reason: 'Agent device tools are reached through the agent MCP server, not tools.call.' },
-    ],
+    omit: agentToolOmissions,
   },
 ]
