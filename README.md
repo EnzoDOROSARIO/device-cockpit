@@ -23,9 +23,17 @@ header, drawn with [Effect UI](https://github.com/Effect-TS/ui) and [YumCSS](htt
   dead key then the base key, while other dead-key combinations are not composed. Two panels can watch the same device;
   closing one leaves the other running. The stream renews before its 60-second lifetime while a held drag keeps its
   finger.
+- **Controls rail and tools**: Home, Back and Recents, rotate, appearance, text size, save screenshot, 3D/flat view and
+  the device menus, plus Duo and Android fold controls. Tools has App, Simulator or Emulator, Accessibility overlay
+  frames, Location, Permissions, Push notification and the iOS event log.
+- **3D view**: a plain WebGL device with the live picture on its screen. Drag the screen to touch it, drag outside or use
+  the wheel to turn the device, and pinch or use the controls to change a Duo hinge. When a picture is not ready yet the
+  flat live layer stays visible; 3D returns by itself when the picture arrives.
+- **Devices settings**: **Use devices**, **Agents can use devices** with per-project choices, outside tool versions and
+  **Auto-show floating preview**, updated when settings change elsewhere. The agent text says plainly that it is not a
+  security lock.
 - **What is not there yet**: Android emulators and phones are only a stand-in and the list says Android support comes
-  later; agent access has a setup step and saves the choice, but agents cannot drive devices yet; the controls rail and
-  settings page are not built in this slice, so there are no Home/Rotate buttons or device settings UI.
+  later; agent access has a setup step and saves the choice, but agents cannot drive devices yet.
 
 ## What you need
 
@@ -77,8 +85,8 @@ in the real entry can switch the fake on. The plugin loads with the default `plu
 ## How to switch it off
 
 The hub can be switched off before **Done** with the **Enable device hub** switch in the setup dialog: turning it off
-also clears agent access, stops sessions, and closes the hub. This slice has no settings page yet, so after setup you
-turn devices off with the page operation:
+also clears agent access, stops sessions, and closes the hub. After setup, turn **Use devices** off in the **Devices**
+section of Settings, or with the page operation:
 
 ```sh
 notre ops run deviceCockpit.settings.save '{"useDevices":false}' --remote-url http://127.0.0.1:<port>
