@@ -5,6 +5,7 @@ import { describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import type { DeviceDetail } from '../../domain/device-detail.ts'
 import { asDeviceId } from '../../domain/device-values.ts'
+import { ThreeDCanvasMount } from './device-3d-mount.ts'
 import { DeviceWorkspace, ReadDeviceDetail, RunAction } from './device-workspace.ts'
 import { DeviceWorkspaceMessage } from './device-workspace-message.ts'
 import type { DeviceWorkspaceProps } from './device-workspace-types.ts'
@@ -34,10 +35,24 @@ const detailOf = (platform: 'ios' | 'android', overrides: Partial<DeviceDetail> 
   ...overrides,
 })
 
+const threeDArgs = (props: DeviceWorkspaceProps, detail: DeviceDetail, restoreSeq = 0) => ({
+  deviceName: props.deviceName,
+  platform: props.platform,
+  orientation: detail.orientation ?? 'portrait',
+  restoreSeq,
+  pictureSource: null,
+  pictureRef: null,
+  control: null,
+})
+
 const loaded = (props: DeviceWorkspaceProps, detail: DeviceDetail) =>
   Effect.gen(function* () {
     const s = yield* HtmlScene.make(DeviceWorkspace, props)
     s.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail }))
+    if (props.platform === 'ios' && props.deviceName.endsWith('iPhone Duo')) {
+      s.expectMount(ThreeDCanvasMount(threeDArgs(props, detail)))
+    }
+    s.expect(HtmlLocator.role('heading', { level: 1 })).toBeAbsent()
     return s
   })
 
@@ -304,6 +319,81 @@ describe('DeviceWorkspace scene', () => {
         .toExist()
         .expect(HtmlLocator.role('button', { name: 'Unfold device' }))
         .toHaveAttribute('aria-pressed', 'true')
+    }),
+  )
+
+  it.effect('switches between the flat screen and the 3D view and shows each unavailable reason', () =>
+    Effect.gen(function* () {
+      const s = yield* loaded(iosProps, detailOf('ios'))
+      s.expect(HtmlLocator.role('button', { name: '3D view' }))
+        .toHaveAttribute('aria-pressed', 'false')
+        .expect(HtmlLocator.role('button', { name: 'Flat view' }))
+        .toHaveAttribute('aria-pressed', 'true')
+        .expect(HtmlLocator.role('button', { name: 'Restore 3D view' }))
+        .toBeAbsent()
+        .click(HtmlLocator.role('button', { name: '3D view' }))
+        .expect(HtmlLocator.role('button', { name: '3D view' }))
+        .toHaveAttribute('aria-pressed', 'true')
+        .expect(HtmlLocator.role('button', { name: 'Flat view' }))
+        .toHaveAttribute('aria-pressed', 'false')
+        .expect(
+          HtmlLocator.role('application', {
+            name: 'Interactive 3D device. Drag the screen to interact. Drag outside it or swipe with two fingers to turn.',
+          }),
+        )
+        .toExist()
+        .expect(HtmlLocator.role('button', { name: 'Restore 3D view' }))
+        .toExist()
+        .expectMount(ThreeDCanvasMount(threeDArgs(iosProps, detailOf('ios'))))
+        .click(HtmlLocator.role('button', { name: 'Flat view' }))
+        .expect(HtmlLocator.role('img', { name: 'Fake iPhone 17 screen' }))
+        .toExist()
+        .expect(HtmlLocator.role('button', { name: 'Restore 3D view' }))
+        .toBeAbsent()
+
+      const noH264 = yield* loaded({ ...iosProps, streamH264: false }, detailOf('ios'))
+      noH264
+        .expect(HtmlLocator.role('button', { name: '3D view' }))
+        .toBeDisabled()
+        .expect(HtmlLocator.role('group', { name: '3D requires the H.264 stream' }))
+        .toExist()
+
+      const noWebgl = yield* loaded({ ...iosProps, webglAvailable: false }, detailOf('ios'))
+      noWebgl
+        .expect(HtmlLocator.role('button', { name: '3D view' }))
+        .toBeDisabled()
+        .expect(HtmlLocator.role('group', { name: '3D is unavailable on this browser' }))
+        .toExist()
+
+      const overlay = yield* loaded(iosProps, detailOf('ios'))
+      overlay
+        .click(HtmlLocator.role('button', { name: '3D view' }))
+        .expectMount(ThreeDCanvasMount(threeDArgs(iosProps, detailOf('ios'))))
+        .click(HtmlLocator.role('button', { name: 'Device tools' }))
+        .click(HtmlLocator.role('switch', { name: 'Overlay element frames' }))
+        .expect(HtmlLocator.role('img', { name: 'Fake iPhone 17 screen' }))
+        .toExist()
+        .expect(HtmlLocator.role('group', { name: 'Turn off accessibility frames to use 3D' }))
+        .toExist()
+        .expect(HtmlLocator.role('button', { name: '3D view' }))
+        .toBeDisabled()
+    }),
+  )
+
+  it.effect('opens the Duo in 3D with its named canvas and shows the restore control', () =>
+    Effect.gen(function* () {
+      const duoProps: DeviceWorkspaceProps = { ...iosProps, deviceId: asDeviceId('fake-ios-duo'), deviceName: 'Fake iPhone Duo' }
+      const s = yield* loaded(duoProps, detailOf('ios', { deviceId: asDeviceId('fake-ios-duo'), fold: { shape: 'open', stance: 'laptop', posture: null } }))
+      s.expect(HtmlLocator.role('button', { name: '3D view' }))
+        .toHaveAttribute('aria-pressed', 'true')
+        .expect(
+          HtmlLocator.role('application', {
+            name: 'Interactive 3D iPhone Duo. Drag the screen to interact. Drag outside it or swipe with two fingers to turn. Pinch over the device to open or close its hinge.',
+          }),
+        )
+        .toExist()
+        .expect(HtmlLocator.role('button', { name: 'Restore 3D view' }))
+        .toExist()
     }),
   )
 })

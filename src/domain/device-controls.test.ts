@@ -35,6 +35,9 @@ describe('device controls rules', () => {
       'tools',
       'screenshot',
       'more',
+      '|',
+      'view3d',
+      'flat',
     ])
     expect(railEntries('android').map(entry => (entry.kind === 'divider' ? '|' : entry.id))).toEqual([
       'home',
@@ -47,6 +50,9 @@ describe('device controls rules', () => {
       'tools',
       'screenshot',
       'more',
+      '|',
+      'view3d',
+      'flat',
     ])
   })
 

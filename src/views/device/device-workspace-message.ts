@@ -54,5 +54,10 @@ export const DeviceWorkspaceMessage = UiSchema.TaggedEnum({
   PoweredOff: {},
   FailedPowerOff: { message: Schema.String },
   OverlayToggledNoop: {},
+  SelectedViewMode: { mode: Schema.Literals(['flat', '3d']) },
+  Restored3DView: {},
+  ThreeDContextLost: {},
+  ThreeDHinge: { shape: Schema.Literals(['closed', 'open']) },
+  ThreeDPoint: { action: Schema.Literals(['begin', 'move', 'end']), x: Schema.Finite, y: Schema.Finite },
 })
 export type DeviceWorkspaceMessage = typeof DeviceWorkspaceMessage.Type

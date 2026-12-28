@@ -2,7 +2,7 @@ import { permissionSupportedOn } from './device-actions.ts'
 import type { DeviceDetail } from './device-detail.ts'
 import type { Appearance, DeviceOrientation, DevicePlatform, FoldPosture, FoldShape, FoldStance, PermissionName, TextSize } from './device-values.ts'
 
-export type RailControlId = 'home' | 'back' | 'recents' | 'rotate' | 'appearance' | 'textSize' | 'tools' | 'screenshot' | 'more'
+export type RailControlId = 'home' | 'back' | 'recents' | 'rotate' | 'appearance' | 'textSize' | 'tools' | 'screenshot' | 'more' | 'view3d' | 'flat'
 
 export type RailEntry = { readonly kind: 'control'; readonly id: RailControlId } | { readonly kind: 'divider' }
 
@@ -11,7 +11,19 @@ const divider: RailEntry = { kind: 'divider' }
 
 export const railEntries = (platform: DevicePlatform): ReadonlyArray<RailEntry> =>
   platform === 'ios'
-    ? [control('home'), control('rotate'), divider, control('appearance'), control('textSize'), control('tools'), control('screenshot'), control('more')]
+    ? [
+        control('home'),
+        control('rotate'),
+        divider,
+        control('appearance'),
+        control('textSize'),
+        control('tools'),
+        control('screenshot'),
+        control('more'),
+        divider,
+        control('view3d'),
+        control('flat'),
+      ]
     : [
         control('home'),
         control('back'),
@@ -23,6 +35,9 @@ export const railEntries = (platform: DevicePlatform): ReadonlyArray<RailEntry> 
         control('tools'),
         control('screenshot'),
         control('more'),
+        divider,
+        control('view3d'),
+        control('flat'),
       ]
 
 export const nextIosOrientation = (current: DeviceOrientation | null): DeviceOrientation => {

@@ -280,4 +280,60 @@ describe('DeviceWorkspace story', () => {
       expect(off.current.pending).toEqual([])
     }),
   )
+
+  it.effect('switches to 3D, resets the pose and orientation, and falls back to flat on a lost WebGL context', () =>
+    Effect.gen(function* () {
+      const sent: Array<unknown> = []
+      const story = yield* started({
+        onSendInput: event => {
+          sent.push(event)
+        },
+      })
+      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf({ orientation: 'landscape_left' }) }))
+      expect(story.model.viewMode).toBe('flat')
+      story.send(DeviceWorkspaceMessage.SelectedViewMode({ mode: '3d' }))
+      expect(story.model.viewMode).toBe('3d')
+      story.send(DeviceWorkspaceMessage.Restored3DView())
+      expect(story.model.restoreSeq).toBe(1)
+      expect(sent).toEqual([{ _tag: 'rotate' }, { _tag: 'rotate' }, { _tag: 'rotate' }])
+
+      story.send(DeviceWorkspaceMessage.ToggledOverlay())
+      expect(story.model.overlayOn).toBe(true)
+      expect(story.model.viewMode).toBe('flat')
+      story.send(DeviceWorkspaceMessage.SelectedViewMode({ mode: '3d' }))
+      expect(story.model.viewMode).toBe('flat')
+      story.send(DeviceWorkspaceMessage.ToggledOverlay())
+
+      story.send(DeviceWorkspaceMessage.SelectedViewMode({ mode: '3d' }))
+      expect(story.model.viewMode).toBe('3d')
+      story.send(DeviceWorkspaceMessage.ThreeDContextLost())
+      expect(story.model.webglLost).toBe(true)
+      expect(story.model.viewMode).toBe('flat')
+      story.send(DeviceWorkspaceMessage.SelectedViewMode({ mode: '3d' }))
+      expect(story.model.viewMode).toBe('flat')
+    }),
+  )
+
+  it.effect('opens the Duo in 3D by default, ignores hinge changes elsewhere, and queues 3D touches through the same input path', () =>
+    Effect.gen(function* () {
+      const duo = yield* Story.make(DeviceWorkspace, { ...props, deviceName: 'Fake iPhone Duo' })
+      duo.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf({ orientation: 'portrait' }) }))
+      expect(duo.model.viewMode).toBe('3d')
+      const hinge = { _tag: 'setDuoFoldShape', shape: 'closed' } as const
+      duo.send(DeviceWorkspaceMessage.ThreeDHinge({ shape: 'closed' }))
+      duo.expectExact(RunAction.make({ threadId: 'thread-1', deviceId, action: hinge }))
+      duo.resolve(
+        RunAction,
+        DeviceWorkspaceMessage.CompletedAction({ action: hinge, detail: detailOf({ fold: { shape: 'closed', stance: 'laptop', posture: null } }) }),
+      )
+
+      const other = yield* started({ viewerId: 'viewer-1' })
+      other.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      other.send(DeviceWorkspaceMessage.ThreeDHinge({ shape: 'open' }))
+      expect(other.current.pending).toEqual([])
+      other.send(DeviceWorkspaceMessage.ThreeDPoint({ action: 'begin', x: 0.25, y: 0.75 }))
+      other.expectExact(SendLiveInput.make({ viewerId: 'viewer-1', batchSeq: 1, events: [{ _tag: 'pointer', action: 'begin', x: 0.25, y: 0.75 }] }))
+      other.resolve(SendLiveInput, DeviceWorkspaceMessage.InputCompleted({ batchSeq: 1 }))
+    }),
+  )
 })

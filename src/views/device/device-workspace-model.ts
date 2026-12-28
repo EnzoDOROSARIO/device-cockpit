@@ -44,10 +44,13 @@ export const DeviceWorkspaceModel = Schema.Struct({
   inputQueue: Schema.Array(LiveInputEvent),
   inputSending: Schema.Boolean,
   inputBatchSeq: Schema.Finite,
+  viewMode: Schema.Literals(['flat', '3d']),
+  restoreSeq: Schema.Finite,
+  webglLost: Schema.Boolean,
 })
 export type DeviceWorkspaceModel = typeof DeviceWorkspaceModel.Type
 
-export const initialDeviceWorkspaceModel = (): DeviceWorkspaceModel => ({
+export const initialDeviceWorkspaceModel = (viewMode: 'flat' | '3d' = 'flat'): DeviceWorkspaceModel => ({
   detail: null,
   detailReading: true,
   detailFailed: null,
@@ -79,6 +82,9 @@ export const initialDeviceWorkspaceModel = (): DeviceWorkspaceModel => ({
   inputQueue: [],
   inputSending: false,
   inputBatchSeq: 0,
+  viewMode,
+  restoreSeq: 0,
+  webglLost: false,
 })
 
 export const visibleOf = (props: DeviceWorkspaceProps): boolean => props.visible !== false

@@ -432,6 +432,30 @@
           "test": "shows the iOS rail in order with its menus and the Tools panel sections and labels"
         }
       ]
+    },
+    {
+      "id": "device-3d-view",
+      "title": "The plain WebGL 3D device view and its rail switch",
+      "summary": "A transparent WebGL canvas over the workspace draws the device body with the per-platform proportions and fixed back colours, textures the live canvas on its screen, maps drags on the screen to normalized touch input, orbits outside the screen within sixty degrees and springs back, drives the Duo hinge with pinch, and switches between the flat and 3D views with the exact unavailable reasons.",
+      "surfaces": ["web"],
+      "operations": ["deviceCockpit.action.run", "deviceCockpit.live.input"],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/domain/device-3d.test.ts",
+          "test": "decides the 3D switch, its exact reasons and the default for the Duo"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/device-workspace.story.test.ts",
+          "test": "switches to 3D, resets the pose and orientation, and falls back to flat on a lost WebGL context"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-workspace.scene.test.ts",
+          "test": "switches between the flat screen and the 3D view and shows each unavailable reason"
+        }
+      ]
     }
   ]
 }

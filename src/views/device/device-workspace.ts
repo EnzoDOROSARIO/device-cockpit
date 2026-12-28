@@ -1,4 +1,4 @@
-import { Command, Component, Subscription } from '@effect/ui'
+import { Command, Component, Mount, Subscription } from '@effect/ui'
 import { Html } from '@effect/ui/html'
 import { KernelClient } from '@notrecode/web-plugin/client'
 import { explainError } from '@notrecode/web-plugin/errors'
@@ -13,9 +13,11 @@ import { deviceCockpitLiveInput } from '../../contracts/operations/live-input.ts
 import { deviceCockpitScreenshot } from '../../contracts/operations/screenshot.ts'
 import { deviceCockpitClose } from '../../contracts/operations/sessions.ts'
 import { deviceCockpitPluginId } from '../../domain/device-cockpit-identity.ts'
-import { locationFixFromInput, locationPresets, screenshotFileName } from '../../domain/device-controls.ts'
+import { flatEnabled, initialViewMode, rotationsToPortrait, threeDEnabled } from '../../domain/device-3d.ts'
+import { isDuoDevice, locationFixFromInput, locationPresets, screenshotFileName } from '../../domain/device-controls.ts'
 import { LiveInputEvent } from '../../domain/device-input.ts'
 import { DeviceId, asDeviceId } from '../../domain/device-values.ts'
+import { ThreeDCanvasMount } from './device-3d-mount.ts'
 import { SaveScreenshot } from './device-screenshot-download.ts'
 import { DeviceWorkspaceMessage } from './device-workspace-message.ts'
 import { DeviceWorkspaceModel, canAct, initialDeviceWorkspaceModel, inputConnectedOf, streamingOf, visibleOf } from './device-workspace-model.ts'
@@ -204,7 +206,7 @@ const DeviceWorkspaceDef = Html.component({
 
 export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
   init: $ =>
-    $.set(initialDeviceWorkspaceModel()).run(
+    $.set(initialDeviceWorkspaceModel(initialViewMode($.props.deviceName, isDuoDevice($.props.deviceName)))).run(
       ReadDeviceDetail.make({
         threadId: $.props.threadId,
         deviceId: asDeviceId($.props.deviceId),
@@ -268,7 +270,12 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
     ToggledTools: $ => $.evolve({ toolsOpen: !$.model.toolsOpen, openMenu: 'none' }),
     ToggledOverlay: $ => {
       const overlayOn = !$.model.overlayOn
-      return $.evolve({ overlayOn, overlayReading: overlayOn, accessibility: null })
+      return $.evolve({
+        overlayOn,
+        overlayReading: overlayOn,
+        accessibility: null,
+        viewMode: overlayOn && $.model.viewMode === '3d' ? 'flat' : $.model.viewMode,
+      })
     },
     AccessibilityRead: ($, { snapshot }) => ($.model.overlayOn && visibleOf($.props) ? $.evolve({ accessibility: snapshot, overlayReading: false }) : $.model),
     AccessibilityFailed: $ => $.evolve({ overlayReading: false }),
@@ -476,11 +483,121 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
     },
     FailedPowerOff: ($, { message }) => $.evolve({ powerOffPending: false, workspaceError: message }),
     OverlayToggledNoop: $ => $.model,
+    SelectedViewMode: ($, { mode }) => {
+      const availability = {
+        streaming: streamingOf($.props),
+        hasH264: $.props.streamH264 !== false,
+        webglAvailable: $.props.webglAvailable !== false && !$.model.webglLost,
+        accessibilityOverlay: $.model.overlayOn,
+      }
+      if (mode === '3d' && !threeDEnabled(availability)) {
+        return $.model
+      }
+      if (mode === 'flat' && !flatEnabled(availability)) {
+        return $.model
+      }
+      return $.evolve({ viewMode: mode, openMenu: 'none' })
+    },
+    Restored3DView: $ => {
+      const nextSeq = $.model.restoreSeq + 1
+      const orientation = $.model.detail?.orientation ?? null
+      if ($.props.platform === 'android' && orientation !== null && orientation !== 'portrait' && canAct($.model, $.props)) {
+        return $.evolve({ restoreSeq: nextSeq, pendingAction: 'setOrientation', actionError: null, foldError: null }).run(
+          actionFor($.props.threadId, asDeviceId($.props.deviceId), { _tag: 'setOrientation', value: 'portrait' }),
+        )
+      }
+      if ($.props.platform === 'ios' && orientation !== null) {
+        const count = rotationsToPortrait(orientation)
+        if (count > 0) {
+          if ($.props.control !== undefined) {
+            const control = $.props.control
+            if (control !== null) {
+              for (let index = 0; index < count; index += 1) {
+                control.rotate()
+              }
+            }
+            return $.evolve({ restoreSeq: nextSeq })
+          }
+          if ($.props.onSendInput !== undefined) {
+            for (let index = 0; index < count; index += 1) {
+              $.props.onSendInput({ _tag: 'rotate' })
+            }
+            return $.evolve({ restoreSeq: nextSeq })
+          }
+          const viewerId = $.props.viewerId ?? null
+          if (viewerId !== null && viewerId !== '') {
+            const events = Array.from({ length: count }, () => ({ _tag: 'rotate' as const }))
+            const queue = [...$.model.inputQueue, ...events]
+            if ($.model.inputSending) {
+              return $.evolve({ restoreSeq: nextSeq, inputQueue: queue })
+            }
+            const batch = queue.slice(0, 64)
+            const batchSeq = $.model.inputBatchSeq + 1
+            return $.evolve({ restoreSeq: nextSeq, inputQueue: queue.slice(batch.length), inputSending: true, inputBatchSeq: batchSeq }).run(
+              SendLiveInput.make({ viewerId, batchSeq, events: batch }),
+            )
+          }
+        }
+      }
+      return $.evolve({ restoreSeq: nextSeq })
+    },
+    ThreeDContextLost: $ => $.evolve({ webglLost: true, viewMode: 'flat' }),
+    ThreeDHinge: ($, { shape }) => {
+      if (!isDuoDevice($.props.deviceName) || !canAct($.model, $.props)) {
+        return $.model
+      }
+      const action = { _tag: 'setDuoFoldShape', shape } as const
+      return $.evolve({ pendingAction: action._tag, actionError: null, foldError: null, openMenu: 'none' }).run(
+        actionFor($.props.threadId, asDeviceId($.props.deviceId), action),
+      )
+    },
+    ThreeDPoint: ($, { action, x, y }) => {
+      const event = { _tag: 'pointer', action, x, y } as const
+      if ($.props.control === null) {
+        return $.model
+      }
+      if ($.props.control !== undefined) {
+        $.props.control.sendTouch([event])
+        return $.model
+      }
+      if ($.props.onSendInput !== undefined) {
+        $.props.onSendInput(event)
+        return $.model
+      }
+      if (!inputConnectedOf($.props) || !visibleOf($.props)) {
+        return $.model
+      }
+      const viewerId = $.props.viewerId ?? null
+      if (viewerId === null || viewerId === '') {
+        return $.model
+      }
+      const queue = [...$.model.inputQueue, event]
+      if ($.model.inputSending) {
+        return $.evolve({ inputQueue: queue })
+      }
+      const batch = queue.slice(0, 64)
+      const batchSeq = $.model.inputBatchSeq + 1
+      return $.evolve({ inputQueue: queue.slice(batch.length), inputSending: true, inputBatchSeq: batchSeq }).run(
+        SendLiveInput.make({ viewerId, batchSeq, events: batch }),
+      )
+    },
   },
   view: (h, model) => {
     const props = h.props
     const detail = model.detail
-    const orientation = detail?.orientation ?? null
+    const orientation = props.pictureSource?.orientation ?? props.pictureRef?.current?.orientation ?? detail?.orientation ?? null
+    const availability = {
+      streaming: streamingOf(props),
+      hasH264: props.streamH264 !== false,
+      webglAvailable: props.webglAvailable !== false && !model.webglLost,
+      accessibilityOverlay: model.overlayOn,
+    }
+    const show3d = model.viewMode === '3d' && threeDEnabled(availability)
+    const duo = isDuoDevice(props.deviceName)
+    const threeDLabel = duo
+      ? 'Interactive 3D iPhone Duo. Drag the screen to interact. Drag outside it or swipe with two fingers to turn. Pinch over the device to open or close its hinge.'
+      : 'Interactive 3D device. Drag the screen to interact. Drag outside it or swipe with two fingers to turn.'
+    const pictureRef = props.pictureRef ?? null
     return h.div
       .class(styles.workspace)
       .attr('data-device-workspace', '')
@@ -490,12 +607,40 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         model.workspaceError !== null && h.div.class(styles.errorStrip).attr('role', 'alert').children(model.workspaceError),
         h.div.class(styles.main).children(
           h.div.class(styles.screenHost).children(
-            DeviceScreenStandIn(h, {
-              deviceName: props.deviceName,
-              platform: props.platform,
-              orientation,
-              overlay: AccessibilityOverlayView(h, model.accessibility),
-            }),
+            show3d
+              ? h.div.class(styles.threeDStage).children(
+                  h.canvas
+                    .attr('role', 'application')
+                    .attr('aria-label', threeDLabel)
+                    .attr('tabindex', '0')
+                    .class(styles.threeDCanvas)
+                    .onMount(
+                      ThreeDCanvasMount({
+                        deviceName: props.deviceName,
+                        platform: props.platform,
+                        orientation: orientation ?? 'portrait',
+                        restoreSeq: model.restoreSeq,
+                        pictureSource: props.pictureSource ?? null,
+                        pictureRef,
+                        control: props.control ?? null,
+                      }).pipe(
+                        Mount.map(event =>
+                          event._tag === 'ContextLost'
+                            ? DeviceWorkspaceMessage.ThreeDContextLost()
+                            : event._tag === 'Hinge'
+                              ? DeviceWorkspaceMessage.ThreeDHinge({ shape: event.shape })
+                              : DeviceWorkspaceMessage.ThreeDPoint({ action: event.action, x: event.x, y: event.y }),
+                        ),
+                      ),
+                    ),
+                  h.div.class(styles.threeDShadow).attr('aria-hidden', 'true'),
+                )
+              : DeviceScreenStandIn(h, {
+                  deviceName: props.deviceName,
+                  platform: props.platform,
+                  orientation,
+                  overlay: AccessibilityOverlayView(h, model.accessibility),
+                }),
             DeviceRailView(h, { model, props, detail }),
             DeviceFoldControlsView(h, { model, props, detail }),
           ),

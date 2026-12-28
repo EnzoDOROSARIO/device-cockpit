@@ -10,7 +10,7 @@ export interface DeviceInputControl {
   readonly reconnect: () => void
 }
 
-const InputControlSchema = Schema.declare(
+export const InputControlSchema = Schema.declare(
   (value: unknown): value is DeviceInputControl | null =>
     value === null ||
     (typeof value === 'object' &&
@@ -29,6 +29,31 @@ export interface PictureSource {
   readonly stream: 'h264' | 'jpeg'
   readonly orientation: DeviceOrientation
 }
+
+export interface PictureRef {
+  current: PictureSource | null
+}
+
+const orientations = new Set<string>(['portrait', 'landscape_left', 'portrait_upside_down', 'landscape_right'])
+
+const isPictureSource = (value: unknown): value is PictureSource =>
+  typeof value === 'object' &&
+  value !== null &&
+  'canvas' in value &&
+  typeof value.canvas === 'object' &&
+  value.canvas !== null &&
+  'stream' in value &&
+  (value.stream === 'h264' || value.stream === 'jpeg') &&
+  'orientation' in value &&
+  typeof value.orientation === 'string' &&
+  orientations.has(value.orientation)
+
+export const PictureSourceSchema = Schema.declare(isPictureSource)
+
+export const PictureRefSchema = Schema.declare(
+  (value: unknown): value is PictureRef =>
+    typeof value === 'object' && value !== null && 'current' in value && (value.current === null || isPictureSource(value.current)),
+)
 export interface DeviceWorkspaceCallbacks {
   readonly onSendInput?: (event: LiveInputEvent) => void
   readonly onFloat?: () => void
@@ -49,6 +74,8 @@ export const DeviceWorkspacePropsSchema = Schema.Struct({
   accessibilityAvailable: Schema.optionalKey(Schema.Boolean),
   viewerId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   control: Schema.optionalKey(InputControlSchema),
+  pictureSource: Schema.optionalKey(Schema.NullOr(PictureSourceSchema)),
+  pictureRef: Schema.optionalKey(Schema.NullOr(PictureRefSchema)),
   onSendInput: Schema.optionalKey(FunctionSchema<(event: LiveInputEvent) => void>()),
   onFloat: Schema.optionalKey(FunctionSchema<() => void>()),
   onClosePanel: Schema.optionalKey(FunctionSchema<() => void>()),

@@ -1,6 +1,7 @@
 import type { View } from '@effect/ui'
 import type { Html } from '@effect/ui/html'
 import { classes } from '@notrecode/web-plugin/design'
+import { flatEnabled, threeDEnabled, threeDUnavailableReason } from '../../domain/device-3d.ts'
 import type { DeviceDetail } from '../../domain/device-detail.ts'
 import type { AccessibilitySnapshot, DeviceEventLogEntry } from '../../domain/device-info.ts'
 import {
@@ -224,6 +225,40 @@ export const DeviceRailView = (
   )
 
   const showRotateDivider = true
+  const availability = {
+    streaming,
+    hasH264: props.streamH264 !== false,
+    webglAvailable: props.webglAvailable !== false && !model.webglLost,
+    accessibilityOverlay: model.overlayOn,
+  }
+  const reason = threeDUnavailableReason(availability)
+  const can3d = threeDEnabled(availability)
+  const canFlat = flatEnabled(availability)
+  const threeDButton = RailButton(h, {
+    label: '3D view',
+    tip: reason ?? '3D view',
+    icon: controlIcons.box,
+    pressed: model.viewMode === '3d',
+    disabled: !can3d,
+    onPress: DeviceWorkspaceMessage.SelectedViewMode({ mode: '3d' }),
+    testId: '3d',
+  })
+  const flatButton = RailButton(h, {
+    label: 'Flat view',
+    icon: controlIcons.smartphone,
+    pressed: model.viewMode === 'flat',
+    disabled: !canFlat,
+    onPress: DeviceWorkspaceMessage.SelectedViewMode({ mode: 'flat' }),
+    testId: 'flat',
+  })
+  const restoreButton =
+    model.viewMode === '3d' &&
+    RailButton(h, {
+      label: 'Restore 3D view',
+      icon: controlIcons.maximize,
+      onPress: DeviceWorkspaceMessage.Restored3DView(),
+      testId: 'restore',
+    })
 
   return h.aside
     .attr('aria-label', 'Device controls')
@@ -260,6 +295,12 @@ export const DeviceRailView = (
         toolsButton,
         screenshotButton,
         moreButton,
+        h.div.class(styles.railDivider).attr('aria-hidden', 'true'),
+        reason !== null && !can3d
+          ? h.span.attr('role', 'group').attr('aria-label', reason).attr('title', reason).attr('tabindex', '0').class(styles.railWrap).children(threeDButton)
+          : threeDButton,
+        flatButton,
+        restoreButton,
       ),
     )
 }
