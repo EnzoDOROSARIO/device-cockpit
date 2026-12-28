@@ -490,6 +490,45 @@
           "test": "keeps the agent and project switches disabled while devices are off and after devices come back on"
         }
       ]
+    },
+    {
+      "id": "agent-commands",
+      "title": "The bound agent-device command, its daemon, guide and agent instructions",
+      "summary": "Starts and stops agent-device's daemon in our state folder, writes one private launcher per thread and device that adds bound flags, lets informational calls through, refuses managed commands and checks the loopback daemon, removes commands on close or archive and prunes leftovers, verifies the iOS helper checksum, and adds the guide and the instructions document only when the thread's project allows agents.",
+      "surfaces": ["server"],
+      "operations": [],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/domain/agent-commands.test.ts",
+          "test": "injects the bound device, config and session after the command arguments and before a separator"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/agent-commands.test.ts",
+          "test": "gives the exact bound command, ordered examples, platform note and the plain security note"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/agent-commands.test.ts",
+          "test": "is given only when the thread project allows agents"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/agent-commands.test.ts",
+          "test": "records first when nothing is recorded, matches the recorded checksum and stops a change clearly"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-commands.test.ts",
+          "test": "starts agent-device with our state folders, writes private files and runs the bound command without secrets in argv"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/agent-commands.test.ts",
+          "test": "ends one session, a thread, a device and all twice without harm, closing sessions and stopping the daemon once"
+        }
+      ]
     }
   ]
 }

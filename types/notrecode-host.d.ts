@@ -131,12 +131,13 @@ declare module '@notrecode/kernel/contribution' {
   }
   export const contributeEach: (each: EachContribution) => EachContribution
 
-  /** Typed contribution builders (`contribute` in `contribution.ts`): the `impl` phase this plugin contributes. */
+  /** Typed contribution builders (`contribute` in `contribution.ts`): the `impl` and `finalize` phases this plugin contributes. */
   export const contribute: <I, O, E, K extends Kind>(
     operation: OperationDef<I, O, E, K>,
   ) => {
     readonly impl: (spec: { readonly name: string; readonly run: (input: I) => RunOf<K, O, E | InvokeError, Kernel> }) => Contribution
     readonly observe: (spec: { readonly name: string; readonly tap: (event: ObserveEvent<I, O, E>) => Effect.Effect<void, never, Kernel> }) => Contribution
+    readonly finalize: (spec: { readonly name: string; readonly map: (output: O, input: I) => Effect.Effect<O, unknown, unknown> }) => Contribution
   }
 }
 

@@ -12,6 +12,7 @@ import { deviceCockpitLiveVideo } from './contracts/operations/live-video.ts'
 import { deviceCockpitPluginId } from './domain/device-cockpit-identity.ts'
 import { deviceCockpitViewExposures } from './exposures.ts'
 import { pageHandlerEntries } from './server/handlers/index.ts'
+import { agentInstructionsContribution } from './server/agent-instructions-contribution.ts'
 import { pageContributions } from './server/plugin-contributions.ts'
 import { DeviceService } from './server/device-service.ts'
 import { threadCleanupContributions } from './server/thread-observers.ts'
@@ -42,6 +43,7 @@ export const buildDeviceCockpitPlugin = <E = never, R = never>(options: DeviceCo
         ...pageContributions(pageHandlerEntries(deviceService)),
         ...threadCleanupContributions(deviceService),
         whenLoaded(exposeTools({ name: deviceCockpitPluginId, entries: deviceCockpitViewExposures })),
+        whenLoaded(agentInstructionsContribution(deviceService)),
         contributeHttpStream({
           plugin: deviceCockpitPluginId,
           entries: [
