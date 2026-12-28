@@ -904,7 +904,7 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
             return yield* Effect.fail(new LiveTicketRefused({ reason: 'unknown', message: 'This live video ticket is not valid.' }))
           }
           if (record.claimed) {
-            return yield* Effect.fail(new LiveTicketRefused({ reason: 'ended', message: 'This live video ticket is already in use or has ended.' }))
+            return yield* Effect.fail(new LiveTicketRefused({ reason: 'used', message: 'This live video ticket has already opened a stream.' }))
           }
           if (now >= record.expiresAt) {
             yield* expireViewer(record.viewerId)
@@ -914,17 +914,28 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
           if (!state.sessions.some(session => session.threadId === record.threadId && session.deviceId === record.deviceId)) {
             return yield* Effect.fail(new LiveTicketRefused({ reason: 'not-open', message: 'The device is no longer open in this thread.' }))
           }
-          type ClaimOutcome = { readonly _tag: 'refused' } | { readonly _tag: 'ok'; readonly record: ViewerRecord }
+          type ClaimOutcome =
+            | { readonly _tag: 'refused'; readonly reason: 'ended' | 'used' }
+            | { readonly _tag: 'ok'; readonly record: ViewerRecord }
           const claim = yield* Ref.modify<ReadonlyMap<string, ViewerRecord>, ClaimOutcome>(viewersRef, current => {
             const latest = current.get(record.viewerId)
-            if (latest === undefined || latest.claimed) {
-              return [{ _tag: 'refused' }, current]
+            if (latest === undefined) {
+              return [{ _tag: 'refused', reason: 'ended' }, current]
+            }
+            if (latest.claimed) {
+              return [{ _tag: 'refused', reason: 'used' }, current]
             }
             const claimedRecord: ViewerRecord = { ...latest, claimed: true, connected: true }
             return [{ _tag: 'ok', record: claimedRecord }, new Map(current).set(latest.viewerId, claimedRecord)]
           })
           if (claim._tag === 'refused') {
-            return yield* Effect.fail(new LiveTicketRefused({ reason: 'ended', message: 'This live video ticket is already in use or has ended.' }))
+            return yield* Effect.fail(
+              new LiveTicketRefused(
+                claim.reason === 'used'
+                  ? { reason: 'used', message: 'This live video ticket has already opened a stream.' }
+                  : { reason: 'ended', message: 'This live video ticket has ended.' },
+              ),
+            )
           }
           const claimed = claim.record
           return Stream.callback<Uint8Array>(queue =>
@@ -996,6 +1007,8 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
         }
         const now = yield* Clock.currentTimeMillis
         yield* expireUnusedViewers(now)
+        const state = yield* SubscriptionRef.get(stateRef)
+        const openSessions = new Set(state.sessions.map(session => `${session.threadId}|${session.deviceId}`))
         type InputOutcome =
           | { readonly _tag: 'failed'; readonly error: LiveInputRefused }
           | { readonly _tag: 'accepted'; readonly record: ViewerRecord; readonly events: ReadonlyArray<LiveInputEvent> }
@@ -1006,6 +1019,15 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
               {
                 _tag: 'failed',
                 error: new LiveInputRefused({ reason: 'unknown-viewer', message: 'No live viewer matches this viewerId.' }),
+              },
+              viewers,
+            ]
+          }
+          if (!openSessions.has(`${record.threadId}|${record.deviceId}`)) {
+            return [
+              {
+                _tag: 'failed',
+                error: new LiveInputRefused({ reason: 'session-gone', message: 'The device session for this viewer is gone.' }),
               },
               viewers,
             ]

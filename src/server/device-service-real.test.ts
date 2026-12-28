@@ -437,7 +437,7 @@ describe('real DeviceService', () => {
         const streamFiber = yield* Effect.forkChild(Stream.runCollect(service.liveVideo(ticket.ticket)))
         yield* Deferred.await(ios.liveStarted)
         const refused = yield* Effect.flip(Stream.runCollect(service.liveVideo(ticket.ticket)))
-        expect(refused).toMatchObject({ _tag: 'LiveTicketRefused', reason: 'ended' })
+        expect(refused).toMatchObject({ _tag: 'LiveTicketRefused', reason: 'used' })
         yield* TestClock.adjust(Duration.millis(LIVE_STREAM_MAX_MS))
         const bytes = yield* Fiber.join(streamFiber)
         const frames = collectFrames(bytes)
@@ -1370,6 +1370,54 @@ echo ok > node_modules/expo-device-hub/dist/server/cli.mjs
         const ticket = yield* service.liveTicket({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), media: 'h264' })
         const bytes = yield* Stream.runCollect(service.liveVideo(ticket.ticket))
         expect(collectFrames(bytes).at(-1)).toMatchObject({ _tag: 'end', reason: 'stream-failed' })
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('publishes no state while starting a device where it is neither starting nor open', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-start-states-'))
+        const path = yield* Path.Path
+        const deviceId = asDeviceId('ios-1')
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1', 'iPhone', false)])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* service.refresh
+        const seen = yield* Ref.make<ReadonlyArray<{ readonly starting: number; readonly sessions: number }>>([])
+        const initialSeen = yield* Deferred.make<void>()
+        const watcher = yield* Effect.forkChild(
+          service.watchState.pipe(
+            Stream.mapEffect(state =>
+              Ref.update(seen, list => [...list, { starting: state.starting.length, sessions: state.sessions.length }]).pipe(
+                Effect.tap(() => Deferred.succeed(initialSeen, undefined).pipe(Effect.ignore)),
+                Effect.as(state),
+              ),
+            ),
+            Stream.takeUntil(state => state.sessions.some(session => session.deviceId === deviceId)),
+            Stream.runDrain,
+          ),
+        )
+        yield* Deferred.await(initialSeen)
+        yield* service.open({ threadId: 'thread-1', deviceId, platform: 'ios', openedBy: 'person' })
+        yield* Fiber.join(watcher)
+        const observed = yield* Ref.get(seen)
+        expect(observed.length).toBeGreaterThan(1)
+        expect(observed.slice(1).every(entry => entry.starting > 0 || entry.sessions > 0)).toBe(true)
         yield* service.stop
       }),
       Path.layer,
