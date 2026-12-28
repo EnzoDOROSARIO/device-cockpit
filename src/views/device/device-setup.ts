@@ -1,7 +1,7 @@
 import { Command, Component, Subscription, UiSchema } from '@effect/ui'
 import { Html, HtmlSubscription } from '@effect/ui/html'
 import { KernelClient } from '@notrecode/web-plugin/client'
-import { Effect, Schema, Stream } from 'effect'
+import { Duration, Effect, Schema, Stream } from 'effect'
 import { deviceCockpitPluginId } from '../../domain/device-cockpit-identity.ts'
 import type { DeviceCockpitSettingsPatch } from '../../domain/device-settings.ts'
 import { DeviceCockpitState, initialDeviceCockpitState } from '../../domain/device-state.ts'
@@ -31,6 +31,7 @@ import {
 } from '../queries/device-setup.ts'
 import { answeredWith, failedWith, latestValueOf, readingAnswer, RemoteAnswer } from '../queries/remote-answer.ts'
 import { DeviceToolFailureRecord, DeviceSetupMessage, SetupRetrySave, SetupSaveIntent } from './device-setup-message.ts'
+import { DEVICE_RECONNECT_DELAY_MS } from './device-reconnect.ts'
 import { DeviceSetupView } from './device-setup-view.ts'
 
 export const DeviceSetupEvents = UiSchema.TaggedEnum({})
@@ -61,6 +62,7 @@ export const DeviceSetupModel = Schema.Struct({
   stateWatchEpoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   stateWatchError: Schema.NullOr(Schema.String),
   stateKnown: Schema.Boolean,
+  stateReconnecting: Schema.Boolean,
   dismissed: Schema.Boolean,
 })
 export type DeviceSetupModel = typeof DeviceSetupModel.Type
@@ -85,6 +87,7 @@ const initialModel: DeviceSetupModel = {
   stateWatchEpoch: 0,
   stateWatchError: null,
   stateKnown: false,
+  stateReconnecting: false,
   dismissed: false,
 }
 
@@ -216,6 +219,15 @@ export class RefreshSetupState extends Command.Service<RefreshSetupState>()(`${d
   )
 }
 
+export class WaitBeforeStateReconnect extends Command.Service<WaitBeforeStateReconnect>()(`${deviceCockpitPluginId}/WaitBeforeSetupStateReconnect`, {
+  args: {},
+  success: DeviceSetupMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.succeed(() => Effect.sleep(Duration.millis(DEVICE_RECONNECT_DELAY_MS)).pipe(Effect.as(DeviceSetupMessage.StateReconnectWatch()))),
+  )
+}
+
 const planEntry = (plan: DeviceToolPlan | null, tool: DeviceToolName) => plan?.tools.find(entry => entry.name === tool)
 
 const hubInstalled = (model: DeviceSetupModel): boolean => toolInstalled('hub', model.state, planEntry(latestValueOf(model.plan), 'hub'))
@@ -324,17 +336,30 @@ export const DeviceSetupDialogNoDeps = DeviceSetupDef.make({
       if (state.revision < $.model.state.revision) {
         return $.evolve({})
       }
-      const next: DeviceSetupModel = { ...$.model, state, stateKnown: true, stateWatchError: null }
+      const next: DeviceSetupModel = { ...$.model, state, stateKnown: true, stateReconnecting: false, stateWatchError: null }
       const settings = latestValueOf(next.settings)
       const needed = settings !== null && setupIsNeeded(settings, state)
       const shown: DeviceSetupModel = needed && next.hidden && !next.dismissed ? { ...next, hidden: false, step: 0 } : next
       const auto = withAutoRefresh(shown)
       return auto.refresh ? $.set(auto.model).run(RefreshSetupState.make()) : $.set(auto.model)
     },
-    StateStreamFailed: ($, { message }) => $.evolve({ stateWatchError: message }),
+    StateStreamFailed: ($, { message }) => {
+      if (!$.model.hidden || $.model.stateReconnecting) {
+        return $.evolve({ stateWatchError: message })
+      }
+      return $.evolve({ stateWatchError: message, stateReconnecting: true }).run(WaitBeforeStateReconnect.make())
+    },
+    StateReconnectWatch: $ => $.evolve({ stateWatchEpoch: $.model.stateWatchEpoch + 1, stateReconnecting: false }),
     PressedRetrySettings: $ => $.evolve({ settings: readingAnswer($.model.settings) }).run(ReadSetupSettings.make()),
     PressedRetryPlan: $ => $.evolve({ plan: readingAnswer($.model.plan) }).run(ReadSetupPlan.make()),
-    PressedRetryStateWatch: $ => $.evolve({ state: initialDeviceCockpitState(), stateWatchError: null, stateWatchEpoch: $.model.stateWatchEpoch + 1 }),
+    PressedRetryStateWatch: $ =>
+      $.evolve({
+        state: initialDeviceCockpitState(),
+        stateKnown: false,
+        stateReconnecting: false,
+        stateWatchError: null,
+        stateWatchEpoch: $.model.stateWatchEpoch + 1,
+      }),
     PressedClose: $ => (isBusy($.model) ? $.evolve({}) : $.evolve({ hidden: true, dismissed: true })),
     PressedToggleHub: $ => {
       if (isBusy($.model)) {
@@ -441,7 +466,15 @@ export const DeviceSetupDialogNoDeps = DeviceSetupDef.make({
       if (state.revision < $.model.state.revision) {
         return $.evolve({ refreshing: false, refreshError: null })
       }
-      const base: DeviceSetupModel = { ...$.model, state, stateKnown: true, refreshing: false, refreshError: null, stateWatchError: null }
+      const base: DeviceSetupModel = {
+        ...$.model,
+        state,
+        stateKnown: true,
+        stateReconnecting: false,
+        refreshing: false,
+        refreshError: null,
+        stateWatchError: null,
+      }
       const settings = latestValueOf(base.settings)
       const needed = settings !== null && setupIsNeeded(settings, state)
       return $.set(needed && base.hidden && !base.dismissed ? { ...base, hidden: false, step: 0 } : base)
@@ -502,7 +535,15 @@ export const DeviceSetupDialogNoDeps = DeviceSetupDef.make({
 
 export const DeviceSetupDialog = DeviceSetupDialogNoDeps.pipe(
   Component.provide(
-    [ReadSetupSettings.layer, ReadSetupPlan.layer, SaveSetupSettings.layer, InstallSetupTool.layer, CancelSetupTool.layer, RefreshSetupState.layer],
+    [
+      ReadSetupSettings.layer,
+      ReadSetupPlan.layer,
+      SaveSetupSettings.layer,
+      InstallSetupTool.layer,
+      CancelSetupTool.layer,
+      RefreshSetupState.layer,
+      WaitBeforeStateReconnect.layer,
+    ],
     { local: true },
   ),
 )

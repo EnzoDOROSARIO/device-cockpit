@@ -7,7 +7,16 @@ import { initialDeviceCockpitState } from '../../domain/device-state.ts'
 import type { DeviceToolPlan } from '../../domain/device-tools.ts'
 import { missingDeviceToolProgresses } from '../../domain/device-tools.ts'
 import { asDeviceId } from '../../domain/device-values.ts'
-import { DeviceSetupDialog, CancelSetupTool, InstallSetupTool, ReadSetupPlan, ReadSetupSettings, RefreshSetupState, SaveSetupSettings } from './device-setup.ts'
+import {
+  CancelSetupTool,
+  DeviceSetupDialog,
+  InstallSetupTool,
+  ReadSetupPlan,
+  ReadSetupSettings,
+  RefreshSetupState,
+  SaveSetupSettings,
+  WaitBeforeStateReconnect,
+} from './device-setup.ts'
 import { DeviceSetup } from './device-setup-slot.ts'
 import { DeviceSetupMessage } from './device-setup-message.ts'
 
@@ -204,14 +213,54 @@ describe('DeviceSetup story', () => {
       expect(s.model.state.revision).toBe(5)
       s.subscription('device-setup-state', DeviceSetupMessage.StateStreamFailed({ message: 'The connection dropped.' }))
       expect(s.model.stateWatchError).toBe('The connection dropped.')
+      expect(s.model.stateKnown).toBe(true)
+      expect(s.pending).toEqual([])
       s.send(DeviceSetupMessage.PressedRetryStateWatch())
-      expect(s.model).toMatchObject({ stateWatchError: null, stateWatchEpoch: 1, state: { revision: 0 } })
+      expect(s.model).toMatchObject({ stateWatchError: null, stateKnown: false, stateWatchEpoch: 1, state: { revision: 0 } })
       expect(s.subscriptions.filter(name => name.startsWith('device-setup-state'))).toEqual(['device-setup-state-1'])
       s.subscription(
         'device-setup-state-1',
         DeviceSetupMessage.ReceivedState({ state: { ...initialDeviceCockpitState(), revision: 3, service: { state: 'idle', detail: null } } }),
       )
       expect(s.model.state.revision).toBe(3)
+    }),
+  )
+
+  it.effect('restarts a hidden state watch after a failure and opens setup when the hub later goes missing', () =>
+    Effect.gen(function* () {
+      const complete = { ...defaultDeviceCockpitSettings, useDevices: true, onboardingCompleted: true }
+      const installed = {
+        ...initialDeviceCockpitState(),
+        service: { state: 'ready' as const, detail: null },
+        tools: { ...missingDeviceToolProgresses, hub: { _tag: 'installed' as const } },
+      }
+      const s = yield* Story.make(DeviceSetupDialog, props)
+      s.resolve(ReadSetupSettings, DeviceSetupMessage.SucceededReadSettings({ settings: complete }))
+        .resolve(ReadSetupPlan, DeviceSetupMessage.SucceededReadPlan({ plan }))
+        .subscription('device-setup-state', DeviceSetupMessage.ReceivedState({ state: installed }))
+      expect(s.model.hidden).toBe(true)
+      expect(s.model.stateKnown).toBe(true)
+
+      s.subscription('device-setup-state', DeviceSetupMessage.StateStreamFailed({ message: 'The state stream dropped.' })).expectExact(
+        WaitBeforeStateReconnect.make(),
+      )
+      expect(s.model.hidden).toBe(true)
+      s.resolve(WaitBeforeStateReconnect, DeviceSetupMessage.StateReconnectWatch())
+      expect(s.model.stateWatchEpoch).toBe(1)
+      expect(s.subscriptions).toContain('device-setup-state-1')
+
+      s.subscription(
+        'device-setup-state-1',
+        DeviceSetupMessage.ReceivedState({
+          state: {
+            ...installed,
+            revision: 3,
+            tools: { ...missingDeviceToolProgresses, hub: { _tag: 'missing' } },
+          },
+        }),
+      )
+      expect(s.model.hidden).toBe(false)
+      expect(s.model.step).toBe(0)
     }),
   )
 

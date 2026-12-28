@@ -89,6 +89,31 @@ describe('3D device rules', () => {
     expect(screenGeometry(phone, 'portrait', undefined).width).toBeCloseTo(defaultPortrait.width, 6)
   })
 
+  it('keeps the picture turn when the canvas is landscape or the picture is wider than tall', () => {
+    const phone = deviceBodySpec('ios', 'Fake iPhone 17')
+    const portraitPhone = screenGeometry(phone, 'portrait', screenAspectFromSize(300, 650))
+    expect(portraitPhone.height).toBeCloseTo(2.2, 6)
+    expect(portraitPhone.width).toBeCloseTo(2.2 * (300 / 650), 6)
+    expect(portraitPhone.width / portraitPhone.height).toBeCloseTo(300 / 650, 6)
+
+    const landscapePhone = screenGeometry(phone, 'landscape_left', screenAspectFromSize(300, 650))
+    expect(landscapePhone.width).toBeCloseTo(2.2, 6)
+    expect(landscapePhone.height).toBeCloseTo(2.2 * (300 / 650), 6)
+    expect(landscapePhone.width / landscapePhone.height).toBeCloseTo(650 / 300, 6)
+
+    const wide = screenAspectFromSize(1600, 1000)
+    expect(wide).toBeCloseTo(1.6, 6)
+    const widePortrait = screenGeometry(phone, 'portrait', wide)
+    expect(widePortrait.width).toBeCloseTo(2.2, 6)
+    expect(widePortrait.height).toBeCloseTo(2.2 / 1.6, 6)
+    expect(widePortrait.width / widePortrait.height).toBeCloseTo(1.6, 6)
+
+    const wideLandscape = screenGeometry(phone, 'landscape_right', wide)
+    expect(wideLandscape.height).toBeCloseTo(2.2, 6)
+    expect(wideLandscape.width).toBeCloseTo(2.2 * 0.625, 6)
+    expect(wideLandscape.width / wideLandscape.height).toBeCloseTo(0.625, 6)
+  })
+
   it('keeps raycast taps aligned with the picture-sized screen geometry', () => {
     const phone = deviceBodySpec('ios', 'Fake iPhone 17')
     const geometry = screenGeometry(phone, 'portrait', screenAspectFromSize(2000, 2100))

@@ -30,6 +30,7 @@ export const DeviceSetupMessage = UiSchema.TaggedEnum({
   FailedReadPlan: { failure: DeviceSetupUnreadable },
   ReceivedState: { state: DeviceCockpitState },
   StateStreamFailed: { message: Schema.String },
+  StateReconnectWatch: {},
   PressedRetrySettings: {},
   PressedRetryPlan: {},
   PressedRetryStateWatch: {},

@@ -403,6 +403,22 @@ describe('DeviceWorkspace story', () => {
     }),
   )
 
+  it.effect('updates only detail retry visibility from DetailVisibilityRead and never the panel visibility', () =>
+    Effect.gen(function* () {
+      const story = yield* started()
+      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.FailedReadDetail({ message: 'The detail failed.' }))
+      expect(story.model.visible).toBe(true)
+      story.subscription(Subscription.keyOf('detail-visibility', true), DeviceWorkspaceMessage.DetailVisibilityRead({ visible: false }))
+      expect(story.model.visible).toBe(true)
+      expect(story.model.wasVisible).toBe(false)
+      expect(story.model.retryRequested).toBe(false)
+      story.subscription(Subscription.keyOf('detail-visibility', true), DeviceWorkspaceMessage.DetailVisibilityRead({ visible: true }))
+      expect(story.model.visible).toBe(true)
+      expect(story.model.wasVisible).toBe(true)
+      expect(story.model.retryRequested).toBe(true)
+    }),
+  )
+
   it.effect('reads the detail again when a hidden panel becomes visible and when Tools opens without a detail', () =>
     Effect.gen(function* () {
       const hidden = yield* started({ visible: false })
@@ -411,7 +427,7 @@ describe('DeviceWorkspace story', () => {
       expect(hidden.subscriptions).toContain(Subscription.keyOf('detail-visibility', false))
       hidden.props({ ...props, visible: true })
       expect(hidden.subscriptions).toContain(Subscription.keyOf('detail-visibility', true))
-      hidden.subscription(Subscription.keyOf('detail-visibility', true), DeviceWorkspaceMessage.VisibilityRead({ visible: true }))
+      hidden.subscription(Subscription.keyOf('detail-visibility', true), DeviceWorkspaceMessage.DetailVisibilityRead({ visible: true }))
       expect(hidden.subscriptions).toContain(Subscription.keyOf('detail-retry'))
       hidden.subscription(Subscription.keyOf('detail-retry'), DeviceWorkspaceMessage.RequestedRetryDetail())
       hidden.expectExact(ReadDeviceDetail.make({ threadId: 'thread-1', deviceId }))
@@ -421,9 +437,9 @@ describe('DeviceWorkspace story', () => {
       const toggled = yield* started()
       toggled.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.FailedReadDetail({ message: 'The detail failed.' }))
       toggled.props({ ...props, visible: false })
-      toggled.subscription(Subscription.keyOf('detail-visibility', false), DeviceWorkspaceMessage.VisibilityRead({ visible: false }))
+      toggled.subscription(Subscription.keyOf('detail-visibility', false), DeviceWorkspaceMessage.DetailVisibilityRead({ visible: false }))
       toggled.props({ ...props, visible: true })
-      toggled.subscription(Subscription.keyOf('detail-visibility', true), DeviceWorkspaceMessage.VisibilityRead({ visible: true }))
+      toggled.subscription(Subscription.keyOf('detail-visibility', true), DeviceWorkspaceMessage.DetailVisibilityRead({ visible: true }))
       toggled.subscription(Subscription.keyOf('detail-retry'), DeviceWorkspaceMessage.RequestedRetryDetail())
       toggled.expectExact(ReadDeviceDetail.make({ threadId: 'thread-1', deviceId }))
       toggled.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))

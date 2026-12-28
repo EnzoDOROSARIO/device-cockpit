@@ -151,6 +151,7 @@ describe('shared live keyboard input', () => {
     expect(calls.at(-1)).toEqual({ kind: 'windowBlur' })
 
     detach()
+    expect(calls.at(-1)).toEqual({ kind: 'blur' })
     expect(elementTarget.count('keydown')).toBe(0)
     expect(elementTarget.count('paste')).toBe(0)
     expect(windowTarget.count('blur')).toBe(0)

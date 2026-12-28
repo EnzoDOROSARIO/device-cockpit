@@ -16,10 +16,17 @@ const pluginDirectory = `${root}src/`
 const EFFECT_MODULES = /^(?:effect(?:\/.+)?|@effect\/platform-node\/NodeSocket)$/u
 
 const HOST_MODULE_STAND_INS: Readonly<Record<string, string>> = {
+  '@notrecode/kernel/contribution': `${root}test/notrecode-host/kernel-contribution.ts`,
   '@notrecode/kernel/invocation': `${root}test/notrecode-host/invocation.ts`,
   '@notrecode/kernel/operation': `${root}test/notrecode-host/kernel-operation.ts`,
+  '@notrecode/kernel/plugin': `${root}test/notrecode-host/kernel-plugin.ts`,
+  '@notrecode/kernel/when-loaded': `${root}test/notrecode-host/kernel-when-loaded.ts`,
   '@notrecode/storage': `${root}test/notrecode-host/storage.ts`,
+  '@notrecode/runtime-contracts/exposure': `${root}test/notrecode-host/runtime-contracts-exposure.ts`,
+  '@notrecode/runtime-contracts/http-streams': `${root}test/notrecode-host/runtime-contracts-http-streams.ts`,
   '@notrecode/runtime-contracts/services': `${root}test/notrecode-host/services.ts`,
+  '@notrecode/runtime-contracts/ui': `${root}test/notrecode-host/runtime-contracts-ui.ts`,
+  '@notrecode/runtime-contracts/ui-host': `${root}test/notrecode-host/runtime-contracts-ui-host.ts`,
   '@notrecode/web-plugin': `${root}test/notrecode-host/web-plugin.ts`,
   '@notrecode/web-plugin/button-classes': `${root}test/notrecode-host/web-plugin-button-classes.ts`,
   '@notrecode/web-plugin/client': `${root}test/notrecode-host/web-plugin-client.ts`,

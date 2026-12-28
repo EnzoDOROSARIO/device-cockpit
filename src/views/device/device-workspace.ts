@@ -13,7 +13,7 @@ import { deviceCockpitForegroundWatch } from '../../contracts/operations/foregro
 import { deviceCockpitScreenshot } from '../../contracts/operations/screenshot.ts'
 import { deviceCockpitClose } from '../../contracts/operations/sessions.ts'
 import { deviceCockpitPluginId } from '../../domain/device-cockpit-identity.ts'
-import { flatEnabled, initialViewMode, rotationsToPortrait, threeDEnabled } from '../../domain/device-3d.ts'
+import { flatEnabled, initialViewMode, rotationsToPortrait, threeDEnabled, threeDUnavailableReason } from '../../domain/device-3d.ts'
 import { isDuoDevice, locationFixFromInput, locationPresets, screenshotFileName } from '../../domain/device-controls.ts'
 import { DeviceId, asDeviceId } from '../../domain/device-values.ts'
 import type { DeviceOrientation } from '../../domain/device-values.ts'
@@ -56,10 +56,16 @@ const liveBridgeFor = (props: Pick<DeviceWorkspaceProps, 'threadId' | 'deviceId'
     pictureSource: null,
     setControl(control) {
       bridge.control = control
+      if (control !== null && liveBridges.get(key) !== bridge) {
+        liveBridges.set(key, bridge)
+      }
       release()
     },
     setPictureSource(source) {
       bridge.pictureSource = source
+      if (source !== null && liveBridges.get(key) !== bridge) {
+        liveBridges.set(key, bridge)
+      }
       release()
     },
   }
@@ -317,7 +323,9 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         model.eventLogOpen &&
         Subscription.make('event-log', [threadId, props.deviceId] as const, ([thread, device]) => eventLogSubscription(thread, asDeviceId(device))),
       model.detailFailed !== null &&
-        Subscription.make('detail-visibility', [visible] as const, ([isVisible]) => Stream.make(DeviceWorkspaceMessage.VisibilityRead({ visible: isVisible }))),
+        Subscription.make('detail-visibility', [visible] as const, ([isVisible]) =>
+          Stream.make(DeviceWorkspaceMessage.DetailVisibilityRead({ visible: isVisible })),
+        ),
       model.retryRequested && visible && Subscription.make('detail-retry', Stream.make(DeviceWorkspaceMessage.RequestedRetryDetail())),
       model.openMenu !== 'none' && HtmlSubscription.onDocument('keydown', ({ key }) => (key === 'Escape' ? DeviceWorkspaceMessage.ClosedMenu() : undefined)),
     ]
@@ -353,6 +361,15 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
         return $.evolve({ visible: nextVisible, wasVisible: current, retryRequested: true })
       }
       return $.evolve({ visible: nextVisible, wasVisible: current })
+    },
+    DetailVisibilityRead: ($, { visible }) => {
+      if (visible === $.model.wasVisible) {
+        return $.model
+      }
+      if (visible && $.model.detailFailed !== null && $.model.detail === null) {
+        return $.evolve({ wasVisible: true, retryRequested: true })
+      }
+      return $.evolve({ wasVisible: visible })
     },
     RequestedAction: ($, { action }) => {
       if (!canAct($.model, $.props)) {
@@ -631,7 +648,7 @@ export const DeviceWorkspaceNoDeps = DeviceWorkspaceDef.make({
     const control = controlOf(model, props)
     const orientation = orientationOf(model, props)
     const availability = availabilityOf(model, props)
-    const show3d = model.viewMode === '3d' && threeDEnabled(availability) && model.live.hasPicture && model.live.phase !== 'error'
+    const show3d = model.viewMode === '3d' && threeDUnavailableReason(availability) === null && model.live.hasPicture && model.live.phase !== 'error'
     const visible = availability.visible
     const duo = isDuoDevice(props.deviceName)
     const threeDLabel = duo

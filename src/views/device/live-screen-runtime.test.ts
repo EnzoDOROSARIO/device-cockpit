@@ -1041,6 +1041,26 @@ describe('live screen runtime: input batching, keyboard and paste', () => {
     ])
   })
 
+  it('releases a held key once when the input control blur runs before dispose', async () => {
+    const harness = setup({ withCallbacks: true })
+    await startStream(harness)
+    await presentH264(harness)
+    const control = harness.controls.at(-1)
+    if (control === null || control === undefined) {
+      throw new Error('Expected the input control')
+    }
+    harness.runtime.keyDown(keyInput())
+    harness.scheduler.frame()
+    await settle()
+    control.blur()
+    harness.scheduler.frame()
+    await settle()
+    await harness.runtime.dispose()
+    await settle()
+    const up = harness.rpc.sentBatches.flatMap(batch => batch.events).filter(event => event._tag === 'key' && event.action === 'up')
+    expect(up).toHaveLength(1)
+  })
+
   it('releases pressed pointer and keys immediately on blur and dispose, and ignores input when screen input is unavailable', async () => {
     const harness = setup()
     await startStream(harness)

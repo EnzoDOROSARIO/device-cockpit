@@ -15,6 +15,7 @@ export const DeviceWorkspaceMessage = UiSchema.TaggedEnum({
   FailedReadDetail: { message: Schema.String },
   RequestedRetryDetail: {},
   VisibilityRead: { visible: Schema.Boolean },
+  DetailVisibilityRead: { visible: Schema.Boolean },
   RequestedAction: { action: DeviceAction },
   CompletedAction: { action: DeviceAction, detail: DeviceDetail },
   FailedAction: { action: DeviceAction, message: Schema.String },

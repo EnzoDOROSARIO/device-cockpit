@@ -82,5 +82,13 @@ export const attachLiveKeyboardInput = (element: HTMLElement, control: LiveKeybo
   )
   element.addEventListener('blur', () => control.blur(), { signal })
   view?.addEventListener('blur', () => control.windowBlur(), { signal })
-  return () => listeners.abort()
+  let detached = false
+  return () => {
+    if (detached) {
+      return
+    }
+    detached = true
+    control.blur()
+    listeners.abort()
+  }
 }

@@ -417,6 +417,33 @@ describe('DeviceWorkspace scene', () => {
     }),
   )
 
+  it.effect('keeps the 3D canvas through a reconnect that still has a picture while the rail keeps its streaming rule', () =>
+    Effect.gen(function* () {
+      const s = yield* loaded(iosProps, detailOf('ios'))
+      s.childEmit(LiveScreen, 'live-screen', LiveScreenEvents.Changed({ state: streamingState() }))
+        .click(HtmlLocator.role('button', { name: '3D view' }))
+        .expectMount(ThreeDCanvasMount(threeDArgs(iosProps, detailOf('ios'))))
+      s.childEmit(LiveScreen, 'live-screen', LiveScreenEvents.Changed({ state: streamingState({ phase: 'connecting', hasPicture: true }) }))
+      s.expect(
+        HtmlLocator.role('application', {
+          name: 'Interactive 3D device. Drag the screen to interact. Drag outside it or swipe with two fingers to turn.',
+        }),
+      )
+        .toExist()
+        .expect(Locator.attr('data-live-hidden'))
+        .toExist()
+        .expect(HtmlLocator.role('button', { name: '3D view' }))
+        .toBeDisabled()
+        .expect(HtmlLocator.role('button', { name: 'Flat view' }))
+        .toBeDisabled()
+      s.childEmit(LiveScreen, 'live-screen', LiveScreenEvents.Changed({ state: streamingState() }))
+      s.expect(HtmlLocator.role('button', { name: '3D view' }))
+        .toExist()
+        .expect(HtmlLocator.role('button', { name: 'Flat view' }))
+        .toBeDisabled(false)
+    }),
+  )
+
   it.effect('opens the Duo in 3D mode but shows the flat live layer until a picture arrives, then shows 3D and returns to flat on an error', () =>
     Effect.gen(function* () {
       const duoProps: DeviceWorkspaceProps = { ...iosProps, deviceId: asDeviceId('fake-ios-duo'), deviceName: 'Fake iPhone Duo' }
@@ -648,6 +675,24 @@ describe('DeviceWorkspace scene', () => {
       const nextPicture = typeof secondProps === 'object' && secondProps !== null && 'onPictureSource' in secondProps ? secondProps.onPictureSource : null
       expect(nextInput).not.toBe(onInputControl)
       expect(nextPicture).not.toBe(onPictureSource)
+
+      onInputControl(testControl())
+      const third = yield* loaded(iosProps, detailOf('ios'))
+      const thirdProps = Scene.children(third.view, LiveScreen)[0]?.props
+      expect(typeof thirdProps === 'object' && thirdProps !== null && 'onInputControl' in thirdProps ? thirdProps.onInputControl : null).toBe(onInputControl)
+      expect(typeof thirdProps === 'object' && thirdProps !== null && 'onPictureSource' in thirdProps ? thirdProps.onPictureSource : null).toBe(onPictureSource)
+
+      onInputControl(null)
+      onPictureSource({ canvas: canvasValue, stream: 'h264', orientation: 'portrait' })
+      const fourth = yield* loaded(iosProps, detailOf('ios'))
+      const fourthProps = Scene.children(fourth.view, LiveScreen)[0]?.props
+      expect(typeof fourthProps === 'object' && fourthProps !== null && 'onInputControl' in fourthProps ? fourthProps.onInputControl : null).toBe(
+        onInputControl,
+      )
+      expect(typeof fourthProps === 'object' && fourthProps !== null && 'onPictureSource' in fourthProps ? fourthProps.onPictureSource : null).toBe(
+        onPictureSource,
+      )
+      onPictureSource(null)
     }),
   )
 })

@@ -1,6 +1,8 @@
 import { Mount } from '@effect/ui'
 import { Effect, Queue, Stream } from 'effect'
 
+export const lastIntersecting = (entries: ReadonlyArray<{ readonly isIntersecting?: boolean }>): boolean => entries.at(-1)?.isIntersecting ?? false
+
 export const workspaceIsVisible = (
   doc: { readonly visibilityState: string },
   box: { readonly width: number; readonly height: number },
@@ -31,8 +33,7 @@ export const WorkspaceVisibilityMount = Mount.makeStream('WorkspaceVisibilityMou
       if (IntersectionObserverCtor !== undefined) {
         const intersectionObserver = new IntersectionObserverCtor(
           entries => {
-            const entry = entries[0]
-            intersecting = entry?.isIntersecting ?? false
+            intersecting = lastIntersecting(entries)
             report()
           },
           { threshold: 0 },
