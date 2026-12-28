@@ -12,6 +12,7 @@ import {
   agentValueFlags,
 } from '../domain/agent-launch.ts'
 import type { DevicePlatform } from '../domain/device-values.ts'
+import { shellQuote } from '../domain/shell-quote.ts'
 
 export interface AgentLauncherSpec {
   readonly nodePath: string
@@ -26,8 +27,6 @@ export interface AgentLauncherSpec {
   readonly refusalPath: string
   readonly bound: ReadonlyArray<AgentBoundArgument>
 }
-
-const shellQuote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`
 
 export const renderAgentShellScript = (nodePath: string, launcherPath: string): string =>
   [
@@ -215,14 +214,21 @@ export const renderAgentLauncherModule = (spec: AgentLauncherSpec): string =>
     `  childEnv.AGENT_DEVICE_NO_UPDATE_NOTIFIER = ${JSON.stringify(agentDeviceNoUpdateNotifier)}`,
     '  childEnv.NODE_OPTIONS = guardNodeOptions(childEnv.NODE_OPTIONS)',
     "  const child = spawn(NODE_PATH, [ENTRY_PATH, ...finalArgs], { stdio: 'inherit', env: childEnv })",
-    "  for (const signal of ['SIGINT', 'SIGTERM']) {",
-    '    process.on(signal, () => { try { child.kill(signal) } catch {} })',
+    "  const onSigint = () => { try { child.kill('SIGINT') } catch {} }",
+    "  const onSigterm = () => { try { child.kill('SIGTERM') } catch {} }",
+    "  process.on('SIGINT', onSigint)",
+    "  process.on('SIGTERM', onSigterm)",
+    '  const removeHandlers = () => {',
+    "    process.removeListener('SIGINT', onSigint)",
+    "    process.removeListener('SIGTERM', onSigterm)",
     '  }',
     "  child.on('error', (error) => {",
+    '    removeHandlers()',
     '    process.stderr.write(`${error.message}\\n`)',
     '    process.exit(1)',
     '  })',
     "  child.on('exit', (code, signal) => {",
+    '    removeHandlers()',
     '    const refusalAfter = refusalMessage()',
     "    if (refusalAfter !== '') refuse(refusalAfter)",
     '    if (signal) process.kill(process.pid, signal)',

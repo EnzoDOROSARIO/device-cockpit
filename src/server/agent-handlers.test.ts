@@ -5,7 +5,7 @@ import type { KernelShape } from '@notrecode/kernel/kernel-service'
 import type { Invocation } from '@notrecode/kernel/invocation'
 import type { OperationDef } from '@notrecode/kernel/operation'
 import type { WireError } from '@notrecode/kernel/errors'
-import { Duration, Effect, Fiber, Layer, Option, Schema } from 'effect'
+import { Deferred, Duration, Effect, Fiber, Layer, Option, Schema } from 'effect'
 import { TestClock } from 'effect/testing'
 import { Base64 } from 'effect/encoding'
 import { deviceAgentOperations, deviceClose, deviceList, deviceOpen, deviceScreenshot } from '../contracts/device-agent-operations.ts'
@@ -19,6 +19,7 @@ import { agentInvocation } from '../testing/test-invocations.ts'
 import { invokeAs, kernelForEntries } from '../testing/handler-kernel.ts'
 import type { FakeKernelClient } from '../views/testing/fake-kernel-client.ts'
 import { filterDeviceAgentExposuresForCaller } from './device-agent-exposure.ts'
+import type { DeviceServiceShape } from './device-service.ts'
 import { deviceAgentHandlerEntries } from './handlers/index.ts'
 
 const tagOf = (value: unknown): string | undefined =>
@@ -292,6 +293,44 @@ describe('agent device operations', () => {
         { concurrency: 'unbounded' },
       )
       expect([first.guide, second.guide].some(guide => guide.includes('also has this device open'))).toBe(true)
+    }),
+  )
+
+  it.effect('ends a command when the device closes during a slow daemon start', () =>
+    Effect.gen(function* () {
+      const host = makeHost()
+      const { service } = yield* setup(host, { useDevices: true, agentAccess: true })
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const create = service.agentCommands.create
+      const slowService: DeviceServiceShape = {
+        ...service,
+        agentCommands: {
+          ...service.agentCommands,
+          create: target =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(started, undefined)
+              yield* Deferred.await(release)
+              return yield* create(target)
+            }),
+        },
+      }
+      const entries = yield* deviceAgentHandlerEntries(slowService)
+      const hosted = entries.map(entry => ({
+        ...entry,
+        invoke: (input: unknown) => entry.invoke(input).pipe(Effect.provide(host.layer)),
+      }))
+      const kernel = kernelForEntries(hosted)
+      const opening = yield* Effect.forkChild(call(host, kernel, agentInThread('thread-1', projectA), deviceOpen, { deviceId: iosPhone }))
+      yield* Deferred.await(started)
+      expect((yield* service.state).sessions).toHaveLength(1)
+      yield* service.close({ threadId: 'thread-1', deviceId: iosPhone })
+      expect((yield* service.state).sessions).toEqual([])
+      yield* Deferred.succeed(release, undefined)
+      const error = yield* Effect.flip(Fiber.join(opening))
+      expect(tagOf(error)).toBe('DeviceOperationFailed')
+      expect(error).toMatchObject({ message: expect.stringContaining('closed while device_open was preparing it') })
+      expect(yield* slowService.agentCommands.active).toEqual([])
     }),
   )
 

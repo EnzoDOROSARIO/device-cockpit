@@ -102,6 +102,8 @@ const DaemonRegistration = Schema.Struct({
 
 const OwnerRegistration = Schema.Struct({ generationId: Schema.String })
 
+const HealthAnswer = Schema.Struct({ version: Schema.String })
+const decodeHealthAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(HealthAnswer))
 const decodeDaemonRegistration = Schema.decodeUnknownOption(Schema.fromJsonString(DaemonRegistration))
 const decodeOwnerRegistration = Schema.decodeUnknownOption(Schema.fromJsonString(OwnerRegistration))
 
@@ -240,6 +242,26 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
         Effect.map(response => response.status === 200),
         Effect.orElseSucceed(() => false),
       )
+
+    const checkHealthyVersion = (port: number): Effect.Effect<boolean> =>
+      http({ url: `http://127.0.0.1:${port}/health`, method: 'GET', timeoutMs: timeouts.healthMs }).pipe(
+        Effect.map(response => {
+          if (response.status !== 200) {
+            return false
+          }
+          const decoded = decodeHealthAnswer(response.body)
+          return Option.isSome(decoded) && decoded.value.version === agentDeviceVersion
+        }),
+        Effect.orElseSucceed(() => false),
+      )
+
+    const readReusableDaemon: Effect.Effect<DaemonInfo | null> = Effect.gen(function* () {
+      const registration = yield* readDaemonFromDisk
+      if (registration === null || registration.version !== agentDeviceVersion) {
+        return null
+      }
+      return (yield* checkHealthyVersion(registration.httpPort)) ? registration : null
+    })
 
     const requireEntryPath: Effect.Effect<string, DeviceCockpitOperationError> = Effect.gen(function* () {
       const entry = yield* options.agentEntryPath
@@ -448,10 +470,41 @@ export const makeAgentCommands = (host: AgentCommandHost, options: AgentCommands
     const create = (target: AgentCommandTarget): Effect.Effect<AgentCommandBinding, DeviceCockpitOperationError> =>
       lock.withPermits(1)(
         Effect.gen(function* () {
-          yield* host.remove(refusalPath, false)
           const session = yield* Effect.promise(() => agentSessionName(target.threadId, target.deviceId))
           const current = yield* Ref.get(activeRef)
-          const previous = current.filter(entry => entry.binding.threadId === target.threadId && entry.binding.deviceId === target.deviceId)
+          const previous = current.filter(
+            entry => entry.binding.threadId === target.threadId && entry.binding.deviceId === target.deviceId && entry.binding.platform === target.platform,
+          )
+          const existing = previous.length === 1 ? previous[0] : undefined
+          if (existing !== undefined) {
+            const reusable = yield* Effect.gen(function* () {
+              if (yield* host.exists(refusalPath)) {
+                return false
+              }
+              if (!(yield* host.exists(existing.binding.command))) {
+                return false
+              }
+              if (!(yield* host.exists(existing.configPath))) {
+                return false
+              }
+              const launcher = yield* host.readFile(existing.launcherPath)
+              if (launcher === null) {
+                return false
+              }
+              const entry = yield* Effect.result(requireEntryPath)
+              if (entry._tag === 'Failure') {
+                return false
+              }
+              if (!launcher.includes(`const ENTRY_PATH = ${JSON.stringify(entry.success)}`)) {
+                return false
+              }
+              return (yield* readReusableDaemon) !== null
+            })
+            if (reusable) {
+              return existing.binding
+            }
+          }
+          yield* host.remove(refusalPath, false)
           if (previous.length > 0) {
             yield* Ref.set(
               activeRef,

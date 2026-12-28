@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -108,6 +108,42 @@ const readLog = (logPath: string): ReadonlyArray<FakeLogEntry> => {
 
 const commandLogs = (logPath: string): ReadonlyArray<FakeLogEntry> => readLog(logPath).filter(entry => entry.kind === 'command')
 
+const runWithSignal = (
+  command: string,
+  env: Record<string, string>,
+  logPath: string,
+  signal: NodeJS.Signals,
+  expectedCommands: number,
+): Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }> =>
+  new Promise((resolve, reject) => {
+    const child = spawn(command, ['snapshot'], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+    let stderr = ''
+    child.stderr?.on('data', chunk => {
+      stderr += String(chunk)
+    })
+    const poll = setInterval(() => {
+      if (commandLogs(logPath).length >= expectedCommands) {
+        clearInterval(poll)
+        child.kill(signal)
+      }
+    }, 5)
+    const timeout = setTimeout(() => {
+      clearInterval(poll)
+      child.kill('SIGKILL')
+      reject(new Error(`command did not stop after ${signal}: ${stderr}`))
+    }, 5000)
+    child.once('error', error => {
+      clearInterval(poll)
+      clearTimeout(timeout)
+      reject(error)
+    })
+    child.once('exit', (code, exitSignal) => {
+      clearInterval(poll)
+      clearTimeout(timeout)
+      resolve({ code, signal: exitSignal })
+    })
+  })
+
 const modeOf = (path: string): number => statSync(path).mode & 0o777
 
 const scriptEnv = (logPath: string, extra: Record<string, string> = {}): Record<string, string> => ({
@@ -175,6 +211,117 @@ const withDir = <A, E>(body: (dir: string, logPath: string, daemon: FakeDaemon) 
 }
 
 describe('real AgentCommands', () => {
+  it.effect('reuses a healthy existing binding unchanged without closing its session or starting the daemon again', () =>
+    withDir((dir, logPath, daemon) =>
+      Effect.gen(function* () {
+        const options = optionsFor({ dir, logPath, daemon })
+        const commands = yield* makeAgentCommands(makeNodeCommandHost({ env: options.env }), options)
+        const first = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        const marker = join(dirname(first.command), 'marker.txt')
+        writeFileSync(marker, 'keep')
+        const rpcBefore = daemon.calls.filter(call => call.url === '/rpc').length
+        const again = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        expect(again).toEqual(first)
+        expect(existsSync(marker)).toBe(true)
+        expect(readLog(logPath).filter(entry => entry.kind === 'devices')).toHaveLength(1)
+        expect(daemon.calls.filter(call => call.url === '/rpc')).toHaveLength(rpcBefore)
+      }),
+    ),
+  )
+
+  it.effect('replaces a binding when the daemon on disk is dead or has the wrong version', () =>
+    withDir((dir, logPath, daemon) =>
+      Effect.gen(function* () {
+        const options = optionsFor({ dir, logPath, daemon })
+        const commands = yield* makeAgentCommands(makeNodeCommandHost({ env: options.env }), options)
+        const first = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        const marker = join(dirname(first.command), 'marker.txt')
+        const daemonJson = join(dir, 'agent', 'agent-device', 'daemon.json')
+        writeFileSync(marker, 'old')
+        writeFileSync(
+          daemonJson,
+          JSON.stringify({ pid: process.pid, httpPort: daemon.port, port: 0, transport: 'http', token: 'secret-token-123', version: '0.21.0' }),
+        )
+        yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        expect(existsSync(marker)).toBe(false)
+        expect(readLog(logPath).filter(entry => entry.kind === 'devices')).toHaveLength(2)
+
+        writeFileSync(marker, 'old')
+        writeFileSync(daemonJson, JSON.stringify({ pid: 999_999, httpPort: 9, port: 0, transport: 'http', token: 'secret-token-123', version: '0.22.0' }))
+        yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        expect(existsSync(marker)).toBe(false)
+        expect(readLog(logPath).filter(entry => entry.kind === 'devices')).toHaveLength(3)
+      }),
+    ),
+  )
+
+  it.effect('replaces a binding when the refusal file exists, the entry path changed, or its script or config is missing', () =>
+    withDir((dir, logPath, daemon) =>
+      Effect.gen(function* () {
+        const entries = yield* Ref.make(join(dir, 'fake-agent-device.mjs'))
+        const options: AgentCommandsOptions = {
+          ...optionsFor({ dir, logPath, daemon }),
+          agentEntryPath: Effect.map(Ref.get(entries), path => path),
+        }
+        const commands = yield* makeAgentCommands(makeNodeCommandHost({ env: options.env }), options)
+        const first = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        const marker = join(dirname(first.command), 'marker.txt')
+        const refusalPath = join(dir, 'agent', 'ios-helper-refused.txt')
+
+        writeFileSync(marker, 'old')
+        writeFileSync(refusalPath, 'refused')
+        const rpcBefore = daemon.calls.filter(call => call.url === '/rpc').length
+        yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        expect(existsSync(refusalPath)).toBe(false)
+        expect(existsSync(marker)).toBe(false)
+        expect(daemon.calls.filter(call => call.url === '/rpc').length).toBeGreaterThan(rpcBefore)
+
+        const movedEntry = join(dir, 'second-agent-device.mjs')
+        copyFileSync(join(dir, 'fake-agent-device.mjs'), movedEntry)
+        writeFileSync(marker, 'old')
+        yield* Ref.set(entries, movedEntry)
+        const moved = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        expect(existsSync(marker)).toBe(false)
+        const launcher = readFileSync(join(dirname(moved.command), 'agent-device-launcher.mjs'), 'utf8')
+        expect(launcher).toContain(`const ENTRY_PATH = ${JSON.stringify(movedEntry)}`)
+        expect(launcher).not.toContain(`const ENTRY_PATH = ${JSON.stringify(join(dir, 'fake-agent-device.mjs'))}`)
+
+        writeFileSync(marker, 'old')
+        rmSync(first.command)
+        const scriptReplaced = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        expect(existsSync(scriptReplaced.command)).toBe(true)
+        expect(existsSync(marker)).toBe(false)
+
+        writeFileSync(marker, 'old')
+        rmSync(join(dirname(first.command), 'config.json'))
+        const configReplaced = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        expect(existsSync(join(dirname(configReplaced.command), 'config.json'))).toBe(true)
+        expect(existsSync(marker)).toBe(false)
+        expect(readLog(logPath).filter(entry => entry.kind === 'devices')).toHaveLength(1)
+      }),
+    ),
+  )
+
+  it.effect('ends by the forwarded signal instead of success when a running command is interrupted', () =>
+    withDir((dir, logPath, daemon) =>
+      Effect.gen(function* () {
+        const options = optionsFor({ dir, logPath, daemon })
+        const commands = yield* makeAgentCommands(makeNodeCommandHost({ env: options.env }), options)
+        const binding = yield* commands.create({ threadId: 'thread-a', deviceId: asDeviceId('sim-1'), platform: 'ios' })
+        for (const [signal, expectedCommands, code] of [
+          ['SIGTERM', 1, 143],
+          ['SIGINT', 2, 130],
+        ] as const) {
+          const result = yield* Effect.promise(() =>
+            runWithSignal(binding.command, scriptEnv(logPath, { FAKE_AGENT_HANG_MS: '5000' }), logPath, signal, expectedCommands),
+          )
+          expect(result.signal === signal || result.code === code).toBe(true)
+          expect(result.code).not.toBe(0)
+        }
+      }),
+    ),
+  )
+
   it.effect('starts agent-device with our state folders, writes private files and runs the bound command without secrets in argv', () =>
     withDir((dir, logPath, daemon) =>
       Effect.gen(function* () {

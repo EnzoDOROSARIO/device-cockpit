@@ -1,5 +1,6 @@
 import { deviceCockpitPluginName } from './device-cockpit-identity.ts'
 import type { Device, DevicePlatform } from './device-values.ts'
+import { shellQuote } from './shell-quote.ts'
 import { platformLabel } from './device-values.ts'
 
 export interface AgentOpenGuideInput {
@@ -14,7 +15,7 @@ const platformNote = (platform: DevicePlatform): string =>
     : 'On Android, the snapshot helper installs itself on first use.'
 
 export const agentOpenGuide = (input: AgentOpenGuideInput): string => {
-  const command = input.command
+  const command = /^[A-Za-z0-9_./-]+$/u.test(input.command) ? input.command : shellQuote(input.command)
   const label = platformLabel(input.device.platform)
   const lines = [
     `You are driving ${input.device.name} (${input.device.version}) on ${label}. The person is watching this device in the Device panel.`,

@@ -55,6 +55,13 @@ export const makeFakeAgentCommands = (options: { readonly baseDir?: string } = {
       active: Ref.get(active),
       create: (target: AgentCommandTarget) =>
         Effect.gen(function* () {
+          const current = yield* Ref.get(active)
+          const existing = current.find(
+            binding => binding.threadId === target.threadId && binding.deviceId === target.deviceId && binding.platform === target.platform,
+          )
+          if (existing !== undefined) {
+            return existing
+          }
           yield* removeWhere(binding => binding.threadId === target.threadId && binding.deviceId === target.deviceId, 'replaced')
           const index = yield* Ref.updateAndGet(counter, value => value + 1)
           const now = yield* Clock.currentTimeMillis

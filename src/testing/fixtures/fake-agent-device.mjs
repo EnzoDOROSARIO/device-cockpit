@@ -58,6 +58,10 @@ if (args[0] === 'daemon' && args[1] === 'stop') {
 }
 
 record({ kind: 'command' })
+const hangMs = Number(process.env.FAKE_AGENT_HANG_MS ?? '0')
+if (Number.isFinite(hangMs) && hangMs > 0) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, hangMs)
+}
 if (process.env.FAKE_AGENT_PRINT) {
   process.stdout.write(`${JSON.stringify({ argv: args })}\n`)
 }

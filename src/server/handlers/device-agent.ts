@@ -137,6 +137,11 @@ const storeScreenshot = (
     return { uri: artifact.uri, path: joinWorkspacePath(workspace.root, materialized.path) }
   })
 
+const closedWhilePreparing = (): DeviceOperationFailed =>
+  new DeviceOperationFailed({
+    message: 'The device was closed while device_open was preparing it. Call device_open again only if you still need it.',
+  })
+
 const listDevices = (deviceService: DeviceServiceShape, threadId: string) =>
   Effect.gen(function* () {
     const state = yield* deviceService.refresh
@@ -175,22 +180,24 @@ const openDevice = (
           candidate => candidate.threadId === threadId && candidate.deviceId === session.deviceId && candidate.platform === session.platform,
         )
         if (!sessionStillOpen) {
-          return yield* new DeviceOperationFailed({
-            message: 'The device was closed while device_open was preparing it. Call device_open again only if you still need it.',
-          })
+          return yield* closedWhilePreparing()
         }
         const openedDevice =
           afterOpen.devices.find(device => device.platform === session.platform && device.id === session.deviceId) ??
           (chosen.id === session.deviceId ? chosen : { ...chosen, id: session.deviceId, booted: true })
-        const active = yield* deviceService.agentCommands.active
-        const own = active.find(binding => binding.threadId === threadId && binding.deviceId === session.deviceId && binding.platform === session.platform)
-        const binding =
-          own ??
-          (yield* deviceService.agentCommands.create({
-            threadId,
-            deviceId: session.deviceId,
-            platform: session.platform,
-          }))
+        const binding = yield* deviceService.agentCommands.create({
+          threadId,
+          deviceId: session.deviceId,
+          platform: session.platform,
+        })
+        const afterCreate = yield* deviceService.state
+        const sessionStillOpenAfterCreate = afterCreate.sessions.some(
+          candidate => candidate.threadId === threadId && candidate.deviceId === session.deviceId && candidate.platform === session.platform,
+        )
+        if (!sessionStillOpenAfterCreate) {
+          yield* deviceService.agentCommands.endForSession(threadId, session.deviceId).pipe(Effect.ignore)
+          return yield* closedWhilePreparing()
+        }
         const warning = yield* settleAgentClaims({
           deviceService,
           deviceId: session.deviceId,

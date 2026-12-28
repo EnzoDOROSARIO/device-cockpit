@@ -151,6 +151,17 @@ describe('agent guide', () => {
     expect(guide).toContain('free shell on this computer can get around it')
   })
 
+  it('quotes a command path with spaces in the examples and leaves ordinary paths plain', () => {
+    const command = '/tmp/my tools/agent-device'
+    const guide = agentOpenGuide({ device, command })
+    expect(guide).toContain("'/tmp/my tools/agent-device' open <bundle-or-package-id>")
+    expect(guide).not.toContain(`\`${command} open`)
+
+    const plain = agentOpenGuide({ device, command: '/tmp/data/agent-device' })
+    expect(plain).toContain('`/tmp/data/agent-device open <bundle-or-package-id>`')
+    expect(plain).not.toContain("'/tmp/data/agent-device'")
+  })
+
   it('starts with a holder warning when one is given and notes the Android first use', () => {
     const guide = agentOpenGuide({
       device: { ...device, platform: 'android', name: 'Pixel 8', version: 'Android 15', physical: false },
