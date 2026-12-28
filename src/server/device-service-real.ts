@@ -17,7 +17,7 @@ import {
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 import type { AccessibilitySnapshot, DeviceEventLog, DeviceEventLogEntry, DeviceForegroundApp } from '../domain/device-info.ts'
 import { DEVICE_EVENT_LOG_LIMIT } from '../domain/device-info.ts'
-import type { LiveInputAck, LiveInputBatch, LiveViewerInputState } from '../domain/device-input.ts'
+import type { LiveInputAck, LiveInputBatch, LiveInputEvent, LiveViewerInputState } from '../domain/device-input.ts'
 import { applyLiveInputEvents, emptyLiveViewerInputState, releaseLiveViewerInput, viewerBatchIsStale } from '../domain/device-input.ts'
 import type { LiveMedia, LiveTicket } from '../domain/device-live.ts'
 import { LIVE_STREAM_MAX_MS, LIVE_TICKET_TTL_MS, encodeLiveFrame } from '../domain/device-live.ts'
@@ -92,6 +92,8 @@ export const makeUnavailablePlatform = (platform: DevicePlatform): DevicePlatfor
   }
 }
 
+export type ViewerEndReason = 'max-lifetime' | 'device-closed' | 'devices-off' | 'viewer-left' | 'stream-failed'
+
 interface ViewerRecord {
   readonly ticket: string
   readonly viewerId: string
@@ -103,7 +105,7 @@ interface ViewerRecord {
   readonly inputState: LiveViewerInputState
   readonly claimed: boolean
   readonly connected: boolean
-  readonly endSignal: Deferred.Deferred<string>
+  readonly endSignal: Deferred.Deferred<ViewerEndReason>
 }
 
 interface ViewerTombstone {
@@ -195,6 +197,11 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
     const viewerTombstonesRef = yield* Ref.make<ReadonlyMap<string, ViewerTombstone>>(new Map())
     const ticketTombstonesRef = yield* Ref.make<ReadonlyMap<string, TicketTombstone>>(new Map())
     const lifecycleLock = yield* Semaphore.make(1)
+    const watchScope = yield* Scope.make()
+    const generationRef = yield* Ref.make(0)
+    const deviceLocksRef = yield* Ref.make<ReadonlyMap<string, Semaphore.Semaphore>>(new Map())
+    const activeRefreshRef = yield* Ref.make<{ readonly deferred: Deferred.Deferred<DeviceCockpitState, DeviceCockpitOperationError> } | null>(null)
+    const wrongChecksumHandledRef = yield* Ref.make(false)
     const initialRevision = yield* Clock.currentTimeMillis
     const initialTools = yield* Stream.runHead(tools.changes).pipe(
       Effect.orElseSucceed(() => Option.none<DeviceToolProgresses>()),
@@ -229,6 +236,23 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
     const publish = (change: (state: DeviceCockpitState) => DeviceCockpitState) =>
       SubscriptionRef.updateAndGet(stateRef, state => ({ ...change(state), revision: state.revision + 1 }))
 
+    const deviceLock = (platform: DevicePlatform, deviceId: string): Effect.Effect<Semaphore.Semaphore> =>
+      Effect.gen(function* () {
+        const key = `${platform}:${deviceId}`
+        const existing = (yield* Ref.get(deviceLocksRef)).get(key)
+        if (existing !== undefined) {
+          return existing
+        }
+        const created = yield* Semaphore.make(1)
+        return yield* Ref.modify(deviceLocksRef, locks => {
+          const current = locks.get(key)
+          if (current !== undefined) {
+            return [current, locks] as const
+          }
+          return [created, new Map(locks).set(key, created)] as const
+        })
+      })
+
     const pruneTombstones = (now: number) =>
       Effect.gen(function* () {
         yield* Ref.update(viewerTombstonesRef, map => {
@@ -251,13 +275,13 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
         })
       })
 
-    const endViewer = (viewerId: string, reason: string): Effect.Effect<void> =>
+    const removeViewer = (viewerId: string, tombstoneKind: 'ended' | 'expired', notifyEndReason: ViewerEndReason | null): Effect.Effect<void> =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
-        type EndOutcome =
+        type RemoveOutcome =
           | { readonly _tag: 'none' }
-          | { readonly _tag: 'ended'; readonly record: ViewerRecord; readonly released: ReturnType<typeof releaseLiveViewerInput> }
-        const outcome = yield* Ref.modify<ReadonlyMap<string, ViewerRecord>, EndOutcome>(viewersRef, viewers => {
+          | { readonly _tag: 'removed'; readonly record: ViewerRecord; readonly released: ReturnType<typeof releaseLiveViewerInput> }
+        const outcome = yield* Ref.modify<ReadonlyMap<string, ViewerRecord>, RemoveOutcome>(viewersRef, viewers => {
           const record = viewers.get(viewerId)
           if (record === undefined) {
             return [{ _tag: 'none' }, viewers]
@@ -265,15 +289,18 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
           const released = releaseLiveViewerInput(record.inputState)
           const next = new Map(viewers)
           next.delete(viewerId)
-          return [{ _tag: 'ended', record: { ...record, inputState: released.state }, released }, next]
+          return [{ _tag: 'removed', record: { ...record, inputState: released.state }, released }, next]
         })
         if (outcome._tag === 'none') {
           return
         }
-        const kind: 'ended' | 'expired' = reason === 'expired' ? 'expired' : 'ended'
-        yield* Ref.update(viewerTombstonesRef, map => new Map(map).set(viewerId, { kind, at: now }))
-        yield* Ref.update(ticketTombstonesRef, map => new Map(map).set(outcome.record.ticket, { reason: kind, at: now }))
-        yield* Deferred.succeed(outcome.record.endSignal, reason).pipe(Effect.ignore)
+        yield* Ref.update(viewerTombstonesRef, map => new Map(map).set(viewerId, { kind: tombstoneKind, at: now }))
+        yield* Ref.update(ticketTombstonesRef, map =>
+          new Map(map).set(outcome.record.ticket, { reason: tombstoneKind === 'expired' ? 'expired' : 'ended', at: now }),
+        )
+        if (notifyEndReason !== null) {
+          yield* Deferred.succeed(outcome.record.endSignal, notifyEndReason).pipe(Effect.ignore)
+        }
         if (outcome.released.events.length > 0) {
           const platform = platformFor(outcome.record.platform)
           yield* platform.input(outcome.record.deviceId, outcome.released.events).pipe(Effect.ignore)
@@ -281,18 +308,22 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
         yield* pruneTombstones(now)
       })
 
+    const endViewer = (viewerId: string, reason: ViewerEndReason): Effect.Effect<void> => removeViewer(viewerId, 'ended', reason)
+
+    const expireViewer = (viewerId: string): Effect.Effect<void> => removeViewer(viewerId, 'expired', null)
+
     const expireUnusedViewers = (now: number): Effect.Effect<void> =>
       Effect.gen(function* () {
         const viewers = yield* Ref.get(viewersRef)
         for (const record of viewers.values()) {
           if (!record.claimed && now >= record.expiresAt) {
-            yield* endViewer(record.viewerId, 'expired')
+            yield* expireViewer(record.viewerId)
           }
         }
         yield* pruneTombstones(now)
       })
 
-    const endViewersWhere = (predicate: (record: ViewerRecord) => boolean, reason: string): Effect.Effect<void> =>
+    const endViewersWhere = (predicate: (record: ViewerRecord) => boolean, reason: ViewerEndReason): Effect.Effect<void> =>
       Effect.gen(function* () {
         const viewers = yield* Ref.get(viewersRef)
         for (const record of viewers.values()) {
@@ -302,36 +333,46 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
         }
       })
 
-    const endAllViewers = (reason: string) => endViewersWhere(() => true, reason)
-    const endViewersForDevice = (deviceId: DeviceId, reason: string) => endViewersWhere(record => record.deviceId === deviceId, reason)
-    const endViewersForSession = (threadId: string, deviceId: DeviceId, reason: string) =>
+    const endAllViewers = (reason: ViewerEndReason) => endViewersWhere(() => true, reason)
+    const endViewersForDevice = (deviceId: DeviceId, reason: ViewerEndReason) => endViewersWhere(record => record.deviceId === deviceId, reason)
+    const endViewersForSession = (threadId: string, deviceId: DeviceId, reason: ViewerEndReason) =>
       endViewersWhere(record => record.threadId === threadId && record.deviceId === deviceId, reason)
 
-    const fatalStop: Effect.Effect<void> = Effect.gen(function* () {
-      yield* endAllViewers('device-tool-failed')
-      yield* agentCommands.endAll.pipe(Effect.ignore)
-      yield* hub.stop.pipe(Effect.ignore)
-      yield* publish(state => ({
-        ...state,
-        service: {
-          state: 'failed',
-          detail: 'The Android phone helper did not match its checksum, so devices stopped. Check this computer’s network connection and try again.',
-        },
-        platforms: offPlatforms,
-        devices: [],
-        starting: [],
-        sessions: [],
-      }))
-    })
+    const fatalStop: Effect.Effect<void> = Semaphore.withPermit(lifecycleLock)(
+      Effect.gen(function* () {
+        yield* Ref.update(generationRef, value => value + 1)
+        yield* endAllViewers('device-closed')
+        yield* agentCommands.endAll.pipe(Effect.ignore)
+        yield* hub.stop.pipe(Effect.ignore)
+        yield* publish(state => ({
+          ...state,
+          service: {
+            state: 'failed',
+            detail: 'The Android phone helper did not match its checksum, so devices stopped. Check this computer’s network connection and try again.',
+          },
+          platforms: offPlatforms,
+          devices: [],
+          starting: [],
+          sessions: [],
+        }))
+      }),
+    )
 
-    const refresh: Effect.Effect<DeviceCockpitState, DeviceCockpitOperationError> = Effect.gen(function* () {
+    const refreshOnce: Effect.Effect<DeviceCockpitState, DeviceCockpitOperationError> = Effect.gen(function* () {
+      const generation = yield* Ref.get(generationRef)
       const settings = yield* Ref.get(settingsRef)
       if (!settings.useDevices) {
         return yield* Effect.fail(devicesOffError())
       }
       const hubStatus = yield* hub.ensureReady
       if (hubStatus.state === 'failed') {
-        yield* Semaphore.withPermit(lifecycleLock)(publish(state => ({ ...state, service: hubStatus })))
+        yield* Semaphore.withPermit(lifecycleLock)(
+          Effect.gen(function* () {
+            if ((yield* Ref.get(generationRef)) === generation) {
+              yield* publish(state => ({ ...state, service: hubStatus }))
+            }
+          }),
+        )
         return yield* Effect.fail(new DeviceOperationFailed({ message: hubStatus.detail ?? 'The device hub could not start.' }))
       }
       if (hubStatus.state === 'starting' || hubStatus.state === 'installing') {
@@ -345,6 +386,9 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
           const settingsNow = yield* Ref.get(settingsRef)
           if (!settingsNow.useDevices) {
             return yield* Effect.fail(devicesOffError())
+          }
+          if ((yield* Ref.get(generationRef)) !== generation) {
+            return yield* Effect.fail(new DeviceOperationFailed({ message: 'Device support stopped while the device list was loading. Refresh again.' }))
           }
           const before = yield* SubscriptionRef.get(stateRef)
           const iosDevices = iosResult.incomplete ? before.devices.filter(device => device.platform === 'ios') : iosResult.devices
@@ -363,6 +407,44 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
       )
     })
 
+    const refresh: Effect.Effect<DeviceCockpitState, DeviceCockpitOperationError> = Effect.gen(function* () {
+      const deferred: Deferred.Deferred<DeviceCockpitState, DeviceCockpitOperationError> = yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const fresh = yield* Deferred.make<DeviceCockpitState, DeviceCockpitOperationError>()
+          type Claim =
+            | { readonly created: false; readonly deferred: Deferred.Deferred<DeviceCockpitState, DeviceCockpitOperationError> }
+            | { readonly created: true; readonly deferred: Deferred.Deferred<DeviceCockpitState, DeviceCockpitOperationError> }
+          const claim = yield* Ref.modify<{ readonly deferred: Deferred.Deferred<DeviceCockpitState, DeviceCockpitOperationError> } | null, Claim>(
+            activeRefreshRef,
+            current => {
+              if (current !== null) {
+                return [{ created: false, deferred: current.deferred }, current]
+              }
+              return [{ created: true, deferred: fresh }, { deferred: fresh }]
+            },
+          )
+          if (claim.created) {
+            const sharedDeferred = fresh
+            const runner = Effect.gen(function* () {
+              const outcome = yield* Effect.exit(refreshOnce)
+              yield* Ref.update(activeRefreshRef, current => (current !== null && current.deferred === sharedDeferred ? null : current))
+              yield* Deferred.done(sharedDeferred, outcome).pipe(Effect.ignore)
+            }).pipe(
+              Effect.onInterrupt(() =>
+                Effect.gen(function* () {
+                  yield* Ref.update(activeRefreshRef, current => (current !== null && current.deferred === sharedDeferred ? null : current))
+                  yield* Deferred.fail(sharedDeferred, new DeviceOperationFailed({ message: 'Refreshing devices was interrupted.' })).pipe(Effect.ignore)
+                }),
+              ),
+            )
+            yield* Effect.forkIn(runner, watchScope)
+          }
+          return claim.deferred
+        }),
+      )
+      return yield* Deferred.await(deferred)
+    })
+
     const open = (input: OpenServiceRequest & { readonly openedBy: OpenedBy }): Effect.Effect<DeviceSession, DeviceCockpitOperationError> =>
       Effect.gen(function* () {
         const settings = yield* Ref.get(settingsRef)
@@ -370,10 +452,10 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
           return yield* Effect.fail(devicesOffError())
         }
         let listed = yield* SubscriptionRef.get(stateRef)
-        let device = findListedDevice(listed.devices, input.platform, input.deviceId)
-        if (listed.service.state !== 'ready' || device === undefined) {
+        let found = findListedDevice(listed.devices, input.platform, input.deviceId)
+        if (listed.service.state !== 'ready' || found === undefined) {
           listed = yield* refresh
-          device = findListedDevice(listed.devices, input.platform, input.deviceId)
+          found = findListedDevice(listed.devices, input.platform, input.deviceId)
         }
         const platformSupport = listed.platforms[input.platform]
         if (!platformSupport.available) {
@@ -383,92 +465,118 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
             }),
           )
         }
-        if (device === undefined) {
+        if (found === undefined) {
           return yield* Effect.fail(new DeviceNotFound({ message: `Device ${input.deviceId} was not found.` }))
         }
-        const startingEntry = {
-          threadId: input.threadId,
-          deviceId: device.id,
-          platform: device.platform,
-          name: device.name,
-        }
-        const platform = platformFor(device.platform)
-        const startEffect = platform.start({ deviceId: device.id, name: device.name, booted: device.booted })
-        const finishOpen = Effect.gen(function* () {
-          if (!device.booted) {
-            yield* publish(state => ({
-              ...state,
-              starting: [
-                ...state.starting.filter(entry => !(entry.threadId === input.threadId && entry.deviceId === device.id && entry.platform === device.platform)),
-                startingEntry,
-              ],
-            }))
-          }
-          const started = yield* startEffect
-          const openedAs: DeviceId | undefined = started.id !== device.id ? device.id : undefined
-          return yield* Semaphore.withPermit(lifecycleLock)(
-            Effect.gen(function* () {
-              const settingsNow = yield* Ref.get(settingsRef)
-              if (!settingsNow.useDevices) {
-                return yield* Effect.fail(devicesOffError())
-              }
-              const now = yield* Clock.currentTimeMillis
-              const latest = yield* SubscriptionRef.get(stateRef)
-              const existing = latest.sessions.find(
-                session =>
-                  session.threadId === input.threadId &&
-                  session.platform === input.platform &&
-                  (session.deviceId === started.id || (openedAs !== undefined && (session.openedAs === openedAs || session.deviceId === openedAs))),
+        const initialDevice = found
+        const lockKeyId = initialDevice.platform === 'android' && !initialDevice.physical ? initialDevice.name : initialDevice.id
+        const lock = yield* deviceLock(initialDevice.platform, lockKeyId)
+        return yield* Semaphore.withPermit(lock)(
+          Effect.gen(function* () {
+            const settingsAtLock = yield* Ref.get(settingsRef)
+            if (!settingsAtLock.useDevices) {
+              return yield* Effect.fail(devicesOffError())
+            }
+            const generation = yield* Ref.get(generationRef)
+            const latest = yield* SubscriptionRef.get(stateRef)
+            const latestSupport = latest.platforms[input.platform]
+            if (!latestSupport.available) {
+              return yield* Effect.fail(
+                new DevicePlatformUnavailable({
+                  message: `${platformLabel(input.platform)} devices are unavailable: ${latestSupport.reason ?? 'Platform unavailable.'}`,
+                }),
               )
-              const openedAsFinal = openedAs ?? existing?.openedAs
-              const session: DeviceSession = {
-                threadId: input.threadId,
-                deviceId: started.id,
-                platform: input.platform,
-                openedAt: now,
-                openedBy: input.openedBy,
-                ...(openedAsFinal === undefined ? null : { openedAs: openedAsFinal }),
+            }
+            const device = findListedDevice(latest.devices, input.platform, input.deviceId) ?? initialDevice
+            const startingEntry = {
+              threadId: input.threadId,
+              deviceId: device.id,
+              platform: device.platform,
+              name: device.name,
+            }
+            const platform = platformFor(device.platform)
+            const finishOpen = Effect.gen(function* () {
+              if (!device.booted) {
+                yield* publish(state => ({
+                  ...state,
+                  starting: [
+                    ...state.starting.filter(
+                      entry => !(entry.threadId === input.threadId && entry.deviceId === device.id && entry.platform === device.platform),
+                    ),
+                    startingEntry,
+                  ],
+                }))
               }
-              yield* publish(state => ({
-                ...state,
-                devices: [
-                  ...state.devices.filter(
-                    candidate => !(candidate.platform === started.platform && (candidate.id === started.id || candidate.id === device.id)),
-                  ),
-                  started,
-                ],
-                starting: state.starting.filter(
-                  entry => !(entry.threadId === input.threadId && entry.deviceId === device.id && entry.platform === input.platform),
-                ),
-                sessions: [
-                  ...state.sessions.filter(
-                    candidate =>
-                      !(
-                        candidate.threadId === input.threadId &&
-                        candidate.platform === input.platform &&
-                        (candidate.deviceId === started.id ||
-                          (openedAsFinal !== undefined && candidate.openedAs === openedAsFinal) ||
-                          (openedAs !== undefined && candidate.deviceId === openedAs))
+              const started = yield* platform.start({ deviceId: device.id, name: device.name, booted: device.booted })
+              const openedAs: DeviceId | undefined = started.id !== device.id ? device.id : undefined
+              return yield* Semaphore.withPermit(lifecycleLock)(
+                Effect.gen(function* () {
+                  const settingsNow = yield* Ref.get(settingsRef)
+                  if (!settingsNow.useDevices) {
+                    return yield* Effect.fail(devicesOffError())
+                  }
+                  if ((yield* Ref.get(generationRef)) !== generation) {
+                    return yield* Effect.fail(new DeviceOperationFailed({ message: 'Device support stopped before the device could be opened.' }))
+                  }
+                  const now = yield* Clock.currentTimeMillis
+                  const currentState = yield* SubscriptionRef.get(stateRef)
+                  const existing = currentState.sessions.find(
+                    session =>
+                      session.threadId === input.threadId &&
+                      session.platform === input.platform &&
+                      (session.deviceId === started.id || (openedAs !== undefined && (session.openedAs === openedAs || session.deviceId === openedAs))),
+                  )
+                  const openedAsFinal = openedAs ?? existing?.openedAs
+                  const session: DeviceSession = {
+                    threadId: input.threadId,
+                    deviceId: started.id,
+                    platform: input.platform,
+                    openedAt: now,
+                    openedBy: input.openedBy,
+                    ...(openedAsFinal === undefined ? null : { openedAs: openedAsFinal }),
+                  }
+                  yield* publish(state => ({
+                    ...state,
+                    devices: [
+                      ...state.devices.filter(
+                        candidate => !(candidate.platform === started.platform && (candidate.id === started.id || candidate.id === device.id)),
                       ),
-                  ),
-                  session,
-                ],
-              }))
-              return session
-            }),
-          )
-        })
-        if (device.booted) {
-          return yield* finishOpen
-        }
-        return yield* Effect.ensuring(
-          finishOpen,
-          publish(state => ({
-            ...state,
-            starting: state.starting.filter(
-              entry => !(entry.threadId === input.threadId && entry.deviceId === device.id && entry.platform === device.platform),
-            ),
-          })).pipe(Effect.ignore),
+                      started,
+                    ],
+                    starting: state.starting.filter(
+                      entry => !(entry.threadId === input.threadId && entry.deviceId === device.id && entry.platform === input.platform),
+                    ),
+                    sessions: [
+                      ...state.sessions.filter(
+                        candidate =>
+                          !(
+                            candidate.threadId === input.threadId &&
+                            candidate.platform === input.platform &&
+                            (candidate.deviceId === started.id ||
+                              (openedAsFinal !== undefined && candidate.openedAs === openedAsFinal) ||
+                              (openedAs !== undefined && candidate.deviceId === openedAs))
+                          ),
+                      ),
+                      session,
+                    ],
+                  }))
+                  return session
+                }),
+              )
+            })
+            if (device.booted) {
+              return yield* finishOpen
+            }
+            return yield* Effect.ensuring(
+              finishOpen,
+              publish(state => ({
+                ...state,
+                starting: state.starting.filter(
+                  entry => !(entry.threadId === input.threadId && entry.deviceId === device.id && entry.platform === device.platform),
+                ),
+              })).pipe(Effect.ignore),
+            )
+          }),
         )
       })
 
@@ -477,64 +585,99 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
       readonly deviceId?: DeviceId
       readonly shutdown?: boolean
     }): Effect.Effect<{ readonly closedSessions: number; readonly poweredOff: boolean }, DeviceCockpitOperationError> =>
-      Semaphore.withPermit(lifecycleLock)(
-        Effect.gen(function* () {
-          const state = yield* SubscriptionRef.get(stateRef)
-          const matches = state.sessions.filter(
-            session =>
-              session.threadId === input.threadId &&
-              (input.deviceId === undefined || session.deviceId === input.deviceId || session.openedAs === input.deviceId),
+      Effect.gen(function* () {
+        const generation = yield* Ref.get(generationRef)
+        if (input.shutdown !== true) {
+          return yield* Semaphore.withPermit(lifecycleLock)(
+            Effect.gen(function* () {
+              const state = yield* SubscriptionRef.get(stateRef)
+              const matches = state.sessions.filter(
+                session =>
+                  session.threadId === input.threadId &&
+                  (input.deviceId === undefined || session.deviceId === input.deviceId || session.openedAs === input.deviceId),
+              )
+              if (matches.length === 0) {
+                return { closedSessions: 0, poweredOff: false }
+              }
+              for (const session of matches) {
+                yield* endViewersForSession(session.threadId, session.deviceId, 'device-closed')
+                yield* agentCommands.endForSession(session.threadId, session.deviceId).pipe(Effect.ignore)
+              }
+              const keys = new Set(matches.map(session => `${session.threadId}|${session.platform}|${session.deviceId}`))
+              yield* publish(previous => ({
+                ...previous,
+                sessions: previous.sessions.filter(session => !keys.has(`${session.threadId}|${session.platform}|${session.deviceId}`)),
+              }))
+              return { closedSessions: matches.length, poweredOff: false }
+            }),
           )
-          if (matches.length === 0) {
-            if (input.shutdown === true) {
+        }
+        const plan = yield* Semaphore.withPermit(lifecycleLock)(
+          Effect.gen(function* () {
+            const state = yield* SubscriptionRef.get(stateRef)
+            const matches = state.sessions.filter(
+              session =>
+                session.threadId === input.threadId &&
+                (input.deviceId === undefined || session.deviceId === input.deviceId || session.openedAs === input.deviceId),
+            )
+            if (matches.length === 0) {
               return yield* Effect.fail(
                 new DeviceOperationFailed({
                   message: 'Device session lookup failed: no matching session in this thread, so no shutdown was attempted.',
                 }),
               )
             }
-            return { closedSessions: 0, poweredOff: false }
-          }
-          if (input.shutdown !== true) {
-            for (const session of matches) {
-              yield* endViewersForSession(session.threadId, session.deviceId, 'device-closed')
-              yield* agentCommands.endForSession(session.threadId, session.deviceId).pipe(Effect.ignore)
+            const deviceKeys = new Set(matches.map(session => `${session.platform}:${session.deviceId}`))
+            const ending = state.sessions.filter(session => deviceKeys.has(`${session.platform}:${session.deviceId}`))
+            const targets = [...deviceKeys].flatMap(key => {
+              const match = state.devices.find(device => `${device.platform}:${device.id}` === key)
+              return match === undefined ? [] : [match]
+            })
+            if (targets.length === 0) {
+              return yield* Effect.fail(new DeviceNotFound({ message: `Device ${input.deviceId ?? matches[0]?.deviceId ?? ''} was not found.` }))
             }
-            const keys = new Set(matches.map(session => `${session.threadId}|${session.platform}|${session.deviceId}`))
-            yield* publish(previous => ({
-              ...previous,
-              sessions: previous.sessions.filter(session => !keys.has(`${session.threadId}|${session.platform}|${session.deviceId}`)),
-            }))
-            return { closedSessions: matches.length, poweredOff: false }
+            return { ending, targets }
+          }),
+        )
+        const results = yield* Effect.all(
+          plan.targets.map(target =>
+            Effect.result(
+              Effect.gen(function* () {
+                yield* agentCommands.endForDevice(target.id).pipe(Effect.ignore)
+                const lockId = target.platform === 'android' && !target.physical ? target.name : target.id
+                const lock = yield* deviceLock(target.platform, lockId)
+                yield* Semaphore.withPermit(lock)(platformFor(target.platform).shutDown(target.id))
+                yield* Semaphore.withPermit(lifecycleLock)(
+                  Effect.gen(function* () {
+                    const settingsNow = yield* Ref.get(settingsRef)
+                    if (!settingsNow.useDevices) {
+                      return
+                    }
+                    if ((yield* Ref.get(generationRef)) !== generation) {
+                      return
+                    }
+                    yield* endViewersForDevice(target.id, 'device-closed')
+                    yield* publish(previous => ({
+                      ...previous,
+                      devices: previous.devices.map(device =>
+                        device.platform === target.platform && device.id === target.id ? { ...device, booted: false } : device,
+                      ),
+                      sessions: previous.sessions.filter(session => !(session.platform === target.platform && session.deviceId === target.id)),
+                    }))
+                  }),
+                )
+              }),
+            ),
+          ),
+          { concurrency: 'unbounded' },
+        )
+        for (const result of results) {
+          if (result._tag === 'Failure') {
+            return yield* Effect.fail(result.failure)
           }
-          const deviceKeys = new Set(matches.map(session => `${session.platform}:${session.deviceId}`))
-          const ending = state.sessions.filter(session => deviceKeys.has(`${session.platform}:${session.deviceId}`))
-          const targets = [...deviceKeys].flatMap(key => {
-            const match = state.devices.find(device => `${device.platform}:${device.id}` === key)
-            return match === undefined ? [] : [match]
-          })
-          if (targets.length === 0) {
-            return yield* Effect.fail(new DeviceNotFound({ message: `Device ${input.deviceId ?? matches[0]?.deviceId ?? ''} was not found.` }))
-          }
-          for (const device of targets) {
-            yield* agentCommands.endForDevice(device.id).pipe(Effect.ignore)
-          }
-          for (const device of targets) {
-            yield* platformFor(device.platform).shutDown(device.id)
-          }
-          for (const device of targets) {
-            yield* endViewersForDevice(device.id, 'device-closed')
-          }
-          const endingKeys = new Set(ending.map(session => `${session.threadId}|${session.platform}|${session.deviceId}`))
-          const targetKeys = new Set(targets.map(device => `${device.platform}:${device.id}`))
-          yield* publish(previous => ({
-            ...previous,
-            devices: previous.devices.map(device => (targetKeys.has(`${device.platform}:${device.id}`) ? { ...device, booted: false } : device)),
-            sessions: previous.sessions.filter(session => !endingKeys.has(`${session.threadId}|${session.platform}|${session.deviceId}`)),
-          }))
-          return { closedSessions: ending.length, poweredOff: true }
-        }),
-      )
+        }
+        return { closedSessions: plan.ending.length, poweredOff: true }
+      })
 
     const shutDown = (input: {
       readonly deviceId: DeviceId
@@ -554,15 +697,18 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
         if (device === undefined) {
           return yield* Effect.fail(new DeviceNotFound({ message: `Device ${input.deviceId} was not found.` }))
         }
-        const initialDevice = device
-        return yield* Semaphore.withPermit(lifecycleLock)(
+        const prepared = yield* Semaphore.withPermit(lifecycleLock)(
           Effect.gen(function* () {
             const settingsNow = yield* Ref.get(settingsRef)
             if (!settingsNow.useDevices) {
               return yield* Effect.fail(devicesOffError())
             }
+            const generation = yield* Ref.get(generationRef)
             const latest = yield* SubscriptionRef.get(stateRef)
-            const current = findListedDevice(latest.devices, input.platform, input.deviceId) ?? initialDevice
+            const current = findListedDevice(latest.devices, input.platform, input.deviceId) ?? device
+            if (current === undefined) {
+              return yield* Effect.fail(new DeviceNotFound({ message: `Device ${input.deviceId} was not found.` }))
+            }
             const sessionsOnDevice = latest.sessions.filter(session => session.platform === current.platform && session.deviceId === current.id)
             yield* endViewersForDevice(current.id, 'device-closed')
             yield* agentCommands.endForDevice(current.id).pipe(Effect.ignore)
@@ -572,19 +718,37 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
                 sessions: previous.sessions.filter(session => !(session.platform === current.platform && session.deviceId === current.id)),
               }))
             }
-            if (!current.booted) {
-              return { poweredOff: true as const }
-            }
-            yield* platformFor(current.platform).shutDown(current.id)
-            yield* publish(previous => ({
-              ...previous,
-              devices: previous.devices.map(candidate =>
-                candidate.platform === current.platform && candidate.id === current.id ? { ...candidate, booted: false } : candidate,
-              ),
-            }))
-            return { poweredOff: true as const }
+            return { current, generation }
           }),
         )
+        if (!prepared.current.booted) {
+          return { poweredOff: true as const }
+        }
+        const lockId = prepared.current.platform === 'android' && !prepared.current.physical ? prepared.current.name : prepared.current.id
+        const lock = yield* deviceLock(prepared.current.platform, lockId)
+        yield* Semaphore.withPermit(lock)(
+          Effect.gen(function* () {
+            yield* platformFor(prepared.current.platform).shutDown(prepared.current.id)
+            yield* Semaphore.withPermit(lifecycleLock)(
+              Effect.gen(function* () {
+                const settingsNow = yield* Ref.get(settingsRef)
+                if (!settingsNow.useDevices) {
+                  return
+                }
+                if ((yield* Ref.get(generationRef)) !== prepared.generation) {
+                  return
+                }
+                yield* publish(previous => ({
+                  ...previous,
+                  devices: previous.devices.map(candidate =>
+                    candidate.platform === prepared.current.platform && candidate.id === prepared.current.id ? { ...candidate, booted: false } : candidate,
+                  ),
+                }))
+              }),
+            )
+          }),
+        )
+        return { poweredOff: true as const }
       })
 
     const requireOpen = (input: {
@@ -689,7 +853,7 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
         const suffix = globalThis.crypto.randomUUID().replaceAll('-', '')
         const ticket = `live_${suffix}`
         const viewerId = `viewer_${suffix.slice(0, 12)}${Math.trunc(now).toString(36)}`
-        const endSignal = yield* Deferred.make<string>()
+        const endSignal = yield* Deferred.make<ViewerEndReason>()
         const record: ViewerRecord = {
           ticket,
           viewerId,
@@ -742,7 +906,7 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
             return yield* Effect.fail(new LiveTicketRefused({ reason: 'ended', message: 'This live video ticket is already in use or has ended.' }))
           }
           if (now >= record.expiresAt) {
-            yield* endViewer(record.viewerId, 'expired')
+            yield* expireViewer(record.viewerId)
             return yield* Effect.fail(new LiveTicketRefused({ reason: 'expired', message: 'This live video ticket has expired. Ask for a new one.' }))
           }
           const state = yield* SubscriptionRef.get(stateRef)
@@ -792,19 +956,23 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
                       }),
                     ),
                   )
-                  const waitStop = Effect.race(
-                    Deferred.await(claimed.endSignal).pipe(Effect.map(reason => ({ _tag: 'stop' as const, reason }))),
-                    Effect.sleep(Duration.millis(maxStreamMs)).pipe(Effect.map(() => ({ _tag: 'stop' as const, reason: 'max-lifetime' }))),
+                  const waitStop: Effect.Effect<{ readonly _tag: 'stop'; readonly reason: ViewerEndReason }> = Effect.race(
+                    Deferred.await(claimed.endSignal).pipe(
+                      Effect.map((reason): { readonly _tag: 'stop'; readonly reason: ViewerEndReason } => ({ _tag: 'stop', reason })),
+                    ),
+                    Effect.sleep(Duration.millis(maxStreamMs)).pipe(
+                      Effect.map((): { readonly _tag: 'stop'; readonly reason: ViewerEndReason } => ({ _tag: 'stop', reason: 'max-lifetime' })),
+                    ),
                   )
                   const outcome = yield* Effect.race(consume, waitStop)
-                  let reason: string
+                  let reason: ViewerEndReason
                   if (outcome._tag === 'stop') {
                     reason = outcome.reason
                     yield* endViewer(claimed.viewerId, reason).pipe(Effect.ignore)
                   } else {
                     const latestState = yield* SubscriptionRef.get(stateRef)
                     const sessionOpen = latestState.sessions.some(session => session.threadId === claimed.threadId && session.deviceId === claimed.deviceId)
-                    reason = outcome._tag === 'failed' ? (sessionOpen ? 'stream-failed' : 'device-closed') : sessionOpen ? 'stream-ended' : 'device-closed'
+                    reason = outcome._tag === 'failed' || sessionOpen ? 'stream-failed' : 'device-closed'
                     yield* endViewer(claimed.viewerId, reason).pipe(Effect.ignore)
                   }
                   const nowMicros = (yield* Clock.currentTimeMillis) * 1000
@@ -827,7 +995,9 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
         }
         const now = yield* Clock.currentTimeMillis
         yield* expireUnusedViewers(now)
-        type InputOutcome = { readonly _tag: 'failed'; readonly error: LiveInputRefused } | { readonly _tag: 'accepted'; readonly record: ViewerRecord }
+        type InputOutcome =
+          | { readonly _tag: 'failed'; readonly error: LiveInputRefused }
+          | { readonly _tag: 'accepted'; readonly record: ViewerRecord; readonly events: ReadonlyArray<LiveInputEvent> }
         const outcome = yield* Ref.modify<ReadonlyMap<string, ViewerRecord>, InputOutcome>(viewersRef, viewers => {
           const record = viewers.get(input.viewerId)
           if (record === undefined) {
@@ -860,9 +1030,58 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
               viewers,
             ]
           }
-          const nextState = applyLiveInputEvents(record.inputState, input.batchSeq, input.events)
-          const next: ViewerRecord = { ...record, inputState: nextState }
-          return [{ _tag: 'accepted', record: next }, new Map(viewers).set(input.viewerId, next)]
+          const nextViewers = new Map(viewers)
+          let targetState = record.inputState
+          const deviceEvents: Array<LiveInputEvent> = []
+          const others = () =>
+            [...nextViewers.values()].filter(
+              candidate =>
+                candidate.viewerId !== input.viewerId &&
+                candidate.threadId === record.threadId &&
+                candidate.deviceId === record.deviceId &&
+                candidate.platform === record.platform,
+            )
+          for (const event of input.events) {
+            if (event._tag === 'pointer' && event.action === 'begin') {
+              let takeover = false
+              for (const other of others()) {
+                if (other.inputState.activePointer !== null) {
+                  takeover = true
+                  nextViewers.set(other.viewerId, {
+                    ...other,
+                    inputState: { ...other.inputState, activePointer: null },
+                  })
+                }
+              }
+              targetState = applyLiveInputEvents(targetState, input.batchSeq, [event])
+              deviceEvents.push(takeover ? { _tag: 'pointer', action: 'move', x: event.x, y: event.y } : event)
+            } else if (event._tag === 'key' && event.action === 'down') {
+              let taken = false
+              for (const other of others()) {
+                if (other.inputState.pressedKeys.some(press => press.code === event.code)) {
+                  taken = true
+                  nextViewers.set(other.viewerId, {
+                    ...other,
+                    inputState: {
+                      ...other.inputState,
+                      pressedKeys: other.inputState.pressedKeys.filter(press => press.code !== event.code),
+                    },
+                  })
+                }
+              }
+              const targetHeld = targetState.pressedKeys.some(press => press.code === event.code)
+              targetState = applyLiveInputEvents(targetState, input.batchSeq, [event])
+              if (!taken || targetHeld) {
+                deviceEvents.push(event)
+              }
+            } else {
+              targetState = applyLiveInputEvents(targetState, input.batchSeq, [event])
+              deviceEvents.push(event)
+            }
+          }
+          const nextRecord: ViewerRecord = { ...record, inputState: targetState }
+          nextViewers.set(input.viewerId, nextRecord)
+          return [{ _tag: 'accepted', record: nextRecord, events: deviceEvents }, nextViewers]
         })
         if (outcome._tag === 'failed') {
           if (outcome.error.reason === 'unknown-viewer') {
@@ -878,44 +1097,53 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
           }
           return yield* Effect.fail(outcome.error)
         }
-        yield* platformFor(outcome.record.platform).input(outcome.record.deviceId, input.events)
+        if (outcome.events.length > 0) {
+          yield* platformFor(outcome.record.platform).input(outcome.record.deviceId, outcome.events)
+        }
         return { batchSeq: input.batchSeq }
       })
 
     const saveSettings = (patch: DeviceCockpitSettingsPatch): Effect.Effect<DeviceCockpitSettings, DeviceCockpitOperationError> =>
-      Semaphore.withPermit(lifecycleLock)(
-        Effect.gen(function* () {
-          const saved = yield* settingsStore.save(patch)
-          const { previous, settings: next } = saved
-          yield* Ref.set(settingsRef, next)
-          if (previous.useDevices && !next.useDevices) {
-            yield* endAllViewers('devices-off')
-            yield* agentCommands.endAll.pipe(Effect.ignore)
-            yield* hub.stop.pipe(Effect.ignore)
-            yield* publish(state => ({
-              ...state,
-              service: { state: 'disabled', detail: null },
-              platforms: offPlatforms,
-              devices: [],
-              starting: [],
-              sessions: [],
-            }))
-          } else if (!previous.useDevices && next.useDevices) {
-            yield* publish(state => ({
-              ...state,
-              service: { state: 'idle', detail: null },
-            }))
-          }
-          if ((previous.agentAccess && !next.agentAccess) || hasRevokedProjectChoice(previous, next)) {
-            yield* agentCommands.endAll.pipe(Effect.ignore)
-          }
-          return next
-        }),
-      )
+      Effect.gen(function* () {
+        const saved = yield* Semaphore.withPermit(lifecycleLock)(
+          Effect.gen(function* () {
+            const stored = yield* settingsStore.save(patch)
+            const { previous, settings: next } = stored
+            yield* Ref.set(settingsRef, next)
+            const turningOff = previous.useDevices && !next.useDevices
+            if (turningOff) {
+              yield* Ref.update(generationRef, value => value + 1)
+              yield* publish(state => ({
+                ...state,
+                service: { state: 'disabled', detail: null },
+                platforms: offPlatforms,
+                devices: [],
+                starting: [],
+                sessions: [],
+              }))
+            } else if (!previous.useDevices && next.useDevices) {
+              yield* publish(state => ({
+                ...state,
+                service: { state: 'idle', detail: null },
+              }))
+            } else {
+              yield* publish(state => state)
+            }
+            const agentRevoked = (previous.agentAccess && !next.agentAccess) || hasRevokedProjectChoice(previous, next)
+            return { next, turningOff, agentRevoked }
+          }),
+        )
+        if (saved.turningOff) {
+          yield* endAllViewers('devices-off')
+          yield* agentCommands.endAll.pipe(Effect.ignore)
+          yield* hub.stop.pipe(Effect.ignore)
+        } else if (saved.agentRevoked) {
+          yield* agentCommands.endAll.pipe(Effect.ignore)
+        }
+        return saved.next
+      })
 
-    const watchScope = yield* Scope.make()
     const seenToolsRef = yield* Ref.make(toolProgressKey(initialTools))
-    const wrongChecksumHandledRef = yield* Ref.make(false)
     const toolsWatcher = tools.changes.pipe(
       Stream.runForEach(progress =>
         Effect.gen(function* () {
@@ -924,6 +1152,9 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
             yield* publish(state => ({ ...state, tools: progress }))
           }
           const helperProgress: DeviceToolProgress = progress.androidPhoneHelper
+          if (helperProgress._tag !== 'failed') {
+            yield* Ref.set(wrongChecksumHandledRef, false)
+          }
           if (helperProgress._tag === 'failed' && helperProgress.code === 'wrong-checksum') {
             const handled = yield* Ref.modify(wrongChecksumHandledRef, previous => [previous, true])
             if (!handled) {

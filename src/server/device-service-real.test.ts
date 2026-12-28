@@ -5,6 +5,7 @@ import { mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { makeFakeAgentCommands } from '../testing/fake-agent-commands.ts'
 import type { DeviceToolsShape } from './device-tools.ts'
+import type { DeviceToolProgresses } from '../domain/device-tools.ts'
 import { makeRealDeviceTools } from './device-tools-real.ts'
 import { makeNodeSpawner, nodeFileSystem } from '../../test/node-platform.ts'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
@@ -21,6 +22,7 @@ import type { PlatformListResult } from '../domain/device-agent.ts'
 import type { PlatformSupport, ServiceStatus } from '../domain/device-state.ts'
 import type { LiveInputEvent } from '../domain/device-input.ts'
 import { makeRealDeviceService } from './device-service-real.ts'
+import type { ViewerEndReason } from './device-service-real.ts'
 
 const tempDir = (prefix: string) => mkdtemp(join('/tmp', prefix))
 
@@ -156,7 +158,7 @@ const makeFakeHub = () =>
 
 const makeFakeTools = () =>
   Effect.gen(function* () {
-    const progressRef = yield* SubscriptionRef.make({
+    const progressRef = yield* SubscriptionRef.make<DeviceToolProgresses>({
       hub: { _tag: 'missing' as const },
       agent: { _tag: 'missing' as const },
       androidPhoneHelper: { _tag: 'missing' as const },
@@ -1052,6 +1054,575 @@ echo ok > node_modules/expo-device-hub/dist/server/cli.mjs
         const bytes = yield* Fiber.join(fiber)
         expect(collectFrames(bytes).at(-1)).toMatchObject({ _tag: 'end', reason: 'device-closed' })
         expect(yield* Effect.map(commands.ended, ended => ended.length)).toBe(1)
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('transfers a held pointer to a new viewer so ending the old viewer does not cut the touch', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-takeover-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const screenFrame = {
+          _tag: 'screen' as const,
+          flags: 0,
+          timestamp: 1,
+          screen: { width: 100, height: 200, orientation: 'portrait' as const, quarterTurns: 0, inputAvailable: true, inputUnavailableReason: null },
+        }
+        yield* Ref.update(ios.state, current => ({
+          ...current,
+          frames: () => Stream.concat(Stream.make(screenFrame), Stream.never),
+        }))
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* service.open({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios', openedBy: 'person' })
+        const oldTicket = yield* service.liveTicket({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), media: 'h264' })
+        const oldStream = yield* Effect.forkChild(Stream.runCollect(service.liveVideo(oldTicket.ticket)))
+        yield* Deferred.await(ios.liveStarted)
+        yield* service.liveInput({
+          viewerId: oldTicket.viewerId,
+          batchSeq: 0,
+          events: [{ _tag: 'pointer', action: 'begin', x: 0.1, y: 0.2 }],
+        })
+        const newTicket = yield* service.liveTicket({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), media: 'h264' })
+        yield* service.liveInput({
+          viewerId: newTicket.viewerId,
+          batchSeq: 0,
+          events: [{ _tag: 'pointer', action: 'begin', x: 0.5, y: 0.6 }],
+        })
+        yield* service.liveInput({
+          viewerId: newTicket.viewerId,
+          batchSeq: 1,
+          events: [{ _tag: 'pointer', action: 'move', x: 0.7, y: 0.8 }],
+        })
+        yield* Fiber.interrupt(oldStream)
+        yield* service.close({ threadId: 'thread-1', deviceId: asDeviceId('ios-1') })
+        const events = (yield* Ref.get(ios.inputCalls)).flatMap(batch => batch)
+        expect(events).toEqual([
+          { _tag: 'pointer', action: 'begin', x: 0.1, y: 0.2 },
+          { _tag: 'pointer', action: 'move', x: 0.5, y: 0.6 },
+          { _tag: 'pointer', action: 'move', x: 0.7, y: 0.8 },
+          { _tag: 'pointer', action: 'end', x: 0.7, y: 0.8 },
+        ])
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('does not release a key taken over by a new viewer and still releases on an ordinary leave', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-key-takeover-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const screenFrame = {
+          _tag: 'screen' as const,
+          flags: 0,
+          timestamp: 1,
+          screen: { width: 100, height: 200, orientation: 'portrait' as const, quarterTurns: 0, inputAvailable: true, inputUnavailableReason: null },
+        }
+        yield* Ref.update(ios.state, current => ({
+          ...current,
+          frames: () => Stream.concat(Stream.make(screenFrame), Stream.never),
+        }))
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* service.open({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios', openedBy: 'person' })
+        const oldTicket = yield* service.liveTicket({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), media: 'h264' })
+        const oldStream = yield* Effect.forkChild(Stream.runCollect(service.liveVideo(oldTicket.ticket)))
+        yield* Deferred.await(ios.liveStarted)
+        const modifiers = { alt: false, ctrl: false, meta: false, shift: false }
+        yield* service.liveInput({
+          viewerId: oldTicket.viewerId,
+          batchSeq: 0,
+          events: [{ _tag: 'key', action: 'down', code: 'KeyA', key: 'a', modifiers }],
+        })
+        const newTicket = yield* service.liveTicket({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), media: 'h264' })
+        yield* service.liveInput({
+          viewerId: newTicket.viewerId,
+          batchSeq: 0,
+          events: [{ _tag: 'key', action: 'down', code: 'KeyA', key: 'a', modifiers }],
+        })
+        yield* Fiber.interrupt(oldStream)
+        yield* service.close({ threadId: 'thread-1', deviceId: asDeviceId('ios-1') })
+        const events = (yield* Ref.get(ios.inputCalls)).flatMap(batch => batch)
+        expect(events).toEqual([
+          { _tag: 'key', action: 'down', code: 'KeyA', key: 'a', modifiers },
+          { _tag: 'key', action: 'up', code: 'KeyA', key: 'a', modifiers },
+        ])
+
+        yield* service.open({ threadId: 'thread-2', deviceId: asDeviceId('ios-1'), platform: 'ios', openedBy: 'person' })
+        const ticket = yield* service.liveTicket({ threadId: 'thread-2', deviceId: asDeviceId('ios-1'), media: 'h264' })
+        const stream = yield* Effect.forkChild(Stream.runCollect(service.liveVideo(ticket.ticket)))
+        yield* Effect.gen(function* () {
+          while ((yield* Ref.get(ios.liveCalls)) < 2) {
+            yield* Effect.yieldNow
+          }
+        })
+        yield* service.liveInput({
+          viewerId: ticket.viewerId,
+          batchSeq: 0,
+          events: [{ _tag: 'pointer', action: 'begin', x: 0.2, y: 0.3 }],
+        })
+        yield* Fiber.interrupt(stream)
+        const all = (yield* Ref.get(ios.inputCalls)).flatMap(batch => batch)
+        expect(all.at(-1)).toEqual({ _tag: 'pointer', action: 'end', x: 0.2, y: 0.3 })
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('runs power-offs of different devices at the same time and lets switch-off return during one', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-power-parallel-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1'), iosDevice('ios-2', 'iPhone 2')])
+        const gate = yield* Deferred.make<void>()
+        const bothStarted = yield* Deferred.make<void>()
+        const started = yield* Ref.make(0)
+        const wrappedShape: DevicePlatformShape = {
+          ...ios.shape,
+          shutDown: deviceId =>
+            Effect.gen(function* () {
+              const count = yield* Ref.updateAndGet(started, value => value + 1)
+              if (count === 2) {
+                yield* Deferred.succeed(bothStarted, undefined)
+              }
+              yield* Deferred.await(gate)
+              return yield* ios.shape.shutDown(deviceId)
+            }),
+        }
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: wrappedShape,
+          platformAndroid: android.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* service.open({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios', openedBy: 'person' })
+        yield* service.open({ threadId: 'thread-2', deviceId: asDeviceId('ios-2'), platform: 'ios', openedBy: 'person' })
+        const first = yield* Effect.forkChild(service.shutDown({ deviceId: asDeviceId('ios-1'), platform: 'ios' }))
+        const second = yield* Effect.forkChild(service.shutDown({ deviceId: asDeviceId('ios-2'), platform: 'ios' }))
+        yield* Deferred.await(bothStarted)
+        yield* Deferred.succeed(gate, undefined)
+        expect(yield* Fiber.join(first)).toEqual({ poweredOff: true })
+        expect(yield* Fiber.join(second)).toEqual({ poweredOff: true })
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('switching devices off returns while a power-off is still held and prevents state resurrection', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-power-off-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const gate = yield* Deferred.make<void>()
+        const started = yield* Deferred.make<void>()
+        const wrappedShape: DevicePlatformShape = {
+          ...ios.shape,
+          shutDown: deviceId =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(started, undefined).pipe(Effect.ignore)
+              yield* Deferred.await(gate)
+              return yield* ios.shape.shutDown(deviceId)
+            }),
+        }
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: wrappedShape,
+          platformAndroid: android.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* service.open({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios', openedBy: 'person' })
+        const powerOff = yield* Effect.forkChild(service.shutDown({ deviceId: asDeviceId('ios-1'), platform: 'ios' }))
+        yield* Deferred.await(started)
+        yield* service.saveSettings({ useDevices: false })
+        expect((yield* service.state).service).toEqual({ state: 'disabled', detail: null })
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(powerOff)
+        const state = yield* service.state
+        expect(state.service).toEqual({ state: 'disabled', detail: null })
+        expect(state.devices).toEqual([])
+        expect(state.sessions).toEqual([])
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('boots a stopped Android device once for two opens from two threads', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-one-boot-'))
+        const path = yield* Path.Path
+        const android = yield* makeFakePlatform('android', [androidDevice('Pixel AVD', 'Pixel AVD', false)])
+        const bootedAndroid: Device = {
+          id: asDeviceId('emulator-5554'),
+          platform: 'android',
+          name: 'Pixel AVD',
+          version: 'Android 15',
+          booted: true,
+          physical: false,
+        }
+        yield* Ref.update(android.state, current => ({ ...current, startResult: bootedAndroid }))
+        const ios = yield* makeFakePlatform('ios', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        const [first, second] = yield* Effect.all(
+          [
+            service.open({ threadId: 'thread-1', deviceId: asDeviceId('Pixel AVD'), platform: 'android', openedBy: 'person' }),
+            service.open({ threadId: 'thread-2', deviceId: asDeviceId('Pixel AVD'), platform: 'android', openedBy: 'person' }),
+          ],
+          { concurrency: 'unbounded' },
+        )
+        expect(first.deviceId).toBe('emulator-5554')
+        expect(second.deviceId).toBe('emulator-5554')
+        const startInputs = yield* Ref.get(android.startInputs)
+        expect(startInputs.filter(input => !input.booted)).toHaveLength(1)
+        expect(startInputs).toHaveLength(2)
+        expect((yield* service.state).sessions.map(session => session.threadId).toSorted()).toEqual(['thread-1', 'thread-2'])
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('uses stream-failed when a live stream ends while the session is still open', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-stream-ended-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* service.open({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios', openedBy: 'person' })
+        const ticket = yield* service.liveTicket({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), media: 'h264' })
+        const bytes = yield* Stream.runCollect(service.liveVideo(ticket.ticket))
+        expect(collectFrames(bytes).at(-1)).toMatchObject({ _tag: 'end', reason: 'stream-failed' })
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('refuses only the documented end reasons at the type level', () =>
+    Effect.sync(() => {
+      const reason: ViewerEndReason = 'viewer-left'
+      // @ts-expect-error a sixth end reason must not compile
+      const sixth: ViewerEndReason = 'stream-ended'
+      expect(reason).toBe('viewer-left')
+      expect(sixth).toBe('stream-ended')
+    }),
+  )
+
+  it.effect('stops everything again on a second wrong checksum after retry and refuses work started before it', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-checksum-twice-'))
+        const dataDir = join(dir, 'data')
+        const npm = join(dir, 'npm')
+        yield* Effect.promise(() =>
+          writeFile(
+            npm,
+            `#!/bin/sh
+mkdir -p node_modules/expo-device-hub/dist/server
+echo ok > node_modules/expo-device-hub/dist/server/cli.mjs
+`,
+            { mode: 0o700 },
+          ),
+        )
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const commands = yield* makeFakeAgentCommands()
+        const realTools = yield* makeRealDeviceTools({
+          dataDir,
+          fs: nodeFileSystem,
+          path,
+          spawner: makeNodeSpawner(),
+          nodePath: globalThis.process.execPath,
+          npmPath: npm,
+          fetchImpl: async () => new Response(new TextEncoder().encode('wrong'), { status: 200 }),
+        })
+        const service = yield* makeRealDeviceService({
+          dataDir,
+          fs: nodeFileSystem,
+          path,
+          tools: realTools,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          hub: hub.shape,
+          agentCommands: commands,
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* realTools.install('hub')
+        yield* Effect.flip(realTools.install('androidPhoneHelper'))
+        yield* Effect.gen(function* () {
+          while ((yield* Ref.get(hub.stopCalls)) < 1) {
+            yield* Effect.yieldNow
+          }
+        })
+        const firstRevision = (yield* service.state).revision
+        yield* Effect.flip(realTools.install('androidPhoneHelper'))
+        yield* Effect.gen(function* () {
+          while ((yield* service.state).revision <= firstRevision) {
+            yield* Effect.yieldNow
+          }
+        })
+        yield* Effect.gen(function* () {
+          while ((yield* Ref.get(hub.stopCalls)) < 2) {
+            yield* Effect.yieldNow
+          }
+        })
+        expect(yield* Ref.get(hub.stopCalls)).toBe(2)
+        expect((yield* service.state).service.state).toBe('failed')
+
+        const gateServiceDir = yield* Effect.promise(() => tempDir('device-service-checksum-open-'))
+        const gatePath = yield* Path.Path
+        const gate = yield* Deferred.make<void>()
+        const gateIos = yield* makeFakePlatform('ios', [iosDevice('ios-gate', 'Gate iPhone', false)])
+        const originalStart = gateIos.shape.start
+        const gatedShape: DevicePlatformShape = {
+          ...gateIos.shape,
+          start: input =>
+            Effect.gen(function* () {
+              yield* Deferred.await(gate)
+              return yield* originalStart(input)
+            }),
+        }
+        const gateAndroid = yield* makeFakePlatform('android', [])
+        const gateHub = yield* makeFakeHub()
+        const gateTools = yield* makeFakeTools()
+        const gateService = yield* makeRealDeviceService({
+          dataDir: join(gateServiceDir, 'data'),
+          fs: nodeFileSystem,
+          path: gatePath,
+          tools: gateTools.shape,
+          hub: gateHub.shape,
+          platformIos: gatedShape,
+          platformAndroid: gateAndroid.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* gateService.saveSettings({ useDevices: true })
+        const openFiber = yield* Effect.forkChild(
+          gateService.open({ threadId: 'thread-1', deviceId: asDeviceId('ios-gate'), platform: 'ios', openedBy: 'person' }),
+        )
+        yield* Stream.runHead(Stream.filter(gateService.watchState, state => state.starting.length === 1))
+        const progressNow = yield* SubscriptionRef.get(gateTools.progressRef)
+        yield* SubscriptionRef.set(gateTools.progressRef, {
+          ...progressNow,
+          androidPhoneHelper: {
+            _tag: 'failed',
+            code: 'wrong-checksum',
+            message: 'checksum mismatch',
+            hint: 'retry',
+          },
+        })
+        yield* Stream.runHead(Stream.filter(gateService.watchState, state => state.service.state === 'failed'))
+        yield* Deferred.succeed(gate, undefined)
+        const openError = yield* Effect.flip(Fiber.join(openFiber))
+        expect(openError).toMatchObject({ _tag: 'DeviceOperationFailed' })
+        const stateAfterOpen = yield* gateService.state
+        expect(stateAfterOpen.service.state).toBe('failed')
+        expect(stateAfterOpen.sessions).toEqual([])
+        expect(stateAfterOpen.devices).toEqual([])
+        expect(stateAfterOpen.starting).toEqual([])
+        yield* gateService.stop
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('shares one refresh between callers and keeps it running when one caller is interrupted', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-refresh-share-'))
+        const path = yield* Path.Path
+        const gate = yield* Deferred.make<void>()
+        const listStarted = yield* Deferred.make<void>()
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const slowList = (shape: DevicePlatformShape): DevicePlatformShape => ({
+          ...shape,
+          list: Effect.gen(function* () {
+            yield* Deferred.succeed(listStarted, undefined).pipe(Effect.ignore)
+            yield* Deferred.await(gate)
+            return yield* shape.list
+          }),
+        })
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: slowList(ios.shape),
+          platformAndroid: slowList(android.shape),
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        const first = yield* Effect.forkChild(service.refresh)
+        const second = yield* Effect.forkChild(service.refresh)
+        yield* Deferred.await(listStarted)
+        yield* Fiber.interrupt(first)
+        yield* Deferred.succeed(gate, undefined)
+        const state = yield* Fiber.join(second)
+        expect(state.service.state).toBe('ready')
+        expect(yield* Ref.get(ios.listCalls)).toBe(1)
+        expect(yield* Ref.get(android.listCalls)).toBe(1)
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('lists once when the hub publishes ready while the first refresh is still running', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-refresh-hub-ready-'))
+        const path = yield* Path.Path
+        const gate = yield* Deferred.make<void>()
+        const listStarted = yield* Deferred.make<void>()
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const slowList = (shape: DevicePlatformShape): DevicePlatformShape => ({
+          ...shape,
+          list: Effect.gen(function* () {
+            yield* Deferred.succeed(listStarted, undefined).pipe(Effect.ignore)
+            yield* Deferred.await(gate)
+            return yield* shape.list
+          }),
+        })
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: slowList(ios.shape),
+          platformAndroid: slowList(android.shape),
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* hub.setStatus({ state: 'starting', detail: 'Starting…' })
+        const refreshFiber = yield* Effect.forkChild(service.refresh)
+        yield* Deferred.await(listStarted)
+        yield* hub.setStatus({ state: 'ready', detail: null })
+        yield* Deferred.succeed(gate, undefined)
+        const state = yield* Fiber.join(refreshFiber)
+        expect(state.service.state).toBe('ready')
+        expect(yield* Ref.get(ios.listCalls)).toBe(1)
+        expect(yield* Ref.get(android.listCalls)).toBe(1)
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('publishes a higher revision after every accepted settings save and nothing on a failed save', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-save-revision-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        const before = (yield* service.state).revision
+        yield* service.saveSettings({ autoShowFloating: false })
+        const afterAuto = (yield* service.state).revision
+        expect(afterAuto).toBeGreaterThan(before)
+        yield* service.saveSettings({ projectAgentAccess: { project1: false } })
+        const afterProject = (yield* service.state).revision
+        expect(afterProject).toBeGreaterThan(afterAuto)
         yield* service.stop
       }),
       Path.layer,
