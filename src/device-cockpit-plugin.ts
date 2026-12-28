@@ -1,0 +1,53 @@
+import { definePlugin } from '@notrecode/kernel/plugin'
+import { whenLoaded } from '@notrecode/kernel/when-loaded'
+import { exposeTools } from '@notrecode/runtime-contracts/exposure'
+import { contributeHttpStream } from '@notrecode/runtime-contracts/http-streams'
+import { contributeUi } from '@notrecode/runtime-contracts/ui'
+import { serveUiFolder } from '@notrecode/runtime-contracts/ui-host'
+import { Context, Effect, Layer } from 'effect'
+import { deviceAgentOperations } from './contracts/device-agent-operations.ts'
+import { deviceCockpitOperations } from './contracts/device-cockpit-operations.ts'
+import { deviceCockpitLiveVideo } from './contracts/operations/live-video.ts'
+import { deviceCockpitPluginId } from './domain/device-cockpit-identity.ts'
+import { deviceCockpitViewExposures } from './exposures.ts'
+import { pageHandlerEntries } from './server/handlers/index.ts'
+import { pageContributions } from './server/plugin-contributions.ts'
+import { DeviceService } from './server/device-service.ts'
+import { deviceCockpitUiContributions } from './ui-metadata.ts'
+
+export interface DeviceCockpitPluginOptions {
+  readonly deviceServiceLayer: Layer.Layer<DeviceService>
+}
+
+export const buildDeviceCockpitPlugin = (options: DeviceCockpitPluginOptions) =>
+  definePlugin({
+    id: deviceCockpitPluginId,
+    version: '0.1.0',
+    operations: [...deviceCockpitOperations, ...deviceAgentOperations],
+    setup: Effect.gen(function* () {
+      const services = yield* Layer.build(options.deviceServiceLayer)
+      const deviceService = Context.get(services, DeviceService)
+      yield* Effect.addFinalizer(() => deviceService.agentCommands.endAll.pipe(Effect.ignore))
+      return [
+        ...pageContributions(pageHandlerEntries(deviceService)),
+        whenLoaded(exposeTools({ name: deviceCockpitPluginId, entries: deviceCockpitViewExposures })),
+        contributeHttpStream({
+          plugin: deviceCockpitPluginId,
+          entries: [
+            {
+              plugin: deviceCockpitPluginId,
+              path: 'live',
+              operation: deviceCockpitLiveVideo.id,
+              description: 'The framed live video stream of a device; the ticket in the URL is the credential.',
+              authorization: 'plugin-link',
+              query: ['ticket'],
+              contentType: { default: 'application/octet-stream' },
+              statuses: { LiveTicketRefused: 403, DevicesOff: 503 },
+            },
+          ],
+        }),
+        yield* serveUiFolder({ plugin: deviceCockpitPluginId, root: import.meta.dirname }),
+        contributeUi({ plugin: deviceCockpitPluginId, entries: deviceCockpitUiContributions }),
+      ]
+    }),
+  })

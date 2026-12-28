@@ -1,0 +1,16 @@
+import type { UiContribution } from '@notrecode/runtime-contracts/ui'
+import { controlsContributions } from './controls.ts'
+import { devicePanelContributions } from './device-panel.ts'
+import { floatingWindowContributions } from './floating-window.ts'
+import { liveScreenContributions } from './live-screen.ts'
+import { settingsContributions } from './settings.ts'
+import { setupContributions } from './setup.ts'
+
+export const deviceCockpitUiContributions: ReadonlyArray<UiContribution> = [
+  ...devicePanelContributions,
+  ...liveScreenContributions,
+  ...controlsContributions,
+  ...setupContributions,
+  ...settingsContributions,
+  ...floatingWindowContributions,
+]

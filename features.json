@@ -29,6 +29,66 @@
           "test": "reads its thread then the service status, and retries after a failure"
         }
       ]
+    },
+    {
+      "id": "device-service",
+      "title": "Shared contracts, pure domain rules, page handlers and the fake device service",
+      "summary": "All deviceCockpit.* operations over one DeviceService interface, a person-only guard on every page operation, typed actions and live framing rules, settings and tool progress, the real H.264 test fixture and a fake service for every screen.",
+      "surfaces": ["web"],
+      "operations": [
+        "deviceCockpit.service.status",
+        "deviceCockpit.state.watch",
+        "deviceCockpit.state.refresh",
+        "deviceCockpit.open",
+        "deviceCockpit.close",
+        "deviceCockpit.shutdown",
+        "deviceCockpit.detail.read",
+        "deviceCockpit.action.run",
+        "deviceCockpit.screenshot",
+        "deviceCockpit.accessibility.read",
+        "deviceCockpit.eventLog.watch",
+        "deviceCockpit.foreground.watch",
+        "deviceCockpit.settings.read",
+        "deviceCockpit.settings.save",
+        "deviceCockpit.live.ticket",
+        "deviceCockpit.live.video",
+        "deviceCockpit.live.input",
+        "deviceCockpit.tools.plan",
+        "deviceCockpit.tools.install",
+        "deviceCockpit.tools.cancel"
+      ],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/domain/device-live.test.ts",
+          "test": "round trips every kind of frame with its flags and timestamp"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-input.test.ts",
+          "test": "accepts every event kind and the largest batch"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-actions.test.ts",
+          "test": "accepts every action shape and its bounds"
+        },
+        {
+          "kind": "unit",
+          "file": "src/domain/device-settings.test.ts",
+          "test": "switches agent access off when devices go off and marks onboarding complete when devices go on"
+        },
+        {
+          "kind": "unit",
+          "file": "src/testing/fake-device-service.test.ts",
+          "test": "opens and closes a booted iOS simulator without powering it off, then shuts it down"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/handlers.test.ts",
+          "test": "gives every page operation a handler, and refuses every one to an agent with a typed error"
+        }
+      ]
     }
   ]
 }

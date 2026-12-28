@@ -148,6 +148,58 @@ declare module '@notrecode/kernel/when-loaded' {
   export const whenLoaded: (contribution: Contribution) => EachContribution
 }
 
+declare module '@notrecode/kernel/invocation' {
+  import type { Context, Effect } from 'effect'
+
+  export interface Participant {
+    readonly id: string
+    readonly kind: string
+    readonly installation?: string
+    readonly onBehalfOf?: Participant
+  }
+
+  export interface ScopeChain {
+    readonly thread?: string
+    readonly [level: string]: string | undefined
+  }
+
+  export interface Invocation {
+    readonly participant: Participant
+    readonly scope: ScopeChain
+    readonly correlationId: string
+    readonly channel?: string
+  }
+
+  export const CurrentInvocation: Context.Reference<Invocation>
+  export const callerIsPerson: Effect.Effect<boolean>
+  export const withInvocation: (invocation: Invocation) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  export class Participants {
+    static readonly actsAsPerson: (participant: Participant) => boolean
+  }
+}
+
+declare module '@notrecode/runtime-contracts/http-streams' {
+  import type { EachContribution } from '@notrecode/kernel/contribution'
+
+  export interface HttpStream {
+    readonly plugin: string
+    readonly path: string
+    readonly operation: string
+    readonly description: string
+    readonly authorization?: 'plugin-link'
+    readonly param?: string
+    readonly query?: ReadonlyArray<string>
+    readonly contentType: {
+      readonly default: string
+      readonly by?: string
+      readonly values?: Readonly<Record<string, string>>
+    }
+    readonly statuses?: Readonly<Record<string, number>>
+  }
+
+  export const contributeHttpStream: (options: { readonly plugin: string; readonly entries: ReadonlyArray<HttpStream> }) => EachContribution
+}
+
 declare module '@notrecode/kernel/plugin' {
   import type { Contribution, EachContribution } from '@notrecode/kernel/contribution'
   import type { AnyOperation } from '@notrecode/kernel/operation'
@@ -209,8 +261,36 @@ declare module '@notrecode/runtime-contracts/exposure' {
     readonly reason: string
   }
 
+  /** One channel a tool is deliberately kept off, with the reason a reader can act on. */
+  export interface ToolChannelOmission {
+    readonly channel: 'cli' | 'mcp' | 'palette' | 'tools'
+    readonly reason: string
+  }
+
+  /** An operation a plugin offers as a tool to other plugins, agents and MCP callers (`ToolExposure` in exposure.ts). */
+  export interface ToolExposure {
+    readonly _tag: 'Tool'
+    readonly operation: string
+    readonly harnessDefault?: boolean
+    readonly readOnly?: boolean
+    readonly destructive?: boolean
+    readonly title?: string
+    readonly omit?: ReadonlyArray<ToolChannelOmission>
+    readonly audience?: 'people' | 'agents'
+  }
+
+  /** An operation deliberately not offered as a tool, with the reason (`InternalExposure`). */
+  export interface InternalExposure {
+    readonly _tag: 'Internal'
+    readonly operation: string
+    readonly harnessDefault?: boolean
+    readonly reason: string
+  }
+
+  export type Exposure = ViewExposure | ToolExposure | InternalExposure
+
   /** Adds entries to `tools.exposed` (a `finalize` contribution); this plugin passes only `View` entries. */
-  export const exposeTools: (options: { readonly name: string; readonly entries: ReadonlyArray<ViewExposure>; readonly defaults?: boolean }) => Contribution
+  export const exposeTools: (options: { readonly name: string; readonly entries: ReadonlyArray<Exposure>; readonly defaults?: boolean }) => Contribution
 }
 
 declare module '@notrecode/runtime-contracts/ui' {
