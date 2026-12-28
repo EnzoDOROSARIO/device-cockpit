@@ -23,9 +23,8 @@ import {
 } from './device-list.ts'
 import type { DeviceTarget } from './device-list.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
-import { DeviceRail } from './device-rail-slot.ts'
-import { DeviceScreen } from './device-screen-slot.ts'
 import { DeviceSetup } from './device-setup-slot.ts'
+import { LiveScreen } from './live-screen.ts'
 
 export interface DevicePanelViewState {
   readonly restored: boolean
@@ -539,12 +538,7 @@ export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanel
       .class(styles.root)
       .children(header, LoadingState(h, { name: 'Devices', message: 'Finding devices…' }))
   }
-  if (state.service.state === 'disabled') {
-    return h.main
-      .attr('data-device-cockpit', 'device')
-      .class(styles.root)
-      .children(header, DeviceSetup(h, { threadId: view.threadId, state }))
-  }
+  const setup = DeviceSetup(h, { threadId: view.threadId, state })
   if (state.service.state === 'installing' || state.service.state === 'starting') {
     return h.main
       .attr('data-device-cockpit', 'device')
@@ -555,6 +549,7 @@ export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanel
           name: 'Devices',
           message: state.service.detail ?? (state.service.state === 'installing' ? 'Installing device support…' : 'Starting device support…'),
         }),
+        setup,
       )
   }
   if (state.service.state === 'failed') {
@@ -574,18 +569,18 @@ export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanel
                 footerRow(h, state, { refreshing: view.refreshing, stopping: view.stopping, centered: true }),
               ),
           ),
+        setup,
       )
   }
   if (state.service.state === 'idle') {
     return h.main
       .attr('data-device-cockpit', 'device')
       .class(styles.root)
-      .children(header, LoadingState(h, { name: 'Devices', message: 'Finding devices…' }))
+      .children(header, LoadingState(h, { name: 'Devices', message: 'Finding devices…' }), setup)
   }
-  if (view.target !== null) {
+  if (state.service.state !== 'disabled' && view.target !== null) {
     const snapshot = targetSnapshot(state, view.threadId, view.target)
     if (snapshot.session !== undefined && snapshot.device !== undefined) {
-      const screenProps = { threadId: view.threadId, device: snapshot.device, session: snapshot.session, state }
       return h.main
         .attr('data-device-cockpit', 'device')
         .attr('data-device-target', snapshot.device.id)
@@ -595,7 +590,22 @@ export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanel
           h.div
             .attr('data-device-screen', '')
             .class(styles.slotWrap)
-            .children(h.div.class(styles.screenColumn).children(DeviceScreen(h, screenProps)), DeviceRail(h, screenProps)),
+            .children(
+              h.div.class(styles.screenColumn).children(
+                LiveScreen(h, {
+                  key: `live:${snapshot.device.platform}:${snapshot.device.id}`,
+                  props: {
+                    threadId: view.threadId,
+                    deviceId: snapshot.device.id,
+                    platform: snapshot.device.platform,
+                    deviceName: snapshot.device.name,
+                    deviceDescription: deviceDescription(snapshot.device),
+                    reserveRail: false,
+                  },
+                }),
+              ),
+            ),
+          setup,
         )
     }
     if (snapshot.starting !== undefined) {
@@ -609,6 +619,7 @@ export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanel
             description: snapshot.device === undefined ? undefined : deviceDescription(snapshot.device),
             message: 'Starting device…',
           }),
+          setup,
         )
     }
     if (view.pendingOpen !== null && view.pendingOpen.platform === view.target.platform && view.pendingOpen.deviceId === view.target.deviceId) {
@@ -622,11 +633,12 @@ export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanel
             description: snapshot.device === undefined ? undefined : deviceDescription(snapshot.device),
             message: snapshot.device?.booted === true ? 'Opening device…' : 'Starting device…',
           }),
+          setup,
         )
     }
   }
   return h.main
     .attr('data-device-cockpit', 'device')
     .class(styles.root)
-    .children(header, ListBody(h, view, state))
+    .children(header, ListBody(h, view, state), setup)
 }

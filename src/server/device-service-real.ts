@@ -68,14 +68,15 @@ export const makeUnavailablePlatform = (platform: DevicePlatform): DevicePlatfor
   const unavailable = () =>
     Effect.fail(
       new DevicePlatformUnavailable({
-        message: `${platformLabel(platform)} devices are not available yet.`,
+        message: `${platformLabel(platform)} devices come later.`,
       }),
     )
+  const later = `${platformLabel(platform)} support comes later.`
   return {
     platform,
     availability: Effect.succeed({
       available: false,
-      reason: `${platformLabel(platform)} support was not loaded.`,
+      reason: later,
       listIncomplete: false,
     }),
     list: unavailable(),
@@ -85,9 +86,9 @@ export const makeUnavailablePlatform = (platform: DevicePlatform): DevicePlatfor
     action: () => unavailable(),
     screenshot: () => unavailable(),
     accessibility: () => unavailable(),
-    eventLog: () => Stream.fail(new DevicePlatformUnavailable({ message: `${platformLabel(platform)} devices are not available yet.` })),
-    foregroundApp: () => Stream.fail(new DevicePlatformUnavailable({ message: `${platformLabel(platform)} devices are not available yet.` })),
-    liveFrames: () => Stream.fail(new DevicePlatformUnavailable({ message: `${platformLabel(platform)} devices are not available yet.` })),
+    eventLog: () => Stream.fail(new DevicePlatformUnavailable({ message: `${platformLabel(platform)} devices come later.` })),
+    foregroundApp: () => Stream.fail(new DevicePlatformUnavailable({ message: `${platformLabel(platform)} devices come later.` })),
+    liveFrames: () => Stream.fail(new DevicePlatformUnavailable({ message: `${platformLabel(platform)} devices come later.` })),
     input: () => unavailable(),
   }
 }

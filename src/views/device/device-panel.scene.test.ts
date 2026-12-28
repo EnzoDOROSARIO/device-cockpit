@@ -1,5 +1,5 @@
 import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
-import { Locator } from '@effect/ui/testing'
+import { Locator, Scene } from '@effect/ui/testing'
 import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { IslandEvents } from '@notrecode/web-plugin'
@@ -8,6 +8,8 @@ import type { DeviceId } from '../../domain/device-values.ts'
 import { androidAvd, iosPhone, iosTablet, pickerParams, readyState, sessionOf, targetParams } from '../testing/device-fixtures.ts'
 import { DevicePanel, OpenPanelDevice, ReadPanelConfig, RefreshDeviceState, RestoreFocusBeforeClose, ShutdownPanelDevice } from './device-panel.ts'
 import { DevicePanelMessage } from './device-panel-message.ts'
+import { DeviceSetupDialog } from './device-setup.ts'
+import { LiveScreen } from './live-screen.ts'
 
 const scene = (params: Readonly<Record<string, string>> = pickerParams('thread-1'), instance = 'p17') =>
   Effect.gen(function* () {
@@ -63,26 +65,23 @@ describe('DevicePanel scene', () => {
     }),
   )
 
-  it.effect('shows the setup stand-in while devices are off and the empty, hub-failed and Android hint states when loaded', () =>
+  it.effect('shows the setup child while devices are off and the empty, hub-failed and Android hint states when loaded', () =>
     Effect.gen(function* () {
       const setup = yield* scene()
-      setup.subscription(
-        'device-panel-state',
-        pushed(
-          readyState({
-            revision: 1,
-            service: { state: 'disabled', detail: null },
-            devices: [],
-            platforms: {
-              ios: { available: false, reason: 'Devices are off.', listIncomplete: false },
-              android: { available: false, reason: 'Devices are off.', listIncomplete: false },
-            },
-          }),
-        ),
-      )
-      setup.expect(Locator.attr('data-device-setup-slot')).toExist()
-      setup.expect(Locator.attr('data-device-list')).toBeAbsent()
-      setup.expect(HtmlLocator.role('heading', { level: 2, name: 'Set up devices' })).toExist()
+      const disabled = readyState({
+        revision: 1,
+        service: { state: 'disabled', detail: null },
+        devices: [],
+        platforms: {
+          ios: { available: false, reason: 'Devices are off.', listIncomplete: false },
+          android: { available: false, reason: 'Devices are off.', listIncomplete: false },
+        },
+      })
+      setup.subscription('device-panel-state', pushed(disabled))
+      const setupChildren = Scene.children(setup.view, DeviceSetupDialog)
+      expect(setupChildren).toHaveLength(1)
+      expect(setupChildren[0]?.props).toMatchObject({ threadId: 'thread-1', state: disabled })
+      setup.expect(Locator.attr('data-device-list')).toExist()
 
       const empty = yield* scene()
       empty.subscription('device-panel-state', pushed(readyState({ devices: [] })))
@@ -213,7 +212,7 @@ describe('DevicePanel scene', () => {
     }),
   )
 
-  it.effect('shows the screen and rail slots with the device title while open, and falls back to the list when only its session ends', () =>
+  it.effect('shows the live screen for the open device, leaves the controls column out, and falls back to the list when only its session ends', () =>
     Effect.gen(function* () {
       const s = yield* scene(targetParams('thread-1', 'ios', iosPhone))
       const open = readyState({
@@ -221,14 +220,26 @@ describe('DevicePanel scene', () => {
         sessions: [sessionOf({ threadId: 'thread-1', deviceId: iosPhone, platform: 'ios' })],
       })
       s.subscription('device-panel-state', pushed(open)).emitted(IslandEvents.TitleChanged({ title: 'Fake iPhone 17' }))
-      s.expect(Locator.attr('data-device-screen-slot')).toHaveText(/Fake iPhone 17/)
-      s.expect(Locator.attr('data-device-rail-slot')).toExist()
-      s.expect(HtmlLocator.role('complementary', { name: 'Device controls' })).toExist()
+      s.expect(Locator.attr('data-device-screen')).toExist()
+      s.expect(Locator.attr('data-device-screen-slot')).toBeAbsent()
+      s.expect(Locator.attr('data-device-rail-slot')).toBeAbsent()
+      s.expect(HtmlLocator.role('complementary', { name: 'Device controls' })).toBeAbsent()
       s.expect(Locator.attr('data-device-footer')).toBeAbsent()
       s.expect(HtmlLocator.role('heading', { level: 1 })).toHaveText('Fake iPhone 17')
+      const live = Scene.children(s.view, LiveScreen)
+      expect(live).toHaveLength(1)
+      expect(live[0]?.props).toMatchObject({
+        threadId: 'thread-1',
+        deviceId: 'fake-ios-phone',
+        platform: 'ios',
+        deviceName: 'Fake iPhone 17',
+        deviceDescription: 'Device host · Fake iOS 1.0',
+        reserveRail: false,
+      })
 
       s.subscription('device-panel-state', pushed({ ...open, revision: 2, sessions: [] }))
-      s.expect(Locator.attr('data-device-screen-slot')).toBeAbsent()
+      s.expect(Locator.attr('data-device-screen')).toBeAbsent()
+      expect(Scene.children(s.view, LiveScreen)).toHaveLength(0)
       s.expect(Locator.attr('data-device-list')).toExist()
       s.expect(Locator.attr('data-device-footer')).toExist()
     }),
@@ -307,7 +318,40 @@ describe('DevicePanel scene', () => {
       s.subscription('device-panel-state-1', DevicePanelMessage.StateReceived({ state: disabled }))
       expect(s.pending).toHaveLength(0)
       s.expect(HtmlLocator.role('alert')).toBeAbsent()
-      s.expect(Locator.attr('data-device-setup-slot')).toExist()
+      expect(Scene.children(s.view, DeviceSetupDialog)).toHaveLength(1)
+    }),
+  )
+
+  it.effect('keeps the setup child mounted for every service state so it can hide itself once setup is complete', () =>
+    Effect.gen(function* () {
+      const serviceStates = [
+        { state: 'disabled' as const, detail: null },
+        { state: 'idle' as const, detail: null },
+        { state: 'installing' as const, detail: 'Installing device support…' },
+        { state: 'starting' as const, detail: 'Starting device support…' },
+        { state: 'ready' as const, detail: null },
+        { state: 'failed' as const, detail: 'Device support could not start.' },
+      ]
+      for (const service of serviceStates) {
+        const s = yield* scene()
+        const state = readyState({ revision: 1, service, devices: [], platforms: {
+          ios: { available: service.state === 'ready', reason: null, listIncomplete: false },
+          android: { available: false, reason: 'Android support comes later.', listIncomplete: false },
+        } })
+        const subscribed = s.subscription('device-panel-state', pushed(state))
+        if (service.state === 'idle') {
+          subscribed.expectExact(RefreshDeviceState.make())
+        }
+        const children = Scene.children(s.view, DeviceSetupDialog)
+        expect(children).toHaveLength(1)
+        expect(children[0]?.props).toMatchObject({ threadId: 'thread-1', state })
+        if (service.state === 'idle') {
+          subscribed.resolve(
+            RefreshDeviceState,
+            DevicePanelMessage.Refreshed({ state: readyState({ revision: 1, devices: [], platforms: state.platforms }) }),
+          )
+        }
+      }
     }),
   )
 
