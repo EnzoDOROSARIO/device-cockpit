@@ -73,5 +73,9 @@ describe('device settings model', () => {
     expect(pendingWordOf({ ...state, service: { state: 'starting', detail: null } }, 'agent', true)).toBe('Starting…')
     expect(pendingWordOf({ ...state, tools: { ...state.tools, hub: { _tag: 'installing', step: 'Download', percent: 10 } } }, 'hub', false)).toBe('Installing…')
     expect(pendingWordOf({ ...state, service: { state: 'ready', detail: null } }, 'agent', true)).toBe('')
+    const agentInstalling = { ...state, tools: { ...state.tools, agent: { _tag: 'installing' as const, step: 'Download', percent: 10 } } }
+    expect(pendingWordOf(agentInstalling, 'hub', true)).toBe('')
+    expect(pendingWordOf(agentInstalling, 'agent', true)).toBe('Installing…')
+    expect(pendingWordOf(agentInstalling, 'agent', false)).toBe('Installing…')
   })
 })

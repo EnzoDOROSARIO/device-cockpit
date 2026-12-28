@@ -57,6 +57,35 @@ describe('DeviceSettings story', () => {
     }),
   )
 
+  it.effect('reads once more when the state moved while a save ran or before the settings were loaded', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DeviceSettingsNoDeps, {})
+      s.keepPending(LoadDeviceSettings)
+      s.subscription('state', DeviceSettingsMessage.StateWatched({ state: stateAt(0) }))
+      s.subscription('state', DeviceSettingsMessage.StateWatched({ state: stateAt(1, 'ready') }))
+      expect(s.model.readAgain).toBe(true)
+      s.expectHas(LoadDeviceSettings)
+      s.resolve(LoadDeviceSettings, DeviceSettingsMessage.SectionLoaded({ settings: defaultDeviceCockpitSettings, tools: plan, projects }))
+      s.expectExact(ReadDeviceSettings)
+      expect(s.model.readAgain).toBe(false)
+      const afterLoad = { ...defaultDeviceCockpitSettings, autoShowFloating: false }
+      s.resolve(ReadDeviceSettings, DeviceSettingsMessage.SettingsRead({ settings: afterLoad }))
+      expect(s.model.settings).toEqual(afterLoad)
+
+      s.send(DeviceSettingsMessage.ToggledAutoShowFloating())
+      s.keepPending(SaveDeviceSettings)
+      s.expectHas(SaveDeviceSettings.make({ patch: { autoShowFloating: true } }))
+      s.subscription('state', DeviceSettingsMessage.StateWatched({ state: stateAt(2, 'ready') }))
+      expect(s.model.readAgain).toBe(true)
+      s.resolve(SaveDeviceSettings, DeviceSettingsMessage.SettingsSaved({ settings: defaultDeviceCockpitSettings }))
+      s.expectExact(ReadDeviceSettings)
+      expect(s.model.readAgain).toBe(false)
+      const final = { ...defaultDeviceCockpitSettings, autoShowFloating: false }
+      s.resolve(ReadDeviceSettings, DeviceSettingsMessage.SettingsRead({ settings: final }))
+      expect(s.model.settings).toEqual(final)
+    }),
+  )
+
   it.effect('saves each toggle, re-reads the server state after devices go off, and keeps agents off until enabled again', () =>
     Effect.gen(function* () {
       const s = yield* Story.make(DeviceSettingsNoDeps, {})

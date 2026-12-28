@@ -146,7 +146,10 @@ const toolDetails = (
               ...(progress._tag === 'failed'
                 ? [h.p.key('failure').attr('role', 'alert').class(styles.toolError).children(`${progress.message} ${progress.hint}`)]
                 : []),
-              h.p.key('footer').class(styles.detailNote).children('Tools update automatically on this host when needed.'),
+              h.p
+                .key('footer')
+                .class(styles.detailNote)
+                .children(tool === 'androidPhoneHelper' ? 'Downloaded only after you accept it.' : 'Tools update automatically on this host when needed.'),
             ],
       ),
   ]
@@ -301,11 +304,7 @@ export const DeviceSettingsContent = (h: Html.H<DeviceSettingsMessage>, model: D
             .class(styles.main)
             .children(
               h.div.class(styles.titleLine).children(h.p.class(styles.title).children('Auto-show floating preview')),
-              h.p
-                .class(styles.description)
-                .children(
-                  'Show the floating preview when an agent opens a browser or device unless the agent says otherwise, and when you close the right panel.',
-                ),
+              h.p.class(styles.description).children('Show the floating preview when an agent opens a device.'),
             ),
           h.div.class(styles.control).children(
             switchControl(h, {

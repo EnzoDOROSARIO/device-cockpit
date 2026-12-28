@@ -35,22 +35,32 @@ export const DeviceSettingsNoDeps = DeviceSettingsDef.make({
       state: null,
       lastRevision: null,
       saving: '',
+      readAgain: false,
       loadError: '',
       error: '',
       openTool: null,
     }).run(LoadDeviceSettings.make()),
   subscriptions: () => [Subscription.make('state', watchState)],
   update: {
-    SectionLoaded: ($, { settings, tools, projects }) => $.evolve({ settings, tools, projects, loadError: '', error: '' }),
+    SectionLoaded: ($, { settings, tools, projects }) => {
+      const next = $.evolve({ settings, tools, projects, loadError: '', error: '', readAgain: false })
+      return $.model.readAgain ? $.evolve({ settings, tools, projects, loadError: '', error: '', readAgain: false }).run(ReadDeviceSettings.make()) : next
+    },
     LoadFailed: ($, { message }) => $.evolve({ settings: null, loadError: message, error: '' }),
     SettingsRead: ($, { settings }) => $.evolve({ settings, error: '' }),
     SettingsReadFailed: ($, { message }) => $.evolve({ error: message }),
-    SettingsSaved: ($, { settings }) => $.evolve({ settings, saving: '', error: '' }),
-    SettingsSaveFailed: ($, { message }) => $.evolve({ saving: '', error: message }),
+    SettingsSaved: ($, { settings }) => {
+      const next = $.evolve({ settings, saving: '', error: '', readAgain: false })
+      return $.model.readAgain ? $.evolve({ settings, saving: '', error: '', readAgain: false }).run(ReadDeviceSettings.make()) : next
+    },
+    SettingsSaveFailed: ($, { message }) => {
+      const next = $.evolve({ saving: '', error: message, readAgain: false })
+      return $.model.readAgain ? $.evolve({ saving: '', error: message, readAgain: false }).run(ReadDeviceSettings.make()) : next
+    },
     StateWatched: ($, { state }) => {
       const moved = $.model.lastRevision !== null && $.model.lastRevision !== state.revision
-      const next = $.evolve({ state, lastRevision: state.revision })
-      return moved && $.model.saving === '' && $.model.settings !== null ? next.run(ReadDeviceSettings.make()) : next
+      const next = $.evolve({ state, lastRevision: state.revision, readAgain: $.model.readAgain || moved })
+      return moved && $.model.saving === '' && $.model.settings !== null ? next.evolve({ readAgain: false }).run(ReadDeviceSettings.make()) : next
     },
     ToggledUseDevices: $ => {
       const settings = $.model.settings
@@ -100,7 +110,7 @@ export const DeviceSettingsNoDeps = DeviceSettingsDef.make({
       return $.evolve({ saving: 'autoShowFloating', error: '' }).run(SaveDeviceSettings.make({ patch: { autoShowFloating: true } }))
     },
     ClickedToolDetails: ($, { tool }) => $.evolve({ openTool: $.model.openTool === tool ? null : tool }),
-    ClickedRetry: $ => $.evolve({ settings: null, tools: null, projects: [], loadError: '', error: '' }).run(LoadDeviceSettings.make()),
+    ClickedRetry: $ => $.evolve({ settings: null, tools: null, projects: [], readAgain: false, loadError: '', error: '' }).run(LoadDeviceSettings.make()),
   },
   view: (h, model) => DeviceSettingsContent(h, model),
 })

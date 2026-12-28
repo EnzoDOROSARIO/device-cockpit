@@ -14,6 +14,7 @@ export const DeviceSettingsModel = Schema.Struct({
   state: Schema.NullOr(DeviceCockpitState),
   lastRevision: Schema.NullOr(Schema.Int),
   saving: Schema.Literals(['', 'useDevices', 'agentAccess', 'project', 'autoShowFloating']),
+  readAgain: Schema.Boolean,
   loadError: Schema.String,
   error: Schema.String,
   openTool: Schema.NullOr(DeviceToolName),
@@ -88,20 +89,29 @@ export const pendingWordOf = (state: DeviceCockpitState | null, tool: DeviceTool
   if (state === null) {
     return ''
   }
+  if (tool === 'agent') {
+    if (toolProgressOf(state, 'agent')._tag === 'installing') {
+      return 'Installing…'
+    }
+    if (!agentAccess) {
+      return ''
+    }
+    if (state.service.state === 'installing') {
+      return 'Installing…'
+    }
+    if (state.service.state === 'starting') {
+      return 'Starting…'
+    }
+    return ''
+  }
   if (state.service.state === 'installing') {
     return 'Installing…'
   }
   if (state.service.state === 'starting') {
     return 'Starting…'
   }
-  if (toolProgressOf(state, 'hub')._tag === 'installing') {
+  if (toolProgressOf(state, tool)._tag === 'installing') {
     return 'Installing…'
-  }
-  if (agentAccess && toolProgressOf(state, 'agent')._tag === 'installing') {
-    return 'Installing…'
-  }
-  if (tool === 'agent' && agentAccess && state.service.state === 'ready') {
-    return ''
   }
   return ''
 }
