@@ -405,7 +405,6 @@ declare module '@notrecode/runtime-contracts/ui' {
     readonly source: UiSource
   }
 
-  /** One page of Settings (`SettingsSection`): its list entry and the Island that draws it. */
   export interface SettingsSection {
     readonly _tag: 'SettingsSection'
     readonly plugin: string

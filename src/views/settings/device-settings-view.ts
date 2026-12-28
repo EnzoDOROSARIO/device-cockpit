@@ -222,6 +222,7 @@ export const DeviceSettingsContent = (h: Html.H<DeviceSettingsMessage>, model: D
     .class(styles.section)
     .children(
       model.error === '' ? [] : h.p.attr('role', 'alert').class(styles.error).children(model.error),
+      model.saveError === '' ? [] : h.p.attr('role', 'alert').class(styles.error).children(model.saveError),
       h.div
         .attr('data-setting-row', 'use-devices')
         .class(styles.row)

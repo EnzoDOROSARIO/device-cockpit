@@ -215,6 +215,70 @@ describe('DeviceSetup story', () => {
     }),
   )
 
+  it.effect('opens on the hub step when the hub is missing or failed, but not while the state is unknown or starting', () =>
+    Effect.gen(function* () {
+      const complete = { ...defaultDeviceCockpitSettings, useDevices: true, onboardingCompleted: true }
+      const s = yield* Story.make(DeviceSetupDialog, props)
+      s.resolve(ReadSetupSettings, DeviceSetupMessage.SucceededReadSettings({ settings: complete })).resolve(
+        ReadSetupPlan,
+        DeviceSetupMessage.SucceededReadPlan({ plan }),
+      )
+      expect(s.model.hidden).toBe(true)
+      expect(s.model.step).toBe(0)
+
+      s.subscription(
+        'device-setup-state',
+        DeviceSetupMessage.ReceivedState({
+          state: {
+            ...initialDeviceCockpitState(),
+            service: { state: 'starting', detail: null },
+            tools: { ...missingDeviceToolProgresses, hub: { _tag: 'missing' } },
+          },
+        }),
+      )
+      expect(s.model.hidden).toBe(true)
+
+      s.subscription(
+        'device-setup-state',
+        DeviceSetupMessage.ReceivedState({
+          state: {
+            ...initialDeviceCockpitState(),
+            revision: 1,
+            service: { state: 'ready', detail: null },
+            tools: { ...missingDeviceToolProgresses, hub: { _tag: 'missing' } },
+          },
+        }),
+      )
+      expect(s.model.hidden).toBe(false)
+      expect(s.model.step).toBe(0)
+
+      const failed = yield* Story.make(DeviceSetupDialog, props)
+      failed
+        .resolve(ReadSetupSettings, DeviceSetupMessage.SucceededReadSettings({ settings: complete }))
+        .resolve(ReadSetupPlan, DeviceSetupMessage.SucceededReadPlan({ plan }))
+      failed.subscription(
+        'device-setup-state',
+        DeviceSetupMessage.ReceivedState({
+          state: {
+            ...initialDeviceCockpitState(),
+            service: { state: 'failed', detail: 'The device hub is not installed.' },
+            tools: {
+              ...missingDeviceToolProgresses,
+              hub: {
+                _tag: 'failed',
+                code: 'no-network',
+                message: 'No network: the device hub could not be downloaded.',
+                hint: 'Check this computer’s network connection, then press Install again.',
+              },
+            },
+          },
+        }),
+      )
+      expect(failed.model.hidden).toBe(false)
+      expect(failed.model.step).toBe(0)
+    }),
+  )
+
   it.effect('stays hidden when setup is already complete', () =>
     Effect.gen(function* () {
       const s = yield* Story.make(DeviceSetupDialog, props)
@@ -225,7 +289,12 @@ describe('DeviceSetup story', () => {
         }),
       ).resolve(ReadSetupPlan, DeviceSetupMessage.SucceededReadPlan({ plan }))
       expect(s.model.hidden).toBe(true)
-      expect(s.subscriptions).toEqual([])
+      expect(s.subscriptions).toEqual(['device-setup-state'])
+      s.subscription(
+        'device-setup-state',
+        DeviceSetupMessage.ReceivedState({ state: { ...initialDeviceCockpitState(), tools: { ...missingDeviceToolProgresses, hub: { _tag: 'installed' } } } }),
+      )
+      expect(s.model.hidden).toBe(true)
     }),
   )
 })

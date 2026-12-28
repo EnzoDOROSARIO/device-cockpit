@@ -16,6 +16,8 @@ export const DeviceSettingsMessage = UiSchema.TaggedEnum({
   SettingsSaved: { settings: DeviceCockpitSettings },
   SettingsSaveFailed: { message: Schema.String },
   StateWatched: { state: DeviceCockpitState },
+  StateStreamFailed: { message: Schema.String },
+  ReconnectWatch: {},
   ToggledUseDevices: {},
   ToggledAgentAccess: {},
   ToggledAutoShowFloating: {},

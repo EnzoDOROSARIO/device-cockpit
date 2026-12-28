@@ -17,6 +17,9 @@ export const DeviceSettingsModel = Schema.Struct({
   readAgain: Schema.Boolean,
   loadError: Schema.String,
   error: Schema.String,
+  saveError: Schema.String,
+  stateWatchEpoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  reconnecting: Schema.Boolean,
   openTool: Schema.NullOr(DeviceToolName),
 })
 export type DeviceSettingsModel = typeof DeviceSettingsModel.Type

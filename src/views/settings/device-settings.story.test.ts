@@ -4,7 +4,7 @@ import { Effect } from 'effect'
 import { defaultDeviceCockpitSettings } from '../../domain/device-settings.ts'
 import { initialDeviceCockpitState } from '../../domain/device-state.ts'
 import { deviceToolNames, deviceToolSpecs } from '../../domain/device-tools.ts'
-import { DeviceSettingsNoDeps } from './device-settings.ts'
+import { DeviceSettingsNoDeps, WaitBeforeReconnect } from './device-settings.ts'
 import { DeviceSettingsMessage, LoadDeviceSettings, ReadDeviceSettings, SaveDeviceSettings } from './device-settings-message.ts'
 
 const plan = {
@@ -152,6 +152,49 @@ describe('DeviceSettings story', () => {
     }),
   )
 
+  it.effect('keeps an unread save error across a settings read and clears it only on a new save or retry', () =>
+    Effect.gen(function* () {
+      const s = yield* loaded()
+      s.send(DeviceSettingsMessage.ToggledAutoShowFloating())
+        .expectExact(SaveDeviceSettings.make({ patch: { autoShowFloating: false } }))
+        .resolve(SaveDeviceSettings, DeviceSettingsMessage.SettingsSaveFailed({ message: 'Could not save.' }))
+      expect(s.model.saveError).toBe('Could not save.')
+
+      s.subscription('state', DeviceSettingsMessage.StateWatched({ state: stateAt(0) })).expectNone()
+      s.subscription('state', DeviceSettingsMessage.StateWatched({ state: stateAt(1, 'ready') })).expectExact(ReadDeviceSettings)
+      s.resolve(ReadDeviceSettings, DeviceSettingsMessage.SettingsRead({ settings: defaultDeviceCockpitSettings }))
+      expect(s.model.saveError).toBe('Could not save.')
+
+      s.send(DeviceSettingsMessage.ToggledAutoShowFloating()).expectExact(SaveDeviceSettings.make({ patch: { autoShowFloating: false } }))
+      expect(s.model.saveError).toBe('')
+      s.resolve(SaveDeviceSettings, DeviceSettingsMessage.SettingsSaveFailed({ message: 'Could not save again.' }))
+      expect(s.model.saveError).toBe('Could not save again.')
+
+      s.send(DeviceSettingsMessage.ClickedRetry()).expectExact(LoadDeviceSettings)
+      expect(s.model.saveError).toBe('')
+      s.resolve(LoadDeviceSettings, DeviceSettingsMessage.SectionLoaded({ settings: defaultDeviceCockpitSettings, tools: plan, projects }))
+    }),
+  )
+
+  it.effect('waits and restarts the state stream after an error, keeping the settings and revision', () =>
+    Effect.gen(function* () {
+      const s = yield* loaded()
+      expect(s.subscriptions).toEqual(['state'])
+      s.subscription('state', DeviceSettingsMessage.StateWatched({ state: stateAt(3, 'ready') }))
+      s.subscription('state', DeviceSettingsMessage.StateStreamFailed({ message: 'The state dropped.' })).expectExact(WaitBeforeReconnect.make())
+      expect(s.model.reconnecting).toBe(true)
+      expect(s.model.lastRevision).toBe(3)
+      expect(s.model.settings).toEqual(defaultDeviceCockpitSettings)
+      s.resolve(WaitBeforeReconnect, DeviceSettingsMessage.ReconnectWatch())
+      expect(s.model.reconnecting).toBe(false)
+      expect(s.model.stateWatchEpoch).toBe(1)
+      expect(s.subscriptions).toEqual(['state-1'])
+      s.subscription('state-1', DeviceSettingsMessage.StateWatched({ state: stateAt(4, 'ready') })).expectExact(ReadDeviceSettings)
+      s.resolve(ReadDeviceSettings, DeviceSettingsMessage.SettingsRead({ settings: defaultDeviceCockpitSettings }))
+      expect(s.model.lastRevision).toBe(4)
+    }),
+  )
+
   it.effect('keeps a failed load retryable and shows a failed save until the next action', () =>
     Effect.gen(function* () {
       const s = yield* Story.make(DeviceSettingsNoDeps, {})
@@ -169,7 +212,7 @@ describe('DeviceSettings story', () => {
       s.send(DeviceSettingsMessage.ToggledAutoShowFloating())
         .expectExact(SaveDeviceSettings.make({ patch: { autoShowFloating: false } }))
         .resolve(SaveDeviceSettings, DeviceSettingsMessage.SettingsSaveFailed({ message: 'Could not save.' }))
-      expect(s.model.error).toBe('Could not save.')
+      expect(s.model.saveError).toBe('Could not save.')
       expect(s.model.saving).toBe('')
       expect(s.model.settings?.autoShowFloating).toBe(true)
     }),

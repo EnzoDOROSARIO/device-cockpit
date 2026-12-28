@@ -121,6 +121,24 @@ describe('DeviceSettings scene', () => {
     }),
   )
 
+  it.effect('keeps a failed save visible through a settings read until the next save clears it', () =>
+    Effect.gen(function* () {
+      const s = yield* opened()
+      s.click(HtmlLocator.role('switch', { name: 'Auto-show floating preview' }))
+        .expectExact(SaveDeviceSettings.make({ patch: { autoShowFloating: false } }))
+        .resolve(SaveDeviceSettings, DeviceSettingsMessage.SettingsSaveFailed({ message: 'Could not save.' }))
+      s.expect(Locator.text('Could not save.')).toExist()
+      s.subscription('state', DeviceSettingsMessage.StateWatched({ state: stateAt(0) })).expectNone()
+      s.subscription('state', DeviceSettingsMessage.StateWatched({ state: stateAt(1, 'ready') }))
+        .expectExact(ReadDeviceSettings)
+        .resolve(ReadDeviceSettings, DeviceSettingsMessage.SettingsRead({ settings: defaultDeviceCockpitSettings }))
+      s.expect(Locator.text('Could not save.')).toExist()
+      s.click(HtmlLocator.role('switch', { name: 'Auto-show floating preview' })).expectExact(SaveDeviceSettings.make({ patch: { autoShowFloating: false } }))
+      s.expect(Locator.text('Could not save.')).toBeAbsent()
+      s.resolve(SaveDeviceSettings, DeviceSettingsMessage.SettingsSaved({ settings: defaultDeviceCockpitSettings }))
+    }),
+  )
+
   it.effect('reads the settings again when the state revision moves, showing a change made elsewhere', () =>
     Effect.gen(function* () {
       const s = yield* opened()

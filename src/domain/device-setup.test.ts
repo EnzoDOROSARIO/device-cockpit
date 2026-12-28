@@ -15,7 +15,9 @@ import {
   toolPackageName,
 } from './device-setup.ts'
 import { initialDeviceCockpitState } from './device-state.ts'
+import type { DeviceCockpitState } from './device-state.ts'
 import { deviceToolNames, missingDeviceToolProgresses } from './device-tools.ts'
+import type { DeviceToolProgress } from './device-tools.ts'
 import { asDeviceId } from './device-values.ts'
 
 const devices = [
@@ -24,12 +26,32 @@ const devices = [
   { id: asDeviceId('phone-1'), platform: 'android' as const, name: 'Phone', version: '1', booted: true, physical: true },
 ]
 
+const stateWithHub = (hub: DeviceToolProgress, service: DeviceCockpitState['service']['state'] = 'ready'): DeviceCockpitState => ({
+  ...initialDeviceCockpitState(),
+  service: { state: service, detail: service === 'failed' ? 'The device hub is not installed.' : null },
+  tools: { ...missingDeviceToolProgresses, hub },
+})
+
 describe('device setup rules', () => {
   it('needs setup until onboarding is complete and devices are on', () => {
-    expect(setupIsNeeded(defaultDeviceCockpitSettings)).toBe(true)
-    expect(setupIsNeeded({ ...defaultDeviceCockpitSettings, onboardingCompleted: false, useDevices: true })).toBe(true)
-    expect(setupIsNeeded({ ...defaultDeviceCockpitSettings, onboardingCompleted: true, useDevices: false })).toBe(true)
-    expect(setupIsNeeded({ ...defaultDeviceCockpitSettings, onboardingCompleted: true, useDevices: true })).toBe(false)
+    const complete = { ...defaultDeviceCockpitSettings, onboardingCompleted: true, useDevices: true }
+    expect(setupIsNeeded(defaultDeviceCockpitSettings, null)).toBe(true)
+    expect(setupIsNeeded({ ...defaultDeviceCockpitSettings, onboardingCompleted: false, useDevices: true }, null)).toBe(true)
+    expect(setupIsNeeded({ ...defaultDeviceCockpitSettings, onboardingCompleted: true, useDevices: false }, null)).toBe(true)
+    expect(setupIsNeeded(complete, null)).toBe(false)
+  })
+
+  it('also needs setup when the known hub state is missing or failed, but not while unknown or during a normal start', () => {
+    const complete = { ...defaultDeviceCockpitSettings, onboardingCompleted: true, useDevices: true }
+    const installed = stateWithHub({ _tag: 'installed' })
+    expect(setupIsNeeded(complete, installed)).toBe(false)
+    expect(setupIsNeeded(complete, stateWithHub({ _tag: 'installing', step: 'Downloading packages', percent: 20 }))).toBe(false)
+    expect(setupIsNeeded(complete, stateWithHub({ _tag: 'missing' }))).toBe(true)
+    expect(setupIsNeeded(complete, stateWithHub({ _tag: 'failed', code: 'no-network', message: 'No network.', hint: 'Try again.' }))).toBe(true)
+    expect(setupIsNeeded(complete, stateWithHub({ _tag: 'missing' }, 'failed'))).toBe(true)
+    expect(setupIsNeeded(complete, stateWithHub({ _tag: 'missing' }, 'starting'))).toBe(false)
+    expect(setupIsNeeded(complete, stateWithHub({ _tag: 'missing' }, 'installing'))).toBe(false)
+    expect(setupIsNeeded(complete, stateWithHub({ _tag: 'installed' }, 'starting'))).toBe(false)
   })
 
   it('names tools and formats download sizes with exact bytes', () => {

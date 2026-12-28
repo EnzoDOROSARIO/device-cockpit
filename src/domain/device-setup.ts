@@ -15,7 +15,18 @@ export const setupSteps: ReadonlyArray<{ readonly step: SetupStep; readonly labe
   { step: 2, label: 'Agent access' },
 ]
 
-export const setupIsNeeded = (settings: DeviceCockpitSettings): boolean => !settings.onboardingCompleted || !settings.useDevices
+export const setupIsNeeded = (settings: DeviceCockpitSettings, state: Pick<DeviceCockpitState, 'service' | 'tools'> | null): boolean => {
+  if (!settings.onboardingCompleted || !settings.useDevices) {
+    return true
+  }
+  if (state === null) {
+    return false
+  }
+  if (state.service.state === 'starting' || state.service.state === 'installing') {
+    return false
+  }
+  return state.tools.hub._tag === 'missing' || state.tools.hub._tag === 'failed'
+}
 
 const toolDisplayNames: Readonly<Record<DeviceToolName, string>> = {
   hub: 'Device hub',

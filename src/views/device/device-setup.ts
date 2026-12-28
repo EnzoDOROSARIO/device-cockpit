@@ -60,6 +60,8 @@ export const DeviceSetupModel = Schema.Struct({
   retrySave: Schema.NullOr(SetupRetrySave),
   stateWatchEpoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   stateWatchError: Schema.NullOr(Schema.String),
+  stateKnown: Schema.Boolean,
+  dismissed: Schema.Boolean,
 })
 export type DeviceSetupModel = typeof DeviceSetupModel.Type
 
@@ -82,6 +84,8 @@ const initialModel: DeviceSetupModel = {
   retrySave: null,
   stateWatchEpoch: 0,
   stateWatchError: null,
+  stateKnown: false,
+  dismissed: false,
 }
 
 export class ReadSetupSettings extends Command.Service<ReadSetupSettings>()(`${deviceCockpitPluginId}/ReadSetupSettings`, {
@@ -277,27 +281,31 @@ export const DeviceSetupDialogNoDeps = DeviceSetupDef.make({
   init: $ => $.set(initialModel).run(ReadSetupSettings.make(), ReadSetupPlan.make()),
   subscriptions: ({ model }) => {
     if (model.hidden) {
-      return []
+      const settings = latestValueOf(model.settings)
+      if (model.dismissed || settings === null || !settings.useDevices || !settings.onboardingCompleted) {
+        return []
+      }
     }
     const name = model.stateWatchEpoch === 0 ? 'device-setup-state' : `device-setup-state-${model.stateWatchEpoch}`
-    return [
-      Subscription.make(
-        name,
-        deviceSetupStateChanges.pipe(
-          Stream.map(state => DeviceSetupMessage.ReceivedState({ state })),
-          Stream.catch(error => Stream.make(DeviceSetupMessage.StateStreamFailed({ message: error.message }))),
-        ),
+    const stateSubscription = Subscription.make(
+      name,
+      deviceSetupStateChanges.pipe(
+        Stream.map(state => DeviceSetupMessage.ReceivedState({ state })),
+        Stream.catch(error => Stream.make(DeviceSetupMessage.StateStreamFailed({ message: error.message }))),
       ),
-      HtmlSubscription.onDocument('keydown', ({ key }) => (key === 'Escape' ? DeviceSetupMessage.PressedClose() : undefined)),
-    ]
+    )
+    return model.hidden
+      ? [stateSubscription]
+      : [stateSubscription, HtmlSubscription.onDocument('keydown', ({ key }) => (key === 'Escape' ? DeviceSetupMessage.PressedClose() : undefined))]
   },
   update: {
     SucceededReadSettings: ($, { settings }) => {
+      const needed = setupIsNeeded(settings, $.model.stateKnown ? $.model.state : null)
       const next: DeviceSetupModel = {
         ...$.model,
         settings: answeredWith(settings),
         settingsError: null,
-        ...(setupIsNeeded(settings) ? null : { hidden: true }),
+        ...(needed ? null : { hidden: true }),
       }
       if (next.hidden) {
         return $.set(next)
@@ -316,15 +324,18 @@ export const DeviceSetupDialogNoDeps = DeviceSetupDef.make({
       if (state.revision < $.model.state.revision) {
         return $.evolve({})
       }
-      const next: DeviceSetupModel = { ...$.model, state, stateWatchError: null }
-      const auto = withAutoRefresh(next)
+      const next: DeviceSetupModel = { ...$.model, state, stateKnown: true, stateWatchError: null }
+      const settings = latestValueOf(next.settings)
+      const needed = settings !== null && setupIsNeeded(settings, state)
+      const shown: DeviceSetupModel = needed && next.hidden && !next.dismissed ? { ...next, hidden: false, step: 0 } : next
+      const auto = withAutoRefresh(shown)
       return auto.refresh ? $.set(auto.model).run(RefreshSetupState.make()) : $.set(auto.model)
     },
     StateStreamFailed: ($, { message }) => $.evolve({ stateWatchError: message }),
     PressedRetrySettings: $ => $.evolve({ settings: readingAnswer($.model.settings) }).run(ReadSetupSettings.make()),
     PressedRetryPlan: $ => $.evolve({ plan: readingAnswer($.model.plan) }).run(ReadSetupPlan.make()),
     PressedRetryStateWatch: $ => $.evolve({ state: initialDeviceCockpitState(), stateWatchError: null, stateWatchEpoch: $.model.stateWatchEpoch + 1 }),
-    PressedClose: $ => (isBusy($.model) ? $.evolve({}) : $.evolve({ hidden: true })),
+    PressedClose: $ => (isBusy($.model) ? $.evolve({}) : $.evolve({ hidden: true, dismissed: true })),
     PressedToggleHub: $ => {
       if (isBusy($.model)) {
         return $.evolve({})
@@ -385,7 +396,7 @@ export const DeviceSetupDialogNoDeps = DeviceSetupDef.make({
         retrySave: null,
       }
       if (intent === 'done') {
-        return $.set({ ...base, hidden: true })
+        return $.set({ ...base, hidden: true, dismissed: true })
       }
       if (intent === 'useDevices') {
         const next: DeviceSetupModel = { ...base, hubRequested: false }
@@ -430,7 +441,10 @@ export const DeviceSetupDialogNoDeps = DeviceSetupDef.make({
       if (state.revision < $.model.state.revision) {
         return $.evolve({ refreshing: false, refreshError: null })
       }
-      return $.evolve({ state, refreshing: false, refreshError: null, stateWatchError: null })
+      const base: DeviceSetupModel = { ...$.model, state, stateKnown: true, refreshing: false, refreshError: null, stateWatchError: null }
+      const settings = latestValueOf(base.settings)
+      const needed = settings !== null && setupIsNeeded(settings, state)
+      return $.set(needed && base.hidden && !base.dismissed ? { ...base, hidden: false, step: 0 } : base)
     },
     RefreshFailed: ($, { message }) => $.evolve({ refreshing: false, refreshError: message }),
     PressedCheckAgain: $ => {
