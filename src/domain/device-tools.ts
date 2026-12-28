@@ -63,31 +63,38 @@ export interface DeviceToolSpec {
   readonly sizeBytes: number
   readonly folder: string
   readonly entry: string
+  readonly checksumSha256?: string
 }
+
+const HUB_FOLDER = 'tools/expo-device-hub-0.26.1'
 
 export const deviceToolSpecs: Readonly<Record<DeviceToolName, DeviceToolSpec>> = {
   hub: {
     version: '0.26.1',
     source: 'https://registry.npmjs.org/expo-device-hub/-/expo-device-hub-0.26.1.tgz',
-    sizeBytes: 7_340_032,
-    folder: 'hub-0.26.1',
+    sizeBytes: 39_185_346,
+    folder: HUB_FOLDER,
     entry: 'node_modules/expo-device-hub/dist/server/cli.mjs',
   },
   agent: {
     version: '0.22.0',
     source: 'https://registry.npmjs.org/agent-device/-/agent-device-0.22.0.tgz',
-    sizeBytes: 4_912_128,
-    folder: 'agent-0.22.0',
+    sizeBytes: 5_428_822,
+    folder: 'tools/agent-device-0.22.0',
     entry: 'node_modules/agent-device/bin/agent-device.mjs',
   },
   androidPhoneHelper: {
     version: '4.0',
     source: 'https://github.com/Genymobile/scrcpy/releases/download/v4.0/scrcpy-server-v4.0',
-    sizeBytes: 72_704,
-    folder: 'android-phone-helper-4.0',
+    sizeBytes: 732_226,
+    folder: `${HUB_FOLDER}/node_modules/expo-device-hub/vendor/serve-emu/vendor`,
     entry: 'scrcpy-server-v4.0',
+    checksumSha256: '84924bd564a1eb6089c872c7521f968058977f91f5ff02514a8c74aff3210f3a',
   },
 }
+
+export const androidPhoneHelperPathInHub = (hubRoot: string): string =>
+  `${hubRoot}/node_modules/expo-device-hub/vendor/serve-emu/vendor/${deviceToolSpecs.androidPhoneHelper.entry}`
 
 const toolLabel: Readonly<Record<DeviceToolName, string>> = {
   hub: 'the device hub',

@@ -51,6 +51,7 @@ export interface DeviceServiceShape {
   readonly liveInput: (input: LiveInputBatch) => Effect.Effect<LiveInputAck, DeviceCockpitOperationError>
   readonly tools: DeviceToolsShape
   readonly agentCommands: AgentCommandsShape
+  readonly stop?: Effect.Effect<void>
 }
 
 export class DeviceService extends Context.Service<DeviceService, DeviceServiceShape>()(`${deviceCockpitPluginId}/server/DeviceService`) {}

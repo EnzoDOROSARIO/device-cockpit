@@ -1,0 +1,535 @@
+import { describe, expect, it } from '@effect/vitest'
+import { Clock, Deferred, Duration, Effect, Fiber, Path, Ref, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
+import { mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { makeFakeAgentCommands } from '../testing/fake-agent-commands.ts'
+import { makeNodeSpawner, nodeFileSystem } from '../../test/node-platform.ts'
+import { DeviceOperationFailed } from '../domain/device-errors.ts'
+import type { DeviceAction } from '../domain/device-actions.ts'
+import type { DeviceDetail } from '../domain/device-detail.ts'
+import type { DevicePlatformShape, PlatformLiveRequest } from './device-platform.ts'
+import type { DeviceHubShape } from './device-hub.ts'
+import { LIVE_STREAM_MAX_MS, LIVE_TICKET_TTL_MS, decodeLiveFrameChunk } from '../domain/device-live.ts'
+import type { LiveFrame } from '../domain/device-live.ts'
+import { asDeviceId } from '../domain/device-values.ts'
+import type { Device, DeviceId } from '../domain/device-values.ts'
+import type { PlatformListResult } from '../domain/device-agent.ts'
+import type { PlatformSupport } from '../domain/device-state.ts'
+import type { LiveInputEvent } from '../domain/device-input.ts'
+import { makeRealDeviceService } from './device-service-real.ts'
+
+const tempDir = (prefix: string) => mkdtemp(join('/tmp', prefix))
+
+interface FakePlatformState {
+  available: PlatformSupport
+  listed: PlatformListResult
+  startResult: Device | null
+  shutdownFailure: string | null
+  frames: (request: PlatformLiveRequest) => Stream.Stream<LiveFrame>
+}
+
+interface FakePlatform {
+  readonly shape: DevicePlatformShape
+  readonly state: Ref.Ref<FakePlatformState>
+  readonly listCalls: Ref.Ref<number>
+  readonly startCalls: Ref.Ref<ReadonlyArray<DeviceId>>
+  readonly shutdownCalls: Ref.Ref<ReadonlyArray<DeviceId>>
+  readonly inputCalls: Ref.Ref<ReadonlyArray<ReadonlyArray<LiveInputEvent>>>
+  readonly liveCalls: Ref.Ref<number>
+  readonly liveStarted: Deferred.Deferred<void>
+}
+
+const emptyDetail = (deviceId: DeviceId, platform: 'ios' | 'android'): DeviceDetail => ({
+  deviceId,
+  platform,
+  foregroundApp: null,
+  appearance: platform === 'ios' ? 'light' : 'dark',
+  textSize: 'default',
+  reduceMotion: null,
+  increaseContrast: null,
+  reduceTransparency: null,
+  showBorders: null,
+  voiceOver: null,
+  networkEnabled: null,
+  liquidGlass: null,
+  colorFilter: null,
+  orientation: 'portrait',
+  location: null,
+  fold: { shape: null, stance: null, posture: null },
+})
+
+const makeFakePlatform = (platform: 'ios' | 'android', devices: ReadonlyArray<Device>): Effect.Effect<FakePlatform> =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make<FakePlatformState>({
+      available: { available: true, reason: null, listIncomplete: false },
+      listed: { devices, incomplete: false, detail: null },
+      startResult: null,
+      shutdownFailure: null,
+      frames: () =>
+        Stream.make({
+          _tag: 'screen',
+          flags: 0,
+          timestamp: 1,
+          screen: { width: 100, height: 200, orientation: 'portrait', quarterTurns: 0, inputAvailable: true, inputUnavailableReason: null },
+        }),
+    })
+    const listCalls = yield* Ref.make(0)
+    const startCalls = yield* Ref.make<ReadonlyArray<DeviceId>>([])
+    const shutdownCalls = yield* Ref.make<ReadonlyArray<DeviceId>>([])
+    const inputCalls = yield* Ref.make<ReadonlyArray<ReadonlyArray<LiveInputEvent>>>([])
+    const liveCalls = yield* Ref.make(0)
+    const liveStarted = yield* Deferred.make<void>()
+    const shape: DevicePlatformShape = {
+      platform,
+      availability: Effect.map(Ref.get(state), current => current.available),
+      list: Effect.gen(function* () {
+        yield* Ref.update(listCalls, value => value + 1)
+        return (yield* Ref.get(state)).listed
+      }),
+      start: input =>
+        Effect.gen(function* () {
+          yield* Ref.update(startCalls, calls => [...calls, input.deviceId])
+          const current = yield* Ref.get(state)
+          return current.startResult ?? { id: input.deviceId, platform, name: input.name, version: '1.0', booted: true, physical: false }
+        }),
+      shutDown: deviceId =>
+        Effect.gen(function* () {
+          yield* Ref.update(shutdownCalls, calls => [...calls, deviceId])
+          const failure = (yield* Ref.get(state)).shutdownFailure
+          if (failure !== null) {
+            return yield* Effect.fail(new DeviceOperationFailed({ message: failure }))
+          }
+        }),
+      detail: deviceId => Effect.succeed(emptyDetail(deviceId, platform)),
+      action: (deviceId, _action: DeviceAction) => Effect.succeed(emptyDetail(deviceId, platform)),
+      screenshot: () => Effect.succeed<Uint8Array>(new Uint8Array(new ArrayBuffer(4))),
+      accessibility: () => Effect.succeed({ screen: { width: 100, height: 200 }, elements: [] }),
+      eventLog: () => Stream.make({ at: 1, summary: 'event' }),
+      foregroundApp: () => Stream.succeed({ appId: null }),
+      liveFrames: request =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            yield* Ref.update(liveCalls, value => value + 1)
+            yield* Deferred.succeed(liveStarted, undefined).pipe(Effect.ignore)
+            return (yield* Ref.get(state)).frames(request)
+          }),
+        ),
+      input: (_deviceId, events) => Ref.update(inputCalls, calls => [...calls, events]),
+    }
+    return { shape, state, listCalls, startCalls, shutdownCalls, inputCalls, liveCalls, liveStarted }
+  })
+
+const makeFakeHub = () =>
+  Effect.gen(function* () {
+    const stopCalls = yield* Ref.make(0)
+    const ensureCalls = yield* Ref.make(0)
+    const ready = yield* Deferred.make<void>()
+    yield* Deferred.succeed(ready, undefined)
+    const shape: DeviceHubShape = {
+      ensureReady: Effect.gen(function* () {
+        yield* Ref.update(ensureCalls, value => value + 1)
+        return { state: 'ready' as const, detail: null }
+      }),
+      stop: Ref.update(stopCalls, value => value + 1).pipe(Effect.asVoid),
+      statusChanges: Stream.empty,
+      call: () => Effect.fail(new DeviceOperationFailed({ message: 'unused' })),
+      openStream: () => Effect.fail(new DeviceOperationFailed({ message: 'unused' })),
+      openSocket: () => Effect.fail(new DeviceOperationFailed({ message: 'unused' })),
+    }
+    return { shape, stopCalls, ensureCalls }
+  })
+
+const iosDevice = (id: string, name = 'iPhone', booted = true): Device => ({
+  id: asDeviceId(id),
+  platform: 'ios',
+  name,
+  version: 'iOS 17.5',
+  booted,
+  physical: false,
+})
+
+const androidDevice = (id: string, name = 'Pixel AVD', booted = true, physical = false): Device => ({
+  id: asDeviceId(id),
+  platform: 'android',
+  name,
+  version: 'Android 15',
+  booted,
+  physical,
+})
+
+const collectFrames = (bytes: ReadonlyArray<Uint8Array>): ReadonlyArray<ReturnType<typeof decodeLiveFrameChunk>['frames'][number]> => {
+  let pending: Uint8Array = new Uint8Array()
+  const frames: Array<ReturnType<typeof decodeLiveFrameChunk>['frames'][number]> = []
+  for (const chunk of bytes) {
+    const step = decodeLiveFrameChunk(pending, chunk)
+    frames.push(...step.frames)
+    pending = step.rest
+  }
+  return frames
+}
+
+describe('real DeviceService', () => {
+  it.effect('reads settings from the plugin data folder, writes them atomically, and treats an unreadable file as off', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-settings-'))
+        const dataDir = join(dir, 'data')
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const commands = yield* makeFakeAgentCommands()
+        const makeService = () =>
+          makeRealDeviceService({
+            dataDir,
+            fs: nodeFileSystem,
+            path,
+            spawner: makeNodeSpawner(),
+            nodePath: globalThis.process.execPath,
+            npmPath: join(dir, 'missing-npm'),
+            platformIos: ios.shape,
+            platformAndroid: android.shape,
+            hub: hub.shape,
+            agentCommands: commands,
+          })
+        const service = yield* makeService()
+        expect(yield* service.readSettings).toEqual({
+          useDevices: false,
+          agentAccess: false,
+          projectAgentAccess: {},
+          autoShowFloating: true,
+          onboardingCompleted: false,
+        })
+        expect((yield* service.state).service).toEqual({ state: 'disabled', detail: null })
+        const saved = yield* service.saveSettings({ useDevices: true, agentAccess: true })
+        expect(saved).toMatchObject({ useDevices: true, agentAccess: true, onboardingCompleted: true })
+        const file = join(dataDir, 'settings', 'settings.json')
+        expect((yield* Effect.promise(() => stat(file))).mode & 0o777).toBe(0o600)
+        expect(JSON.parse(yield* Effect.promise(() => readFile(file, 'utf8')))).toEqual(saved)
+        expect(yield* Effect.promise(() => readdir(join(dataDir, 'settings')))).toEqual(['settings.json'])
+        const refreshed = yield* service.refresh
+        expect(refreshed.service).toEqual({ state: 'ready', detail: null })
+        expect(refreshed.devices.map(device => device.id)).toEqual(['ios-1'])
+        const stopped = yield* service.saveSettings({ useDevices: false })
+        expect(stopped).toMatchObject({ useDevices: false, agentAccess: false })
+        expect(yield* Ref.get(hub.stopCalls)).toBe(1)
+        expect((yield* service.state).service).toEqual({ state: 'disabled', detail: null })
+        expect((yield* service.state).devices).toEqual([])
+        yield* service.stop
+
+        yield* Effect.promise(() => writeFile(file, '{broken'))
+        const broken = yield* makeService()
+        expect(yield* broken.readSettings).toMatchObject({ useDevices: false, agentAccess: false })
+        const brokenState = yield* broken.state
+        expect(brokenState.service.state).toBe('disabled')
+        expect(brokenState.service.detail).toContain('could not be read')
+        yield* broken.saveSettings({ useDevices: true })
+        expect((yield* broken.state).service).toEqual({ state: 'idle', detail: null })
+        yield* broken.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('keeps known devices when a list is incomplete and replaces them on a complete list', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-list-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [androidDevice('Pixel AVD')])
+        const hub = yield* makeFakeHub()
+        const commands = yield* makeFakeAgentCommands()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          spawner: makeNodeSpawner(),
+          nodePath: globalThis.process.execPath,
+          npmPath: join(dir, 'missing-npm'),
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          hub: hub.shape,
+          agentCommands: commands,
+        })
+        yield* service.saveSettings({ useDevices: true })
+        const first = yield* service.refresh
+        expect(first.devices.map(device => device.id).toSorted()).toEqual(['Pixel AVD', 'ios-1'])
+        yield* Ref.update(ios.state, current => ({
+          ...current,
+          listed: { devices: [], incomplete: true, detail: 'simctl timed out' },
+        }))
+        const second = yield* service.refresh
+        expect(second.platforms.ios.listIncomplete).toBe(true)
+        expect(second.devices.filter(device => device.platform === 'ios').map(device => device.id)).toEqual(['ios-1'])
+        yield* Ref.update(ios.state, current => ({
+          ...current,
+          listed: { devices: [iosDevice('ios-2', 'iPhone 2')], incomplete: false, detail: null },
+        }))
+        const third = yield* service.refresh
+        expect(third.platforms.ios.listIncomplete).toBe(false)
+        expect(third.devices.filter(device => device.platform === 'ios').map(device => device.id)).toEqual(['ios-2'])
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('records openedBy, boots a stopped Android device under its new id with openedAs, and shuts down all sessions', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-open-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1', 'iPhone 1', true)])
+        const android = yield* makeFakePlatform('android', [androidDevice('Pixel AVD', 'Pixel AVD', false)])
+        const bootedAndroid: Device = {
+          id: asDeviceId('emulator-5554'),
+          platform: 'android',
+          name: 'Pixel AVD',
+          version: 'Android 15',
+          booted: true,
+          physical: false,
+        }
+        yield* Ref.update(android.state, current => ({ ...current, startResult: bootedAndroid }))
+        const hub = yield* makeFakeHub()
+        const commands = yield* makeFakeAgentCommands()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          spawner: makeNodeSpawner(),
+          nodePath: globalThis.process.execPath,
+          npmPath: join(dir, 'missing-npm'),
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          hub: hub.shape,
+          agentCommands: commands,
+        })
+        yield* service.saveSettings({ useDevices: true, agentAccess: true })
+        const booting = yield* service.open({
+          threadId: 'thread-1',
+          deviceId: asDeviceId('Pixel AVD'),
+          platform: 'android',
+          openedBy: 'person',
+        })
+        yield* TestClock.adjust(Duration.millis(10))
+        expect(booting).toMatchObject({
+          threadId: 'thread-1',
+          deviceId: 'emulator-5554',
+          platform: 'android',
+          openedBy: 'person',
+          openedAs: 'Pixel AVD',
+        })
+        expect(yield* Ref.get(android.startCalls)).toEqual(['Pixel AVD'])
+        const detail = yield* service.detail({ threadId: 'thread-1', deviceId: asDeviceId('Pixel AVD') })
+        expect(detail.deviceId).toBe('emulator-5554')
+        const iosSession = yield* service.open({
+          threadId: 'thread-2',
+          deviceId: asDeviceId('ios-1'),
+          platform: 'ios',
+          openedBy: 'agent',
+        })
+        expect(iosSession.openedBy).toBe('agent')
+        const agent2 = yield* service.open({
+          threadId: 'thread-3',
+          deviceId: asDeviceId('ios-1'),
+          platform: 'ios',
+          openedBy: 'person',
+        })
+        expect(agent2.threadId).toBe('thread-3')
+        yield* commands.create({ threadId: 'thread-2', deviceId: asDeviceId('ios-1'), platform: 'ios' })
+        yield* commands.create({ threadId: 'thread-3', deviceId: asDeviceId('ios-1'), platform: 'ios' })
+        yield* commands.create({ threadId: 'thread-1', deviceId: asDeviceId('emulator-5554'), platform: 'android' })
+        const closed = yield* service.close({ threadId: 'thread-2', deviceId: asDeviceId('ios-1') })
+        expect(closed).toEqual({ closedSessions: 1, poweredOff: false })
+        expect((yield* service.state).sessions.map(session => session.threadId).toSorted()).toEqual(['thread-1', 'thread-3'])
+        const shutdown = yield* service.close({ threadId: 'thread-3', deviceId: asDeviceId('ios-1'), shutdown: true })
+        expect(shutdown).toEqual({ closedSessions: 1, poweredOff: true })
+        expect(yield* Ref.get(ios.shutdownCalls)).toEqual(['ios-1'])
+        expect((yield* service.state).sessions.map(session => session.threadId)).toEqual(['thread-1'])
+        const missing = yield* Effect.flip(service.close({ threadId: 'thread-9', shutdown: true }))
+        expect(missing).toMatchObject({ _tag: 'DeviceOperationFailed' })
+        const shutdownAndroid = yield* service.shutDown({ deviceId: asDeviceId('emulator-5554'), platform: 'android' })
+        expect(shutdownAndroid).toEqual({ poweredOff: true })
+        expect(yield* Ref.get(android.shutdownCalls)).toEqual(['emulator-5554'])
+        expect((yield* service.state).sessions).toEqual([])
+        expect(yield* Effect.map(commands.ended, ended => ended.length)).toBe(3)
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('gives a live ticket one stream, expires it after 10 s, ends at 60 s, and releases held input', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-live-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        yield* Ref.update(ios.state, current => ({
+          ...current,
+          frames: request => {
+            const screen = {
+              _tag: 'screen' as const,
+              flags: 0,
+              timestamp: 10,
+              screen: { width: 100, height: 200, orientation: 'portrait' as const, quarterTurns: 0, inputAvailable: true, inputUnavailableReason: null },
+            }
+            void request
+            return Stream.concat(Stream.make(screen), Stream.never)
+          },
+        }))
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const commands = yield* makeFakeAgentCommands()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          spawner: makeNodeSpawner(),
+          nodePath: globalThis.process.execPath,
+          npmPath: join(dir, 'missing-npm'),
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          hub: hub.shape,
+          agentCommands: commands,
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* service.open({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios', openedBy: 'person' })
+        expect((yield* service.state).sessions).toHaveLength(1)
+        const now = yield* Clock.currentTimeMillis
+        const ticket = yield* service.liveTicket({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), media: 'h264' })
+        expect(ticket.expiresAt).toBe(now + LIVE_TICKET_TTL_MS)
+        expect(ticket.maxStreamMs).toBe(LIVE_STREAM_MAX_MS)
+        const streamFiber = yield* Effect.forkChild(Stream.runCollect(service.liveVideo(ticket.ticket)))
+        yield* Deferred.await(ios.liveStarted)
+        const refused = yield* Effect.flip(Stream.runCollect(service.liveVideo(ticket.ticket)))
+        expect(refused).toMatchObject({ _tag: 'LiveTicketRefused', reason: 'ended' })
+        yield* TestClock.adjust(Duration.millis(LIVE_STREAM_MAX_MS))
+        const bytes = yield* Fiber.join(streamFiber)
+        const frames = collectFrames(bytes)
+        expect(frames[0]?._tag).toBe('screen')
+        expect(frames.at(-1)).toMatchObject({ _tag: 'end', reason: 'max-lifetime' })
+        const expiredTicket = yield* service.liveTicket({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), media: 'h264' })
+        yield* TestClock.adjust(Duration.millis(LIVE_TICKET_TTL_MS + 1))
+        const expired = yield* Effect.flip(Stream.runCollect(service.liveVideo(expiredTicket.ticket)))
+        expect(expired).toMatchObject({ _tag: 'LiveTicketRefused', reason: 'expired' })
+        const inputTicket = yield* service.liveTicket({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), media: 'h264' })
+        const batch = [
+          { _tag: 'pointer' as const, action: 'begin' as const, x: 0.2, y: 0.3 },
+          { _tag: 'key' as const, action: 'down' as const, code: 'KeyA', key: 'a', modifiers: { alt: false, ctrl: false, meta: false, shift: false } },
+        ]
+        expect(yield* service.liveInput({ viewerId: inputTicket.viewerId, batchSeq: 0, events: batch })).toEqual({ batchSeq: 0 })
+        const stale = yield* Effect.flip(service.liveInput({ viewerId: inputTicket.viewerId, batchSeq: 0, events: [] }))
+        expect(stale).toMatchObject({ _tag: 'LiveInputRefused', reason: 'stale-batch' })
+        yield* service.close({ threadId: 'thread-1', deviceId: asDeviceId('ios-1') })
+        const calls = yield* Ref.get(ios.inputCalls)
+        expect(calls.at(-1)).toEqual([
+          { _tag: 'pointer', action: 'end', x: 0.2, y: 0.3 },
+          { _tag: 'key', action: 'up', code: 'KeyA', key: 'a', modifiers: { alt: false, ctrl: false, meta: false, shift: false } },
+        ])
+        const ended = yield* Effect.flip(service.liveInput({ viewerId: inputTicket.viewerId, batchSeq: 1, events: [] }))
+        expect(ended).toMatchObject({ _tag: 'LiveInputRefused', reason: 'viewer-ended' })
+        yield* service.saveSettings({ useDevices: false })
+        expect(yield* Ref.get(hub.stopCalls)).toBe(1)
+        const state = yield* service.state
+        expect(state.service).toEqual({ state: 'disabled', detail: null })
+        expect(state.sessions).toEqual([])
+        const offTicket = yield* Effect.flip(service.liveTicket({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), media: 'h264' }))
+        expect(offTicket).toMatchObject({ _tag: 'DevicesOff' })
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('ends an active stream with device-closed when its device stops', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-stopstream-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const commands = yield* makeFakeAgentCommands()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          spawner: makeNodeSpawner(),
+          nodePath: globalThis.process.execPath,
+          npmPath: join(dir, 'missing-npm'),
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          hub: hub.shape,
+          agentCommands: commands,
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* service.open({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios', openedBy: 'person' })
+        const ticket = yield* service.liveTicket({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), media: 'h264' })
+        const fiber = yield* Effect.forkChild(Stream.runCollect(service.liveVideo(ticket.ticket)))
+        yield* Deferred.await(ios.liveStarted)
+        yield* service.shutDown({ deviceId: asDeviceId('ios-1'), platform: 'ios' })
+        const bytes = yield* Fiber.join(fiber)
+        const frames = collectFrames(bytes)
+        expect(frames.at(-1)).toMatchObject({ _tag: 'end', reason: 'device-closed' })
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('stops everything and ends viewers when the Android phone helper checksum is wrong', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-checksum-'))
+        const dataDir = join(dir, 'data')
+        const npm = join(dir, 'npm')
+        yield* Effect.promise(() =>
+          writeFile(
+            npm,
+            `#!/bin/sh
+mkdir -p node_modules/expo-device-hub/dist/server
+echo ok > node_modules/expo-device-hub/dist/server/cli.mjs
+`,
+            { mode: 0o700 },
+          ),
+        )
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const commands = yield* makeFakeAgentCommands()
+        const service = yield* makeRealDeviceService({
+          dataDir,
+          fs: nodeFileSystem,
+          path,
+          spawner: makeNodeSpawner(),
+          nodePath: globalThis.process.execPath,
+          npmPath: npm,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          hub: hub.shape,
+          agentCommands: commands,
+          fetchImpl: async () => new Response(new TextEncoder().encode('wrong'), { status: 200 }),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        yield* service.refresh
+        yield* service.open({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios', openedBy: 'person' })
+        yield* service.tools.install('hub')
+        const error = yield* Effect.flip(service.tools.install('androidPhoneHelper'))
+        expect(error).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: 'wrong-checksum' })
+        expect(yield* Ref.get(hub.stopCalls)).toBe(1)
+        const state = yield* service.state
+        expect(state.service.state).toBe('failed')
+        expect(state.service.detail).toContain('checksum')
+        expect(state.sessions).toEqual([])
+        expect(state.devices).toEqual([])
+        expect((yield* service.tools.plan).tools.find(tool => tool.name === 'androidPhoneHelper')).toMatchObject({ installed: false })
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+})

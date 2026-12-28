@@ -136,6 +136,7 @@ declare module '@notrecode/kernel/contribution' {
     operation: OperationDef<I, O, E, K>,
   ) => {
     readonly impl: (spec: { readonly name: string; readonly run: (input: I) => RunOf<K, O, E | InvokeError, Kernel> }) => Contribution
+    readonly observe: (spec: { readonly name: string; readonly tap: (event: ObserveEvent<I, O, E>) => Effect.Effect<void, never, Kernel> }) => Contribution
   }
 }
 
@@ -828,4 +829,25 @@ declare module '@notrecode/web-plugin/select-field' {
 
   /** The select's own classes, for a control that draws the same field another way (`selectFieldClasses`). */
   export const selectFieldClasses: Readonly<Record<'trigger' | 'value' | 'chevron', string>>
+}
+
+declare module '@notrecode/runtime-contracts/services' {
+  import type { Context } from 'effect'
+
+  export interface RuntimeConfigShape {
+    readonly home: string
+    readonly project: string | null
+    readonly dataDir: string
+    readonly sqlite: string
+    readonly approvals: { readonly mode: string }
+  }
+  const RuntimeConfigBase: Context.ServiceClass<RuntimeConfig, 'notrecode/runtime/RuntimeConfig', RuntimeConfigShape>
+  export class RuntimeConfig extends RuntimeConfigBase {}
+
+  export interface PluginControlShape {
+    readonly home: string
+    readonly project: string | null
+  }
+  const PluginControlBase: Context.ServiceClass<PluginControl, 'notrecode/runtime/PluginControl', PluginControlShape>
+  export class PluginControl extends PluginControlBase {}
 }

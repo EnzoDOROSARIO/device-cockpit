@@ -13,13 +13,14 @@ import { deviceCockpitViewExposures } from './exposures.ts'
 import { pageHandlerEntries } from './server/handlers/index.ts'
 import { pageContributions } from './server/plugin-contributions.ts'
 import { DeviceService } from './server/device-service.ts'
+import { threadCleanupContributions } from './server/thread-observers.ts'
 import { deviceCockpitUiContributions } from './ui-metadata.ts'
 
-export interface DeviceCockpitPluginOptions {
-  readonly deviceServiceLayer: Layer.Layer<DeviceService>
+export interface DeviceCockpitPluginOptions<E = never, R = never> {
+  readonly deviceServiceLayer: Layer.Layer<DeviceService, E, R>
 }
 
-export const buildDeviceCockpitPlugin = (options: DeviceCockpitPluginOptions) =>
+export const buildDeviceCockpitPlugin = <E = never, R = never>(options: DeviceCockpitPluginOptions<E, R>) =>
   definePlugin({
     id: deviceCockpitPluginId,
     version: '0.1.0',
@@ -27,9 +28,17 @@ export const buildDeviceCockpitPlugin = (options: DeviceCockpitPluginOptions) =>
     setup: Effect.gen(function* () {
       const services = yield* Layer.build(options.deviceServiceLayer)
       const deviceService = Context.get(services, DeviceService)
-      yield* Effect.addFinalizer(() => deviceService.agentCommands.endAll.pipe(Effect.ignore))
+      yield* Effect.addFinalizer(() =>
+        Effect.gen(function* () {
+          if (deviceService.stop !== undefined) {
+            yield* deviceService.stop.pipe(Effect.ignore)
+          }
+          yield* deviceService.agentCommands.endAll.pipe(Effect.ignore)
+        }),
+      )
       return [
         ...pageContributions(pageHandlerEntries(deviceService)),
+        ...threadCleanupContributions(deviceService.agentCommands),
         whenLoaded(exposeTools({ name: deviceCockpitPluginId, entries: deviceCockpitViewExposures })),
         contributeHttpStream({
           plugin: deviceCockpitPluginId,

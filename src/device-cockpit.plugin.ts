@@ -1,4 +1,4 @@
 import { buildDeviceCockpitPlugin } from './device-cockpit-plugin.ts'
-import { layerDeviceService } from './server/device-service.ts'
+import { layerRealDeviceService } from './server/device-service-layer.ts'
 
-export default buildDeviceCockpitPlugin({ deviceServiceLayer: layerDeviceService })
+export default buildDeviceCockpitPlugin({ deviceServiceLayer: layerRealDeviceService })

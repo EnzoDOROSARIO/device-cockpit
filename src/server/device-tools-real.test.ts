@@ -1,0 +1,227 @@
+import { describe, expect, it } from '@effect/vitest'
+import { Effect, Fiber, Path, Stream } from 'effect'
+import { chmod, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { deviceToolSpecs } from '../domain/device-tools.ts'
+import { makeRealDeviceTools } from './device-tools-real.ts'
+import type { RealDeviceToolsOptions } from './device-tools-real.ts'
+import { makeNodeSpawner, nodeFileSystem } from '../../test/node-platform.ts'
+
+const tempDir = (prefix: string) => mkdtemp(join('/tmp', prefix))
+
+const scriptFile = async (dir: string, name: string, body: string): Promise<string> => {
+  const file = join(dir, name)
+  await writeFile(file, body, { mode: 0o700 })
+  await chmod(file, 0o700)
+  return file
+}
+
+const okNpm = `#!/bin/sh
+if grep -q expo-device-hub package.json; then
+  mkdir -p node_modules/expo-device-hub/dist/server
+  echo "console.log('hub')" > node_modules/expo-device-hub/dist/server/cli.mjs
+else
+  mkdir -p node_modules/agent-device/bin
+  echo "console.log('agent')" > node_modules/agent-device/bin/agent-device.mjs
+fi
+echo "added 1 package"
+`
+
+const failingNpm = (message: string) => `#!/bin/sh
+echo "${message}" >&2
+exit 1
+`
+
+const withPath = <A, E>(effect: Effect.Effect<A, E, Path.Path>) => Effect.provide(effect, Path.layer)
+
+const makeTools = (
+  dataDir: string,
+  npmPath: string,
+  extra: Partial<Omit<RealDeviceToolsOptions, 'dataDir' | 'fs' | 'path' | 'spawner' | 'nodePath' | 'npmPath'>> = {},
+) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    return yield* makeRealDeviceTools({
+      dataDir,
+      fs: nodeFileSystem,
+      path,
+      spawner: makeNodeSpawner(),
+      nodePath: globalThis.process.execPath,
+      npmPath,
+      ...extra,
+    })
+  })
+
+describe('real DeviceTools', () => {
+  it.effect('installs the pinned hub and agent with npm ci, and a second call does nothing', () =>
+    withPath(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-tools-ok-'))
+        const dataDir = join(dir, 'data')
+        const npm = yield* Effect.promise(() => scriptFile(dir, 'npm', okNpm))
+        const tools = yield* makeTools(dataDir, npm)
+        expect(yield* tools.plan).toMatchObject({
+          tools: [
+            { name: 'hub', installed: false, version: '0.26.1', source: deviceToolSpecs.hub.source, sizeBytes: deviceToolSpecs.hub.sizeBytes },
+            { name: 'agent', installed: false, version: '0.22.0' },
+            { name: 'androidPhoneHelper', installed: false, version: '4.0' },
+          ],
+        })
+        const hub = yield* tools.install('hub')
+        expect(hub).toEqual({ tool: 'hub', alreadyInstalled: false })
+        const hubDir = tools.destination('hub')
+        expect((yield* Effect.promise(() => stat(hubDir))).mode & 0o777).toBe(0o700)
+        expect(yield* Effect.promise(() => readFile(join(hubDir, '.install-complete'), 'utf8'))).toBe('0.26.1')
+        expect(yield* Effect.promise(() => stat(join(hubDir, deviceToolSpecs.hub.entry)))).toBeDefined()
+        expect(yield* tools.install('hub')).toEqual({ tool: 'hub', alreadyInstalled: true })
+        expect(yield* tools.plan).toMatchObject({ tools: [{ installed: true }, { installed: false }, { installed: false }] })
+        const agent = yield* tools.install('agent')
+        expect(agent).toEqual({ tool: 'agent', alreadyInstalled: false })
+        expect(yield* tools.entryPath('agent')).toBe(join(tools.destination('agent'), deviceToolSpecs.agent.entry))
+        expect(yield* Effect.promise(() => readdir(join(dataDir, 'tools')))).not.toContainEqual(expect.stringMatching(/^\.staging/u))
+      }),
+    ),
+  )
+
+  it.effect('recognises a half-finished install and redoes it from scratch', () =>
+    withPath(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-tools-half-'))
+        const dataDir = join(dir, 'data')
+        const npm = yield* Effect.promise(() => scriptFile(dir, 'npm', okNpm))
+        const hubDir = join(dataDir, deviceToolSpecs.hub.folder)
+        yield* Effect.promise(() => mkdir(hubDir, { recursive: true }))
+        yield* Effect.promise(() => writeFile(join(hubDir, 'partial.txt'), 'half'))
+        const tools = yield* makeTools(dataDir, npm)
+        expect((yield* tools.plan).tools[0]?.installed).toBe(false)
+        expect(yield* tools.install('hub')).toEqual({ tool: 'hub', alreadyInstalled: false })
+        expect(yield* Effect.promise(() => readdir(hubDir))).not.toContain('partial.txt')
+        expect(yield* tools.entryPath('hub')).not.toBeNull()
+      }),
+    ),
+  )
+
+  it.effect('reports safe failure codes and leaves no staging folder behind', () =>
+    withPath(
+      Effect.gen(function* () {
+        const cases: ReadonlyArray<{ readonly message: string; readonly code: 'no-network' | 'disk-full' | 'other' }> = [
+          { message: 'npm error code ENOTFOUND registry.npmjs.org', code: 'no-network' },
+          { message: 'npm error ENOSPC: no space left on device', code: 'disk-full' },
+          { message: 'npm error something else happened', code: 'other' },
+        ]
+        for (const entry of cases) {
+          const dir = yield* Effect.promise(() => tempDir('device-tools-fail-'))
+          const npm = yield* Effect.promise(() => scriptFile(dir, 'npm', failingNpm(entry.message)))
+          const tools = yield* makeTools(join(dir, 'data'), npm)
+          const error = yield* Effect.flip(tools.install('hub'))
+          expect(error).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: entry.code, tool: 'hub' })
+          const progress = yield* tools.progress
+          expect(progress.hub).toMatchObject({ _tag: 'failed', code: entry.code })
+          expect(yield* Effect.promise(() => readdir(join(dir, 'data', 'tools')).catch(() => []))).not.toContainEqual(expect.stringMatching(/^\.staging/u))
+          expect(
+            yield* Effect.promise(() =>
+              stat(tools.destination('hub'))
+                .then(() => true)
+                .catch(() => false),
+            ),
+          ).toBe(false)
+        }
+        const dir = yield* Effect.promise(() => tempDir('device-tools-nonpm-'))
+        const tools = yield* makeTools(join(dir, 'data'), join(dir, 'missing-npm'))
+        const error = yield* Effect.flip(tools.install('hub'))
+        expect(error).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: 'no-npm' })
+      }),
+    ),
+  )
+
+  it.effect('cancels an install, removes partial files, and records cancelled', () =>
+    withPath(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-tools-cancel-'))
+        const npm = yield* Effect.promise(() =>
+          scriptFile(
+            dir,
+            'npm',
+            `#!/bin/sh
+mkdir -p node_modules/expo-device-hub
+sleep 5
+`,
+          ),
+        )
+        const dataDir = join(dir, 'data')
+        const tools = yield* makeTools(dataDir, npm)
+        const fiber = yield* Effect.forkChild(tools.install('hub'))
+        yield* Stream.runHead(Stream.filter(tools.changes, progress => progress.hub._tag === 'installing'))
+        expect(yield* tools.cancel('hub')).toEqual({ cancelled: true })
+        const exit = yield* Effect.flip(Fiber.join(fiber))
+        expect(exit).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: 'cancelled' })
+        expect(yield* tools.cancel('hub')).toEqual({ cancelled: false })
+        expect((yield* tools.progress).hub).toMatchObject({ _tag: 'failed', code: 'cancelled' })
+        expect(yield* Effect.promise(() => readdir(join(dataDir, 'tools')))).not.toContainEqual(expect.stringMatching(/^\.staging/u))
+      }),
+    ),
+  )
+
+  it.effect('downloads the Android phone helper only after its own yes, checks SHA-256, and deletes a wrong file', () =>
+    withPath(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-tools-helper-'))
+        const dataDir = join(dir, 'data')
+        const npm = yield* Effect.promise(() => scriptFile(dir, 'npm', okNpm))
+        const goodBytes = new TextEncoder().encode('helper-bytes-for-test')
+        const checksum = yield* Effect.promise(async () => {
+          const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', goodBytes.slice().buffer))
+          return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')
+        })
+        let requested = 0
+        let stopCalls = 0
+        const tools = yield* makeTools(dataDir, npm, {
+          fetchImpl: async url => {
+            requested += 1
+            expect(url).toBe(deviceToolSpecs.androidPhoneHelper.source)
+            return new Response(goodBytes, { status: 200 })
+          },
+          helperChecksum: checksum,
+          onWrongChecksum: () =>
+            Effect.sync(() => {
+              stopCalls += 1
+            }),
+        })
+        const tooEarly = yield* Effect.flip(tools.install('androidPhoneHelper'))
+        expect(tooEarly).toMatchObject({ _tag: 'DeviceToolInstallFailed' })
+        expect(requested).toBe(0)
+        yield* tools.install('hub')
+        expect(requested).toBe(0)
+        const installed = yield* tools.install('androidPhoneHelper')
+        expect(installed).toEqual({ tool: 'androidPhoneHelper', alreadyInstalled: false })
+        expect(requested).toBe(1)
+        const finalFile = join(tools.destination('androidPhoneHelper'), deviceToolSpecs.androidPhoneHelper.entry)
+        expect(new Uint8Array(yield* Effect.promise(() => readFile(finalFile)))).toEqual(goodBytes)
+        expect(stopCalls).toBe(0)
+        const otherDir = yield* Effect.promise(() => tempDir('device-tools-helper-bad-'))
+        const badTools = yield* makeTools(join(otherDir, 'data'), npm, {
+          fetchImpl: async () => new Response(new TextEncoder().encode('wrong'), { status: 200 }),
+          helperChecksum: checksum,
+          onWrongChecksum: () =>
+            Effect.sync(() => {
+              stopCalls += 1
+            }),
+        })
+        yield* makeTools(join(otherDir, 'data'), npm)
+        yield* badTools.install('hub')
+        const bad = yield* Effect.flip(badTools.install('androidPhoneHelper'))
+        expect(bad).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: 'wrong-checksum' })
+        expect(stopCalls).toBe(1)
+        const badFile = join(badTools.destination('androidPhoneHelper'), deviceToolSpecs.androidPhoneHelper.entry)
+        expect(
+          yield* Effect.promise(() =>
+            stat(badFile)
+              .then(() => true)
+              .catch(() => false),
+          ),
+        ).toBe(false)
+        expect((yield* badTools.progress).androidPhoneHelper).toMatchObject({ _tag: 'failed', code: 'wrong-checksum' })
+      }),
+    ),
+  )
+})

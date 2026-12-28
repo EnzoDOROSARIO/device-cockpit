@@ -89,6 +89,81 @@
           "test": "gives every page operation a handler, and refuses every one to an agent with a typed error"
         }
       ]
+    },
+    {
+      "id": "device-service-real",
+      "title": "The real device service: tool installs, hub process, settings and live sessions",
+      "summary": "Installs expo-device-hub and agent-device from locked packages and the checksummed Android phone helper after consent; starts, probes, restarts and stops the hub with an allow-listed environment and verified helper cleanup; keeps settings atomically in the plugin data folder; runs sessions, device lists, live tickets and viewers with input release.",
+      "surfaces": ["web"],
+      "operations": [
+        "deviceCockpit.service.status",
+        "deviceCockpit.state.watch",
+        "deviceCockpit.state.refresh",
+        "deviceCockpit.open",
+        "deviceCockpit.close",
+        "deviceCockpit.shutdown",
+        "deviceCockpit.detail.read",
+        "deviceCockpit.action.run",
+        "deviceCockpit.screenshot",
+        "deviceCockpit.accessibility.read",
+        "deviceCockpit.eventLog.watch",
+        "deviceCockpit.foreground.watch",
+        "deviceCockpit.settings.read",
+        "deviceCockpit.settings.save",
+        "deviceCockpit.live.ticket",
+        "deviceCockpit.live.video",
+        "deviceCockpit.live.input",
+        "deviceCockpit.tools.plan",
+        "deviceCockpit.tools.install",
+        "deviceCockpit.tools.cancel"
+      ],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/server/device-tools-real.test.ts",
+          "test": "installs the pinned hub and agent with npm ci, and a second call does nothing"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-tools-real.test.ts",
+          "test": "downloads the Android phone helper only after its own yes, checks SHA-256, and deletes a wrong file"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-hub-real.test.ts",
+          "test": "starts one hub with the fixed flags and allow-listed env, requires token readiness, and stops it"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-hub-real.test.ts",
+          "test": "never lets the hub download the Android phone helper itself"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-hub-real.test.ts",
+          "test": "stops the detached helper it started with certainty"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-service-real.test.ts",
+          "test": "reads settings from the plugin data folder, writes them atomically, and treats an unreadable file as off"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-service-real.test.ts",
+          "test": "keeps known devices when a list is incomplete and replaces them on a complete list"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-service-real.test.ts",
+          "test": "gives a live ticket one stream, expires it after 10 s, ends at 60 s, and releases held input"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-service-real.test.ts",
+          "test": "stops everything and ends viewers when the Android phone helper checksum is wrong"
+        }
+      ]
     }
   ]
 }

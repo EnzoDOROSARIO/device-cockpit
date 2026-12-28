@@ -7,9 +7,23 @@ and [YumCSS](https://github.com/astahmer/yumcss).
 
 ## State
 
-Being built. This frame has one query operation, `deviceCockpit.service.status`, which answers `{ state: 'off' }` through
-an Effect service. The Device panel shows that service status and its empty state; it does not discover, start or drive
-any device yet. No simulator, emulator or phone is touched.
+Shared contracts, pure domain functions, thin page operation handlers and a fake device service live under `src/`. The
+shipped entry `src/device-cockpit.plugin.ts` builds the real device service: tool installs from the locked package files
+under `src/server/device-tool-packages/` (after the person's yes), the local hub process, in-memory sessions, live
+tickets and viewers, atomic settings in the plugin data folder, and the configured platform services. The real iOS and
+Android platform layers are plugged in as `DevicePlatformIos` and `DevicePlatformAndroid` services, and the real agent
+command layer as `AgentCommands`. Turning on **Agents can use devices** stops normal agent use through the tools, but it
+is not a security lock: an agent with a free shell on this machine can get around it.
+
+A real trial on 2026-12-28 installed `expo-device-hub@0.26.1` and `agent-device@0.22.0` into a temporary home, started
+the hub and read the iOS simulator list (`/api/devices`) without starting any simulator, then stopped the hub. The
+received integrity values and the checksum source for the Android phone helper are recorded in
+`src/server/device-tool-packages/README.md`.
+
+A second entry, `fake-device-cockpit.plugin.ts`, uses the fake device service (three invented iOS simulators, two
+invented Android devices, one of them physical, a real H.264 test pattern and a JPEG fallback) so every screen can be
+tried in an isolated NOTREcode without a simulator, emulator or phone. Nothing in the shipped entry can switch the fake
+on.
 
 ## Build and load
 
@@ -25,7 +39,7 @@ To try it in NOTREcode:
 ```sh
 node --run build
 notre config set plugins.directories '["/absolute/path/to/device-cockpit/src"]'
-notre plugins list device-cockpit    # shows the loaded plugin
+notre plugins list device-cockpit    # shows the shipped plugin with the real device service
 ```
 
 Open **Device** beside a thread from the thread header or the palette. `features.json` lists the one feature with the
