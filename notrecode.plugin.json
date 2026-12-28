@@ -1,0 +1,11 @@
+{
+  "id": "device-cockpit",
+  "name": "Device Cockpit",
+  "description": "iOS simulators, Android emulators and connected Android phones beside a NOTREcode thread, in Device Cockpit. Being built.",
+  "version": "0.1.0",
+  "entry": "src/device-cockpit.plugin.ts",
+  "capabilities": {
+    "operations": ["deviceCockpit.service.status"],
+    "permissions": []
+  }
+}

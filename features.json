@@ -1,0 +1,34 @@
+{
+  "plugin": "device-cockpit",
+  "features": [
+    {
+      "id": "device-panel",
+      "title": "A Device panel beside one thread, showing the device service state",
+      "summary": "The frame of Device Cockpit: one Device panel per thread, contributed as an Effect UI and YumCSS island and opened from the thread header or the palette. It reads deviceCockpit.service.status through the kernel and shows the service is off and an empty state. No simulator, emulator or phone is discovered, started or driven yet.",
+      "surfaces": ["web"],
+      "operations": ["deviceCockpit.service.status"],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/server/device-service.test.ts",
+          "test": "answers the service is off"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/queries/device-status.test.ts",
+          "test": "reads the service status through the kernel"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-panel.scene.test.ts",
+          "test": "shows a loading state, then the off service status and the empty state once the status arrives"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/device-panel.story.test.ts",
+          "test": "reads its thread then the service status, and retries after a failure"
+        }
+      ]
+    }
+  ]
+}

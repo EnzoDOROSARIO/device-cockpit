@@ -1,0 +1,4 @@
+minimumReleaseAgeExclude:
+  # pkg.pr.new snapshots (the same sha NOTREcode pins): not on npm, so their release age cannot be checked.
+  - '@effect/ui@0.0.0'
+  - '@effect/ui-kit@0.0.0'
