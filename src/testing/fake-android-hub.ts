@@ -71,6 +71,7 @@ export interface FakeAndroidHub {
   readonly setApiResponse: (status: number, body: Json) => void
   readonly setWsReject: (reject: boolean) => void
   readonly setWsAck: (ack: { readonly ok: boolean; readonly error?: string }) => void
+  readonly setWsAckHang: (hang: boolean) => void
   readonly sendVideoText: (text: string) => void
   readonly sendVideoBinary: (bytes: Uint8Array) => void
   readonly dropSockets: (code?: number) => void
@@ -217,6 +218,7 @@ export const startFakeAndroidHub = async (options: FakeAndroidHubOptions = {}): 
   }
   let wsReject = false
   let wsAck: { readonly ok: boolean; readonly error?: string } = { ok: true }
+  let wsAckHang = false
   let liftedFingers = 0
 
   const notify = () => {
@@ -360,6 +362,10 @@ export const startFakeAndroidHub = async (options: FakeAndroidHubOptions = {}): 
       if (isObject(payload) && payload['type'] === 'touch') {
         const action = payload['action']
         if (action === 'down') {
+          if (record.pointerDown) {
+            connection.send(JSON.stringify({ ok: false, error: 'pointer is already down' }))
+            return
+          }
           record.pointerDown = true
         } else if (action === 'move' || action === 'up') {
           if (!record.pointerDown) {
@@ -375,7 +381,7 @@ export const startFakeAndroidHub = async (options: FakeAndroidHubOptions = {}): 
         connection.send(JSON.stringify({ ok: false, error: wsAck.error ?? 'Input was refused.' }))
         return
       }
-      if (wantsAck) {
+      if (wantsAck && !wsAckHang) {
         connection.send(JSON.stringify({ ok: true }))
       }
     })
@@ -445,6 +451,9 @@ export const startFakeAndroidHub = async (options: FakeAndroidHubOptions = {}): 
     },
     setWsAck: ack => {
       wsAck = ack
+    },
+    setWsAckHang: hang => {
+      wsAckHang = hang
     },
     sendVideoText: text => {
       for (const record of sockets('1')) {

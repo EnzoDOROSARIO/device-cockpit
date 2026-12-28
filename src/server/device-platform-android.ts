@@ -18,6 +18,7 @@ import type { Device, DeviceId, DeviceOrientation, PermissionName } from '../dom
 import { commandEnvironmentOf, makeSpawnCommandRunner } from './android-command-runner.ts'
 import type { AndroidEnvironment, CommandResult, CommandRunner } from './android-command-runner.ts'
 import { translateAndroidInputEvents } from './android-input.ts'
+import type { AndroidInputMessage } from './android-input.ts'
 import {
   adjustOrientationForNaturalLandscape,
   androidVersionFromRelease,
@@ -275,10 +276,27 @@ interface AvailableSdk extends AndroidSdkDiscovery {
   readonly adbPath: string
 }
 
-interface InputResponse {
-  readonly ok: boolean
-  readonly error: string
+type InputResponse = { readonly _tag: 'ok' } | { readonly _tag: 'refused'; readonly error: string } | { readonly _tag: 'dropped' }
+
+interface PreparedInputSend {
+  readonly sendIndex: number
+  readonly payload: Readonly<Record<string, string | number | boolean>>
+  readonly waitForAck: boolean
+  readonly pointerAction: 'down' | 'move' | 'up' | null
+  readonly activeAfter: boolean
 }
+
+interface PreparedInputSends {
+  readonly sends: ReadonlyArray<PreparedInputSend>
+  readonly waited: ReadonlyArray<PreparedInputSend>
+  readonly activeAfter: boolean
+}
+
+type InputWaitOutcome =
+  | { readonly _tag: 'ok' }
+  | { readonly _tag: 'refused'; readonly error: string; readonly send: PreparedInputSend; readonly completed: number }
+  | { readonly _tag: 'dropped'; readonly send: PreparedInputSend; readonly completed: number }
+  | { readonly _tag: 'timeout'; readonly send: PreparedInputSend; readonly completed: number }
 
 interface InputLink {
   readonly socket: HubSocket
@@ -364,24 +382,76 @@ const drainInputResponses = (queue: Queue.Queue<InputResponse, Cause.Done>): Eff
     return items
   })
 
-const waitForInputAcks = (link: InputLink, count: number): Effect.Effect<void, DeviceCockpitOperationError> =>
+const prepareInputSends = (messages: ReadonlyArray<AndroidInputMessage>, activeStart: boolean): PreparedInputSends => {
+  let active = activeStart
+  const sends: Array<PreparedInputSend> = []
+  for (const [sendIndex, message] of messages.entries()) {
+    let waitForAck = true
+    let pointerAction: PreparedInputSend['pointerAction'] = null
+    if (message.kind === 'pointer') {
+      pointerAction = message.action
+      if (message.action === 'down') {
+        active = true
+      } else if (message.action === 'move') {
+        waitForAck = !active
+      } else {
+        waitForAck = true
+        active = false
+      }
+    }
+    const payload = waitForAck ? message.payload : { ...message.payload, ack: false }
+    sends.push({ sendIndex, payload, waitForAck, pointerAction, activeAfter: active })
+  }
+  return {
+    sends,
+    waited: sends.filter(send => send.waitForAck),
+    activeAfter: active,
+  }
+}
+
+const waitForInputAcks = (link: InputLink, waited: ReadonlyArray<PreparedInputSend>): Effect.Effect<InputWaitOutcome> =>
   Effect.gen(function* () {
-    let successes = 0
-    while (successes < count) {
+    let completed = 0
+    while (completed < waited.length) {
+      const send = waited[completed]
+      if (send === undefined) {
+        break
+      }
       const next = yield* Effect.timeoutOption(
-        Queue.take(link.responses).pipe(Effect.catch(() => Effect.fail(new DeviceOperationFailed({ message: 'The Android input connection dropped.' })))),
+        Queue.take(link.responses).pipe(Effect.catch(() => Effect.succeed<InputResponse>({ _tag: 'dropped' }))),
         Duration.millis(INPUT_ACK_TIMEOUT_MS),
       )
       if (Option.isNone(next)) {
-        return yield* Effect.fail(new DeviceOperationFailed({ message: 'The device did not answer the Android input in time.' }))
+        return { _tag: 'timeout' as const, send, completed }
       }
       const response = next.value
-      if (!response.ok) {
-        return yield* Effect.fail(new DeviceOperationFailed({ message: `Android input failed: ${response.error}` }))
+      if (response._tag === 'ok') {
+        completed += 1
+        continue
       }
-      successes += 1
+      if (response._tag === 'dropped') {
+        return { _tag: 'dropped' as const, send, completed }
+      }
+      return { _tag: 'refused' as const, error: response.error, send, completed }
+    }
+    return { _tag: 'ok' as const }
+  })
+
+const sendInputSends = (link: InputLink, sends: ReadonlyArray<PreparedInputSend>): Effect.Effect<void, DeviceCockpitOperationError> =>
+  Effect.gen(function* () {
+    for (const send of sends) {
+      yield* link.socket.send(JSON.stringify(send.payload))
     }
   })
+
+const activeAfterCompleted = (waited: ReadonlyArray<PreparedInputSend>, activeBefore: boolean, completed: number): boolean => {
+  if (completed === 0) {
+    return activeBefore
+  }
+  return waited[completed - 1]?.activeAfter ?? activeBefore
+}
+
+const isPointerAlreadyDown = (error: string): boolean => error.toLowerCase().includes('pointer is already down')
 
 const buildAndroidPlatform = (
   hub: DeviceHubShape,
@@ -550,9 +620,14 @@ const buildAndroidPlatform = (
               if (!isJsonObject(parsed) || typeof parsed['ok'] !== 'boolean') {
                 return
               }
-              const ok = parsed['ok'] === true
-              const error = ok ? '' : typeof parsed['error'] === 'string' && parsed['error'] !== '' ? parsed['error'] : 'The device refused the input.'
-              yield* Queue.offer(responses, { ok, error }).pipe(Effect.ignore)
+              const response: InputResponse =
+                parsed['ok'] === true
+                  ? { _tag: 'ok' }
+                  : {
+                      _tag: 'refused',
+                      error: typeof parsed['error'] === 'string' && parsed['error'] !== '' ? parsed['error'] : 'The device refused the input.',
+                    }
+              yield* Queue.offer(responses, response).pipe(Effect.ignore)
             }),
           ),
           Effect.catchCause(() => Effect.void),
@@ -566,7 +641,7 @@ const buildAndroidPlatform = (
                   yield* Ref.set(runtime.gestureLost, true)
                 }
                 yield* Ref.set(runtime.gestureActive, false)
-                yield* Queue.offer(responses, { ok: false, error: 'The Android input connection dropped.' }).pipe(Effect.ignore)
+                yield* Queue.offer(responses, { _tag: 'dropped' }).pipe(Effect.ignore)
               }
               yield* Queue.end(responses).pipe(Effect.ignore)
             }),
@@ -1559,66 +1634,100 @@ const buildAndroidPlatform = (
         const runtime = yield* ensureRuntime(deviceId)
         yield* runtime.inputLock.withPermit(
           Effect.gen(function* () {
-            const lost = yield* Ref.get(runtime.gestureLost)
-            const hasBegin = events.some(event => event._tag === 'pointer' && event.action === 'begin')
-            if (lost && !hasBegin) {
-              return yield* Effect.fail(
-                new DeviceOperationFailed({
-                  message: 'The Android input connection dropped; the current gesture was lost. Start a new touch.',
-                }),
-              )
+            const failureMessages: Array<string> = []
+            let gestureLost = yield* Ref.get(runtime.gestureLost)
+            const messagesToSend: Array<AndroidInputMessage> = []
+            for (const message of translation.messages) {
+              if (message.kind === 'pointer' && message.action === 'down') {
+                if (gestureLost) {
+                  gestureLost = false
+                  yield* Ref.set(runtime.gestureLost, false)
+                }
+                messagesToSend.push(message)
+                continue
+              }
+              if (gestureLost && message.kind === 'pointer' && message.action === 'move') {
+                failureMessages.push('The Android input connection dropped; the current gesture was lost. Start a new touch.')
+                continue
+              }
+              if (gestureLost && message.kind === 'pointer' && message.action === 'up') {
+                failureMessages.push('The Android input connection dropped; the current gesture was lost. Start a new touch.')
+                gestureLost = false
+                yield* Ref.set(runtime.gestureLost, false)
+                continue
+              }
+              messagesToSend.push(message)
             }
-            if (translation.messages.length > 0) {
+            if (messagesToSend.length > 0) {
               if (!isEmulatorSerial(serial)) {
                 yield* requirePhoneHelper(tools, 'input')
               }
-              if (hasBegin) {
-                yield* Ref.set(runtime.gestureLost, false)
-              }
               yield* cancelInputIdle(runtime)
+              let keptRefusal: string | null = null
               const existing = yield* Ref.get(runtime.inputLink)
               if (existing !== null) {
                 const pending = yield* drainInputResponses(existing.responses)
-                const pendingError = pending.find(response => !response.ok)
-                if (pendingError !== undefined) {
-                  return yield* Effect.fail(new DeviceOperationFailed({ message: `Android input failed: ${pendingError.error}` }))
+                const pendingRefusal = pending.find(response => response._tag === 'refused')
+                if (pendingRefusal !== undefined) {
+                  keptRefusal = pendingRefusal.error
+                }
+                if (pending.some(response => response._tag === 'dropped')) {
+                  yield* closeInputLinkUnlocked(runtime)
                 }
               }
               const link = yield* ensureInputLinkUnlocked(deviceId, runtime)
-              const activeBefore = yield* Ref.get(runtime.gestureActive)
-              let active = activeBefore
-              const sends: Array<{ readonly payload: Readonly<Record<string, string | number | boolean>>; readonly waitForAck: boolean }> = []
-              for (const message of translation.messages) {
-                let waitForAck = true
-                if (message.kind === 'pointer') {
-                  if (message.action === 'down') {
-                    active = true
-                  } else if (message.action === 'move') {
-                    waitForAck = !active
-                  } else {
-                    waitForAck = true
-                    active = false
-                  }
+              let activeBefore = yield* Ref.get(runtime.gestureActive)
+              let prepared = prepareInputSends(messagesToSend, activeBefore)
+              yield* sendInputSends(link, prepared.sends)
+              let outcome = yield* waitForInputAcks(link, prepared.waited)
+              if (outcome._tag === 'refused' && outcome.send.pointerAction === 'down' && isPointerAlreadyDown(outcome.error)) {
+                yield* closeInputLinkUnlocked(runtime)
+                const retryLink = yield* ensureInputLinkUnlocked(deviceId, runtime)
+                prepared = prepareInputSends(messagesToSend.slice(outcome.send.sendIndex), false)
+                activeBefore = false
+                yield* sendInputSends(retryLink, prepared.sends)
+                outcome = yield* waitForInputAcks(retryLink, prepared.waited)
+              }
+              if (outcome._tag === 'ok') {
+                yield* Ref.set(runtime.gestureActive, prepared.activeAfter)
+              } else if (outcome._tag === 'refused') {
+                yield* Ref.set(runtime.gestureActive, activeAfterCompleted(prepared.waited, activeBefore, outcome.completed))
+                failureMessages.push(`Android input failed: ${outcome.error}`)
+              } else {
+                const activeAtFailure = activeAfterCompleted(prepared.waited, activeBefore, outcome.completed)
+                const gestureInProgress = activeAtFailure || outcome.send.pointerAction === 'down'
+                yield* closeInputLinkUnlocked(runtime)
+                if (gestureInProgress) {
+                  yield* Ref.set(runtime.gestureLost, true)
                 }
-                const payload = waitForAck ? message.payload : { ...message.payload, ack: false }
-                sends.push({ payload, waitForAck })
+                failureMessages.push(
+                  outcome._tag === 'timeout'
+                    ? 'The device did not answer the Android input in time.'
+                    : gestureInProgress
+                      ? 'The Android input connection dropped; the current gesture was lost. Start a new touch.'
+                      : 'The Android input connection dropped.',
+                )
               }
-              for (const send of sends) {
-                yield* link.socket.send(JSON.stringify(send.payload))
+              if (keptRefusal !== null) {
+                failureMessages.push(`Android input failed: ${keptRefusal}`)
               }
-              const waitCount = sends.filter(send => send.waitForAck).length
-              const outcome = yield* Effect.result(waitForInputAcks(link, waitCount))
-              if (outcome._tag === 'Failure') {
-                if (outcome.failure.message.includes('did not answer') || outcome.failure.message.includes('dropped')) {
-                  yield* closeInputLinkUnlocked(runtime)
-                }
-                return yield* Effect.fail(outcome.failure)
-              }
-              yield* Ref.set(runtime.gestureActive, active)
             }
             if (translation.rotate) {
-              const current = yield* readObservedOrientation(adbPath, deviceId)
-              yield* applyOrientation(adbPath, deviceId, nextAndroidOrientation(current ?? 'portrait'))
+              const rotated = yield* Effect.result(
+                Effect.gen(function* () {
+                  const current = yield* readObservedOrientation(adbPath, deviceId)
+                  yield* applyOrientation(adbPath, deviceId, nextAndroidOrientation(current ?? 'portrait'))
+                }),
+              )
+              if (rotated._tag === 'Failure') {
+                if (failureMessages.length === 0) {
+                  return yield* Effect.fail(rotated.failure)
+                }
+                failureMessages.push(rotated.failure.message)
+              }
+            }
+            if (failureMessages.length > 0) {
+              return yield* Effect.fail(new DeviceOperationFailed({ message: [...new Set(failureMessages)].join(' ') }))
             }
           }).pipe(
             Effect.ensuring(

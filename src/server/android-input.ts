@@ -74,7 +74,7 @@ export const splitAndroidText = (text: string): ReadonlyArray<string> => {
 
 type AndroidInputPayload = Readonly<Record<string, string | number | boolean>>
 
-type AndroidInputMessage =
+export type AndroidInputMessage =
   | { readonly kind: 'pointer'; readonly action: 'down' | 'move' | 'up'; readonly payload: AndroidInputPayload }
   | { readonly kind: 'key' | 'text' | 'button'; readonly payload: AndroidInputPayload }
 

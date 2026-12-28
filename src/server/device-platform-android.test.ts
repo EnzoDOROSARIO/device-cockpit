@@ -1150,7 +1150,7 @@ describe('DevicePlatformAndroid', () => {
     ),
   )
 
-  it.effect('reports a dropped input socket clearly and opens a new socket at the next begin', () =>
+  it.effect('reports a dropped input socket clearly but lets other input use a new socket', () =>
     scenario({}, ({ platform, hub }) =>
       Effect.gen(function* () {
         yield* platform.input(SERIAL, [{ _tag: 'pointer', action: 'begin', x: 0.2, y: 0.2 }])
@@ -1165,14 +1165,66 @@ describe('DevicePlatformAndroid', () => {
         expect(error.message).toContain('dropped')
         expect(error.message).toContain('gesture')
         expect(hub.requests.filter(request => request.method === 'WS' && request.query['video'] === '0')).toHaveLength(1)
-        yield* platform.input(SERIAL, [{ _tag: 'pointer', action: 'begin', x: 0.4, y: 0.4 }])
+        yield* platform.input(SERIAL, [{ _tag: 'button', button: 'home' }])
         expect(hub.requests.filter(request => request.method === 'WS' && request.query['video'] === '0')).toHaveLength(2)
         expect(hub.inputWsCount()).toBe(1)
+        expect(hub.wsMessages.at(-1)?.payload).toEqual({ type: 'home' })
+        const moveError = yield* Effect.flip(platform.input(SERIAL, [{ _tag: 'pointer', action: 'move', x: 0.5, y: 0.5 }]))
+        expect(moveError.message).toContain('gesture')
       }),
     ),
   )
 
-  it.effect('reports a refusal of an unacknowledged move on the next batch', () =>
+  it.effect('clears a lost gesture at its end while still refusing the lost pointer events', () =>
+    scenario({}, ({ platform, hub }) =>
+      Effect.gen(function* () {
+        yield* platform.input(SERIAL, [{ _tag: 'pointer', action: 'begin', x: 0.2, y: 0.2 }])
+        hub.dropSockets(1011)
+        yield* waitUntil(() => hub.inputWsCount() === 0)
+        for (let index = 0; index < 50; index += 1) {
+          yield* sleepLoop
+        }
+        const endError = yield* Effect.flip(platform.input(SERIAL, [{ _tag: 'pointer', action: 'end', x: 0.2, y: 0.2 }]))
+        expect(endError.message).toContain('dropped')
+        expect(endError.message).toContain('gesture')
+        expect(hub.inputWsCount()).toBe(0)
+        yield* platform.input(SERIAL, [
+          {
+            _tag: 'key',
+            action: 'down',
+            code: 'Enter',
+            key: 'Enter',
+            modifiers: { alt: false, ctrl: false, meta: false, shift: false },
+          },
+        ])
+        expect(hub.inputWsCount()).toBe(1)
+        expect(hub.wsMessages.at(-1)?.payload).toEqual({ type: 'key', keycode: 66 })
+      }),
+    ),
+  )
+
+  it.effect('lets non-pointer events of a lost-gesture batch through on a new socket', () =>
+    scenario({}, ({ platform, hub }) =>
+      Effect.gen(function* () {
+        yield* platform.input(SERIAL, [{ _tag: 'pointer', action: 'begin', x: 0.2, y: 0.2 }])
+        hub.dropSockets(1011)
+        yield* waitUntil(() => hub.inputWsCount() === 0)
+        for (let index = 0; index < 50; index += 1) {
+          yield* sleepLoop
+        }
+        const error = yield* Effect.flip(
+          platform.input(SERIAL, [
+            { _tag: 'pointer', action: 'move', x: 0.3, y: 0.3 },
+            { _tag: 'button', button: 'home' },
+          ]),
+        )
+        expect(error.message).toContain('gesture')
+        expect(hub.wsMessages.at(-1)?.payload).toEqual({ type: 'home' })
+      }),
+    ),
+  )
+
+  it.effect('reports a refusal of an unacknowledged move after sending the next batch', () =>
     scenario({}, ({ platform, hub }) =>
       Effect.gen(function* () {
         yield* platform.input(SERIAL, [{ _tag: 'pointer', action: 'begin', x: 0.2, y: 0.2 }])
@@ -1181,9 +1233,62 @@ describe('DevicePlatformAndroid', () => {
         for (let index = 0; index < 50; index += 1) {
           yield* sleepLoop
         }
+        hub.setWsAck({ ok: true })
         const error = yield* Effect.flip(platform.input(SERIAL, [{ _tag: 'pointer', action: 'end', x: 0.3, y: 0.3 }]))
         expect(error).toBeInstanceOf(DeviceOperationFailed)
         expect(error.message).toContain('move refused')
+        expect(hub.wsMessages.at(-1)?.payload).toEqual({ type: 'touch', action: 'up', x: 0.3, y: 0.3 })
+        yield* platform.input(SERIAL, [
+          { _tag: 'pointer', action: 'begin', x: 0.4, y: 0.4 },
+          { _tag: 'pointer', action: 'end', x: 0.4, y: 0.4 },
+        ])
+        expect(hub.wsMessages.slice(-2).map(message => message.payload)).toEqual([
+          { type: 'touch', action: 'down', x: 0.4, y: 0.4 },
+          { type: 'touch', action: 'up', x: 0.4, y: 0.4 },
+        ])
+      }),
+    ),
+  )
+
+  it.effect('reopens the input socket and retries a begin once when the finger is already down', () =>
+    scenario({}, ({ platform, hub }) =>
+      Effect.gen(function* () {
+        yield* platform.input(SERIAL, [{ _tag: 'pointer', action: 'begin', x: 0.2, y: 0.2 }])
+        yield* platform.input(SERIAL, [{ _tag: 'pointer', action: 'begin', x: 0.3, y: 0.3 }])
+        expect(hub.requests.filter(request => request.method === 'WS' && request.query['video'] === '0')).toHaveLength(2)
+        yield* waitUntil(() => hub.inputWsCount() === 1)
+        yield* waitUntil(() => hub.liftedFingerCount() === 1)
+        expect(hub.wsMessages.map(message => message.payload)).toEqual([
+          { type: 'touch', action: 'down', x: 0.2, y: 0.2 },
+          { type: 'touch', action: 'down', x: 0.3, y: 0.3 },
+          { type: 'touch', action: 'down', x: 0.3, y: 0.3 },
+        ])
+        yield* platform.input(SERIAL, [{ _tag: 'pointer', action: 'end', x: 0.3, y: 0.3 }])
+        expect(hub.wsMessages.at(-1)?.payload).toEqual({ type: 'touch', action: 'up', x: 0.3, y: 0.3 })
+      }),
+    ),
+  )
+
+  it.effect('marks a gesture lost when closing the input socket after an unanswered event', () =>
+    scenario({}, ({ platform, hub }) =>
+      Effect.gen(function* () {
+        yield* platform.input(SERIAL, [{ _tag: 'pointer', action: 'begin', x: 0.2, y: 0.2 }])
+        hub.setWsAckHang(true)
+        const timeout = yield* Effect.flip(drive(platform.input(SERIAL, [{ _tag: 'pointer', action: 'end', x: 0.2, y: 0.2 }])))
+        expect(timeout).toBeInstanceOf(DeviceOperationFailed)
+        expect(timeout.message).toContain('did not answer')
+        yield* waitUntil(() => hub.inputWsCount() === 0)
+        const lost = yield* Effect.flip(platform.input(SERIAL, [{ _tag: 'pointer', action: 'move', x: 0.3, y: 0.3 }]))
+        expect(lost.message).toContain('dropped')
+        expect(lost.message).toContain('gesture')
+        expect(lost.message).not.toContain('pointer is not down')
+        expect(hub.requests.filter(request => request.method === 'WS' && request.query['video'] === '0')).toHaveLength(1)
+        hub.setWsAckHang(false)
+        yield* platform.input(SERIAL, [
+          { _tag: 'pointer', action: 'begin', x: 0.4, y: 0.4 },
+          { _tag: 'pointer', action: 'end', x: 0.4, y: 0.4 },
+        ])
+        expect(hub.requests.filter(request => request.method === 'WS' && request.query['video'] === '0')).toHaveLength(2)
       }),
     ),
   )
