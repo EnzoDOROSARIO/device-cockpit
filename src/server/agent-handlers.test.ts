@@ -517,7 +517,7 @@ describe('agent device operations', () => {
     expect(description).toContain('file')
     expect(description).toContain('`path`')
     expect(description).toContain('image tool')
-    expect(description).toContain('artifacts.put')
+    expect(description).toContain('artifacts.get')
   })
 
   it.effect('chooses a device by platform and opens the booted one', () =>

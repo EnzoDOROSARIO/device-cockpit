@@ -24,7 +24,7 @@ export const agentOpenGuide = (input: AgentOpenGuideInput): string => {
     'It is already bound to this device and session. Do not pass platform, udid, serial, config or session flags; the command adds them.',
     '',
     `Start the app with \`${command} open <bundle-or-package-id>\` before snapshots, screenshots or input. Opening an app starts the session and the device; \`device_screenshot\` only looks at the screen. You can list installed apps with \`${command} apps\`.`,
-    'To see the picture, open the returned `path` with your image reading tool (Read, view_image); without such a tool, call `artifacts_put` with `{ path }` and the picture is attached to your next step. In a thread with a folder, a picture written by `' +
+    'To see the picture, open the returned `path` with your image reading tool (Read, view_image); without such a tool, call `artifacts_get` with `{ id }`, the part of the returned `uri` after `artifact:`, and the picture is attached to your next step. In a thread with a folder, a picture written by `' +
       command +
       ' screenshot <file>` must be inside the workspace, or a tool confined to the workspace cannot open it.',
     '',

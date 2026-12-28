@@ -32,7 +32,8 @@ export const deviceOpen = defineOperation({
 export const deviceScreenshot = defineOperation({
   id: 'device.screenshot',
   kind: 'query',
-  description: 'Take a PNG screenshot. The answer is a file: open `path` with your image tool, or call `artifacts.put` with `{ path }` if you have none.',
+  description:
+    'Take a PNG screenshot. The answer is a file: open `path` with your image tool, or without one call `artifacts.get` with `{ id }` (`uri` after `artifact:`).',
   input: Schema.Struct({ deviceId: Schema.optionalKey(DeviceId) }),
   output: DeviceScreenshotResult,
   error: DeviceCockpitOperationError,

@@ -154,7 +154,9 @@ describe('agent guide', () => {
   it('tells the agent how to see a screenshot file and to write command screenshots inside the workspace', () => {
     const guide = agentOpenGuide({ device, command: '/tmp/data/agent/targets/s/agent-device' })
     expect(guide).toContain('To see the picture, open the returned `path` with your image reading tool (Read, view_image)')
-    expect(guide).toContain('call `artifacts_put` with `{ path }` and the picture is attached to your next step')
+    expect(guide).toContain(
+      'call `artifacts_get` with `{ id }`, the part of the returned `uri` after `artifact:`, and the picture is attached to your next step',
+    )
     expect(guide).toContain('`/tmp/data/agent/targets/s/agent-device screenshot <file>`')
     expect(guide).toContain('must be inside the workspace, or a tool confined to the workspace cannot open it')
     expect(guide).not.toContain('/tmp/shot.png')
@@ -193,7 +195,7 @@ describe('agent instructions document', () => {
     expect(text).toContain('device_list')
     expect(text).toContain('device_open')
     expect(text).toContain('device_screenshot')
-    expect(text).toContain('artifacts_put')
+    expect(text).toContain('artifacts_get')
     expect(text).toContain('view_image')
     expect(text).toContain('help <command>')
     expect(text).toContain('open <app>` first')

@@ -38,7 +38,7 @@ button in the thread header, drawn with [Effect UI](https://github.com/Effect-TS
 - **Agents can drive devices**: when **Agents can use devices** is on for the project, agents list, open, screenshot
   and close devices in their thread, then use the bound `agent-device` command for app launches, deep links, taps,
   typing, alerts, settings, snapshots, recordings and screenshots. Screenshots are stored as artifacts and returned as
-  a PNG path the agent can open with its image tool or pass to `artifacts.put`.
+  a PNG path the agent can open with its image tool or pass to `artifacts.get` by its id.
 - **What is not there yet**: Android live view uses H.264 only, and the event log is iOS-only.
 
 ## What you need
