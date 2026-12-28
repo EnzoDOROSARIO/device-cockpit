@@ -1,9 +1,11 @@
 import { HtmlScene } from '@effect/ui/html/testing'
 import { Locator, Story } from '@effect/ui/testing'
 import { describe, expect, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Duration, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { IslandEvents } from '@notrecode/web-plugin'
 import { DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
+import { makeFakeDeviceService } from '../../testing/fake-device-service.ts'
 import { iosPhone, iosTablet, readyState, sessionOf, targetParams } from '../testing/device-fixtures.ts'
 import { ConfigureListener, DeviceListener, DeviceListenerMessage, ReadListenerSettings, WaitBeforeReconnect } from './device-listener.ts'
 
@@ -94,6 +96,37 @@ describe('DevicePanelListener story', () => {
         DeviceListenerMessage.ReceivedState({ state: readyState({ revision: 3, sessions: [first, second, third] }) }),
       ).expectExact(ReadListenerSettings.make({ sessions: [third] }))
       s.resolve(ReadListenerSettings.make({ sessions: [third] }), DeviceListenerMessage.ListenerSettingsFailed())
+      expect(s.current.emitted).toEqual([])
+    }),
+  )
+
+  it.effect('does not open a panel again when the same agent opens an already open device', () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeDeviceService()
+      yield* fake.saveSettings({ useDevices: true })
+      const s = yield* mounted()
+      const base = yield* fake.state
+      s.subscription('device-listener-state', DeviceListenerMessage.ReceivedState({ state: base }))
+      yield* fake.open({ threadId: 'thread-1', platform: 'ios', deviceId: iosPhone, openedBy: 'agent' })
+      const opened = yield* fake.state
+      const first = opened.sessions.find(session => session.threadId === 'thread-1' && session.deviceId === iosPhone)
+      expect(first).toBeDefined()
+      if (first === undefined) {
+        return
+      }
+      s.subscription('device-listener-state', DeviceListenerMessage.ReceivedState({ state: opened })).expectExact(
+        ReadListenerSettings.make({ sessions: [first] }),
+      )
+      s.resolve(
+        ReadListenerSettings.make({ sessions: [first] }),
+        DeviceListenerMessage.ListenerSettingsRead({ sessions: [first], autoShowFloating: false }),
+      ).emitted(panelOpen('thread-1', 'ios', iosPhone))
+      yield* TestClock.adjust(Duration.millis(50))
+      yield* fake.open({ threadId: 'thread-1', platform: 'ios', deviceId: iosPhone, openedBy: 'agent' })
+      const reopened = yield* fake.state
+      expect(reopened.sessions.find(session => session.threadId === 'thread-1' && session.deviceId === iosPhone)?.openedAt).toBe(first.openedAt)
+      s.subscription('device-listener-state', DeviceListenerMessage.ReceivedState({ state: reopened }))
+      expect(s.pending).toEqual([])
       expect(s.current.emitted).toEqual([])
     }),
   )

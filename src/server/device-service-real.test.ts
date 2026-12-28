@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Clock, Deferred, Duration, Effect, Fiber, Path, Ref, Stream, SubscriptionRef } from 'effect'
+import { Clock, Deferred, Duration, Effect, Fiber, Option, Path, Ref, Semaphore, Stream, SubscriptionRef } from 'effect'
 import { TestClock } from 'effect/testing'
 import { mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -23,6 +23,7 @@ import type { PlatformSupport, ServiceStatus } from '../domain/device-state.ts'
 import type { LiveInputEvent } from '../domain/device-input.ts'
 import { applySettingsPatch, defaultDeviceCockpitSettings } from '../domain/device-settings.ts'
 import type { DeviceSettingsStoreShape } from './device-settings-store.ts'
+import type { AgentCommandsShape } from './agent-commands.ts'
 import { makeRealDeviceService } from './device-service-real.ts'
 import type { ViewerEndReason } from './device-service-real.ts'
 
@@ -391,6 +392,41 @@ describe('real DeviceService', () => {
         expect(yield* Ref.get(android.shutdownCalls)).toEqual(['emulator-5554'])
         expect((yield* service.state).sessions).toEqual([])
         expect(yield* Effect.map(commands.ended, ended => ended.length)).toBe(3)
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.effect('keeps openedAt when an already open device opens again and sets a new time after it closes', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-opened-at-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: (yield* makeFakeTools()).shape,
+          hub: hub.shape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: yield* makeFakeAgentCommands(),
+        })
+        yield* service.saveSettings({ useDevices: true })
+        const input = { threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios' as const, openedBy: 'agent' as const }
+        const first = yield* service.open(input)
+        yield* TestClock.adjust(Duration.millis(50))
+        const again = yield* service.open(input)
+        expect(again.openedAt).toBe(first.openedAt)
+        expect((yield* service.state).sessions).toHaveLength(1)
+        yield* service.close({ threadId: 'thread-1', deviceId: asDeviceId('ios-1') })
+        yield* TestClock.adjust(Duration.millis(50))
+        const reopened = yield* service.open(input)
+        expect(reopened.openedAt).not.toBe(first.openedAt)
         yield* service.stop
       }),
       Path.layer,
@@ -814,6 +850,259 @@ echo ok > node_modules/expo-device-hub/dist/server/cli.mjs
         expect(second).toEqual({ closedSessions: 1, poweredOff: true })
         expect(order).toEqual(['end', 'shutdown', 'end', 'shutdown'])
         expect((yield* service.state).sessions).toEqual([])
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.live('publishes close and answers refresh while a slow command start holds the command lock, then ends the command', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-close-lock-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const base = yield* makeFakeAgentCommands()
+        const gate = yield* Semaphore.make(1)
+        const createStarted = yield* Deferred.make<void>()
+        const releaseCreate = yield* Deferred.make<void>()
+        let firstCreate = true
+        const commands: AgentCommandsShape = {
+          ...base,
+          create: target =>
+            gate.withPermit(
+              Effect.gen(function* () {
+                if (firstCreate) {
+                  firstCreate = false
+                  yield* Deferred.succeed(createStarted, undefined)
+                  yield* Deferred.await(releaseCreate)
+                }
+                return yield* base.create(target)
+              }),
+            ),
+          endForThread: threadId => gate.withPermit(base.endForThread(threadId)),
+          endForDevice: deviceId => gate.withPermit(base.endForDevice(deviceId)),
+          endForSession: (threadId, deviceId) => gate.withPermit(base.endForSession(threadId, deviceId)),
+          endAll: gate.withPermit(base.endAll),
+        }
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: commands,
+        })
+        yield* service.saveSettings({ useDevices: true, agentAccess: true })
+        yield* service.open({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios', openedBy: 'agent' })
+        const createFiber = yield* Effect.forkChild(commands.create({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios' }))
+        yield* Deferred.await(createStarted)
+        const closeFiber = yield* Effect.forkChild(service.close({ threadId: 'thread-1', deviceId: asDeviceId('ios-1') }))
+        const published = yield* Effect.timeoutOption(
+          Effect.gen(function* () {
+            while ((yield* service.state).sessions.length !== 0) {
+              yield* Effect.sleep(Duration.millis(5))
+            }
+            return true
+          }),
+          Duration.millis(500),
+        )
+        expect(Option.isSome(published)).toBe(true)
+        const refreshed = yield* Effect.timeoutOption(service.refresh, Duration.millis(500))
+        expect(Option.isSome(refreshed)).toBe(true)
+        yield* Deferred.succeed(releaseCreate, undefined)
+        const binding = yield* Fiber.join(createFiber)
+        const closed = yield* Fiber.join(closeFiber)
+        expect(closed).toEqual({ closedSessions: 1, poweredOff: false })
+        expect(yield* base.active).toEqual([])
+        expect((yield* base.ended).some(entry => entry.command === binding.command)).toBe(true)
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.live('removes a shut down device from state before ending its command and powers off after the command ends', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-shutdown-lock-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const order = yield* Ref.make<ReadonlyArray<string>>([])
+        const push = (entry: string) => Ref.update(order, current => [...current, entry])
+        const shutdownCalls = yield* Ref.make(0)
+        const wrappedIos: DevicePlatformShape = {
+          ...ios.shape,
+          shutDown: deviceId =>
+            Effect.gen(function* () {
+              yield* push('shutdown')
+              yield* Ref.update(shutdownCalls, value => value + 1)
+              return yield* ios.shape.shutDown(deviceId)
+            }),
+        }
+        const android = yield* makeFakePlatform('android', [])
+        const hub = yield* makeFakeHub()
+        const fakeTools = yield* makeFakeTools()
+        const base = yield* makeFakeAgentCommands()
+        const gate = yield* Semaphore.make(1)
+        const createStarted = yield* Deferred.make<void>()
+        const releaseCreate = yield* Deferred.make<void>()
+        let firstCreate = true
+        const commands: AgentCommandsShape = {
+          ...base,
+          create: target =>
+            gate.withPermit(
+              Effect.gen(function* () {
+                if (firstCreate) {
+                  firstCreate = false
+                  yield* Deferred.succeed(createStarted, undefined)
+                  yield* Deferred.await(releaseCreate)
+                }
+                return yield* base.create(target)
+              }),
+            ),
+          endForThread: threadId => gate.withPermit(base.endForThread(threadId)),
+          endForDevice: deviceId =>
+            gate.withPermit(
+              Effect.gen(function* () {
+                yield* push('end')
+                return yield* base.endForDevice(deviceId)
+              }),
+            ),
+          endForSession: (threadId, deviceId) => gate.withPermit(base.endForSession(threadId, deviceId)),
+          endAll: gate.withPermit(base.endAll),
+        }
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hub.shape,
+          platformIos: wrappedIos,
+          platformAndroid: android.shape,
+          agentCommands: commands,
+        })
+        yield* service.saveSettings({ useDevices: true, agentAccess: true })
+        yield* service.open({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios', openedBy: 'person' })
+        const createFiber = yield* Effect.forkChild(commands.create({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios' }))
+        yield* Deferred.await(createStarted)
+        const shutdownFiber = yield* Effect.forkChild(service.shutDown({ deviceId: asDeviceId('ios-1'), platform: 'ios' }))
+        const emptied = yield* Effect.timeoutOption(
+          Effect.gen(function* () {
+            while ((yield* service.state).sessions.length !== 0) {
+              yield* Effect.sleep(Duration.millis(5))
+            }
+            return true
+          }),
+          Duration.millis(500),
+        )
+        expect(Option.isSome(emptied)).toBe(true)
+        expect(yield* Ref.get(shutdownCalls)).toBe(0)
+        yield* Deferred.succeed(releaseCreate, undefined)
+        yield* Fiber.join(createFiber)
+        expect(yield* Fiber.join(shutdownFiber)).toEqual({ poweredOff: true })
+        expect(yield* Ref.get(order)).toEqual(['end', 'shutdown'])
+        expect(yield* base.active).toEqual([])
+        yield* service.stop
+      }),
+      Path.layer,
+    ),
+  )
+
+  it.live('publishes a checksum failure before ending commands and stops the hub only after the commands end', () =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-service-fatal-lock-'))
+        const path = yield* Path.Path
+        const ios = yield* makeFakePlatform('ios', [iosDevice('ios-1')])
+        const android = yield* makeFakePlatform('android', [])
+        const order = yield* Ref.make<ReadonlyArray<string>>([])
+        const push = (entry: string) => Ref.update(order, current => [...current, entry])
+        const hub = yield* makeFakeHub()
+        const hubShape: DeviceHubShape = {
+          ...hub.shape,
+          stop: Effect.gen(function* () {
+            yield* push('hub')
+            return yield* hub.shape.stop
+          }),
+        }
+        const fakeTools = yield* makeFakeTools()
+        const base = yield* makeFakeAgentCommands()
+        const gate = yield* Semaphore.make(1)
+        const createStarted = yield* Deferred.make<void>()
+        const releaseCreate = yield* Deferred.make<void>()
+        let firstCreate = true
+        const commands: AgentCommandsShape = {
+          ...base,
+          create: target =>
+            gate.withPermit(
+              Effect.gen(function* () {
+                if (firstCreate) {
+                  firstCreate = false
+                  yield* Deferred.succeed(createStarted, undefined)
+                  yield* Deferred.await(releaseCreate)
+                }
+                return yield* base.create(target)
+              }),
+            ),
+          endForThread: threadId => gate.withPermit(base.endForThread(threadId)),
+          endForDevice: deviceId => gate.withPermit(base.endForDevice(deviceId)),
+          endForSession: (threadId, deviceId) => gate.withPermit(base.endForSession(threadId, deviceId)),
+          endAll: gate.withPermit(
+            Effect.gen(function* () {
+              yield* push('end')
+              return yield* base.endAll
+            }),
+          ),
+        }
+        const service = yield* makeRealDeviceService({
+          dataDir: join(dir, 'data'),
+          fs: nodeFileSystem,
+          path,
+          tools: fakeTools.shape,
+          hub: hubShape,
+          platformIos: ios.shape,
+          platformAndroid: android.shape,
+          agentCommands: commands,
+        })
+        yield* service.saveSettings({ useDevices: true, agentAccess: true })
+        const createFiber = yield* Effect.forkChild(commands.create({ threadId: 'thread-1', deviceId: asDeviceId('ios-1'), platform: 'ios' }))
+        yield* Deferred.await(createStarted)
+        const progress = yield* SubscriptionRef.get(fakeTools.progressRef)
+        yield* SubscriptionRef.set(fakeTools.progressRef, {
+          ...progress,
+          androidPhoneHelper: { _tag: 'failed', code: 'wrong-checksum', message: 'checksum mismatch', hint: 'retry' },
+        })
+        const failed = yield* Effect.timeoutOption(
+          Effect.gen(function* () {
+            while ((yield* service.state).service.state !== 'failed') {
+              yield* Effect.sleep(Duration.millis(5))
+            }
+            return true
+          }),
+          Duration.millis(500),
+        )
+        expect(Option.isSome(failed)).toBe(true)
+        expect(yield* Ref.get(hub.stopCalls)).toBe(0)
+        yield* Deferred.succeed(releaseCreate, undefined)
+        const stopped = yield* Effect.timeoutOption(
+          Effect.gen(function* () {
+            while ((yield* Ref.get(hub.stopCalls)) === 0) {
+              yield* Effect.sleep(Duration.millis(5))
+            }
+            return true
+          }),
+          Duration.millis(500),
+        )
+        expect(Option.isSome(stopped)).toBe(true)
+        yield* Fiber.join(createFiber)
+        expect(yield* Ref.get(order)).toEqual(['end', 'hub'])
+        expect(yield* base.active).toEqual([])
         yield* service.stop
       }),
       Path.layer,

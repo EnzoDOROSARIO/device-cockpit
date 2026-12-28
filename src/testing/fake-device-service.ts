@@ -493,7 +493,7 @@ export const makeFakeDeviceService = (options: FakeDeviceServiceOptions = {}): E
             threadId: input.threadId,
             deviceId: current.id,
             platform: input.platform,
-            openedAt: now,
+            openedAt: existing?.openedAt ?? now,
             openedBy: input.openedBy,
             ...(openedAsFinal === undefined ? null : { openedAs: openedAsFinal }),
           }
