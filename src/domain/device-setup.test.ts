@@ -159,7 +159,7 @@ describe('device setup rules', () => {
       recovery: 'Check the host connection and network access, then retry. Your device settings are saved.',
     })
     expect(hostFailureText('The hub exited.')).toMatchObject({ message: 'The hub exited.' })
-    expect(agentAccessStopWarning).toContain('stops normal agent use')
+    expect(agentAccessStopWarning).toMatch(/^Turning this off stops normal agent use of devices\./)
     expect(agentAccessStopWarning).toContain('free shell')
     expect(agentAccessStopWarning).toContain('get around it')
   })

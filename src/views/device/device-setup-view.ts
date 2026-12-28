@@ -26,8 +26,7 @@ const styles = {
     width: '100%',
     maxWidth: '576px',
     maxHeight: 'min(90dvh, 720px)',
-    overflowY: 'auto',
-    overscrollBehavior: 'contain',
+    overflowY: 'hidden',
     padding: 3,
     borderWidth: '1px',
     borderStyle: 'solid',
@@ -45,11 +44,12 @@ const styles = {
       alignSelf: 'flex-end',
     },
   }),
-  head: css.class({ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 1 }),
+  head: css.class({ flex: 'none', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 1 }),
   headText: css.class({ display: 'flex', flexDirection: 'column', gap: 0.5, minWidth: 0 }),
   title: css.class({ margin: 0, color: 'fg', fontSize: 'dialog', fontWeight: 'semibold', lineHeight: 'snug' }),
   description: css.class({ margin: 0, color: 'fg-muted', fontSize: 'base', lineHeight: 'tight' }),
   steps: css.class({
+    flex: 'none',
     display: 'grid',
     gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
     gap: 0.5,
@@ -104,7 +104,15 @@ const styles = {
     phone: { display: 'none' },
   }),
   stepLabelLater: css.class({ color: 'fg-subtle' }),
-  body: css.class({ display: 'flex', flexDirection: 'column', gap: 2 }),
+  body: css.class({
+    flex: 1,
+    minHeight: 0,
+    overflowY: 'auto',
+    overscrollBehavior: 'contain',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 2,
+  }),
   stepContent: css.class({ display: 'flex', flexDirection: 'column', gap: 1.5 }),
   switchRow: css.class({ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2 }),
   switchText: css.class({ display: 'flex', flexDirection: 'column', gap: 0.5, minWidth: 0 }),
@@ -187,6 +195,7 @@ const styles = {
     backgroundColor: 'danger-subtle',
   }),
   footer: css.class({
+    flex: 'none',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'flex-end',
@@ -444,13 +453,18 @@ export const DeviceSetupView = (h: Html.H<DeviceSetupMessage>, input: DeviceSetu
         .class(styles.sheet)
         .children(
           header,
-          failure === null
-            ? h.p.attr('role', 'status').class(styles.status).children('Loading device setup…')
-            : alertView(h, {
-                message: failure.message,
-                retryLabel: 'Retry reading device settings',
-                onRetry: DeviceSetupMessage.PressedRetrySettings(),
-              }),
+          h.div
+            .attr('data-device-setup-body', '')
+            .class(styles.body)
+            .children(
+              failure === null
+                ? h.p.attr('role', 'status').class(styles.status).children('Loading device setup…')
+                : alertView(h, {
+                    message: failure.message,
+                    retryLabel: 'Retry reading device settings',
+                    onRetry: DeviceSetupMessage.PressedRetrySettings(),
+                  }),
+            ),
         ),
     )
   }
@@ -702,6 +716,6 @@ export const DeviceSetupView = (h: Html.H<DeviceSetupMessage>, input: DeviceSetu
         .attr('aria-describedby', 'device-setup-description')
         .attr('data-device-setup', '')
         .class(styles.sheet)
-        .children(header, steps, h.div.class(styles.body).children(body), footer),
+        .children(header, steps, h.div.attr('data-device-setup-body', '').class(styles.body).children(body), footer),
     )
 }

@@ -196,6 +196,33 @@ describe('DeviceSetup scene', () => {
     }),
   )
 
+  it.effect('ignores a refreshed state older than the one shown and still ends the refresh', () =>
+    Effect.gen(function* () {
+      const shown = setupReadyState({
+        revision: 5,
+        platforms: {
+          ios: { available: true, reason: null, listIncomplete: false },
+          android: { available: false, reason: 'Android support comes later.', listIncomplete: false },
+        },
+      })
+      const s = yield* reachStepOne(shown)
+      s.expect(Locator.attr('data-simulator-message', 'android')).toHaveText('Android support comes later.')
+      s.click(HtmlLocator.role('button', { name: 'Check again' })).expectExact(RefreshSetupState.make())
+      s.expect(HtmlLocator.role('button', { name: 'Checking…' })).toBeDisabled()
+      const older = setupReadyState({
+        revision: 4,
+        platforms: {
+          ios: { available: false, reason: 'Stale reason', listIncomplete: false },
+          android: { available: false, reason: 'Stale reason', listIncomplete: false },
+        },
+      })
+      s.resolve(RefreshSetupState, DeviceSetupMessage.RefreshedState({ state: older }))
+      s.expect(Locator.attr('data-simulator-message', 'android')).toHaveText('Android support comes later.')
+      s.expect(HtmlLocator.role('button', { name: 'Check again' })).toBeDisabled(false)
+      s.expect(Locator.attr('data-device-setup-body')).toExist()
+    }),
+  )
+
   it.effect('shows a tool failure from state with its hint and keeps the download waiting for a new yes', () =>
     Effect.gen(function* () {
       const s = yield* opened()

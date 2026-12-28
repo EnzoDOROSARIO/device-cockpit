@@ -130,7 +130,7 @@ export const hostFailureText = (detail: string | null): { readonly message: stri
 })
 
 export const agentAccessStopWarning =
-  'Turning this on stops normal agent use through the tools. It is not a security lock: an agent with a free shell on this computer can get around it.'
+  'Turning this off stops normal agent use of devices. It is not a security lock: an agent with a free shell on this computer can get around it.'
 
 export const toolInstalling = (state: DeviceCockpitState, tool: DeviceToolName): boolean => state.tools[tool]._tag === 'installing'
 

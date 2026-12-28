@@ -426,7 +426,12 @@ export const DeviceSetupDialogNoDeps = DeviceSetupDef.make({
         actionFailure: cancelled ? failureOf(tool, 'cancelled') : null,
       }),
     ToolCancelFailed: ($, { tool, message }) => $.evolve({ cancelling: null, actionFailure: failureOf(tool, 'other', message) }),
-    RefreshedState: ($, { state }) => $.evolve({ state, refreshing: false, refreshError: null, stateWatchError: null }),
+    RefreshedState: ($, { state }) => {
+      if (state.revision < $.model.state.revision) {
+        return $.evolve({ refreshing: false, refreshError: null })
+      }
+      return $.evolve({ state, refreshing: false, refreshError: null, stateWatchError: null })
+    },
     RefreshFailed: ($, { message }) => $.evolve({ refreshing: false, refreshError: message }),
     PressedCheckAgain: $ => {
       const settings = latestValueOf($.model.settings)
