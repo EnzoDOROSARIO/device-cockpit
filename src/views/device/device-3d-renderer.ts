@@ -4,6 +4,7 @@ import {
   frameDistance,
   orbitYawFromDrag,
   orbitYawFromWheel,
+  pictureOrientationFor,
   restOrbit,
   screenAspectFromSize,
   screenGeometry,
@@ -688,7 +689,7 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
     const dt = Math.min(0.05, Math.max(0, (time - previousTime) / 1000))
     previousTime = time
     const picture = currentPicture()
-    const wantedOrientation = picture?.orientation ?? args.orientation
+    const wantedOrientation = pictureOrientationFor(args.platform, picture?.orientation ?? args.orientation, picture !== null)
     const wantedAspect = aspectOfPicture(picture)
     if (wantedOrientation !== renderedOrientation || !sameAspect(wantedAspect, renderedAspect)) {
       rebuildGeometry(wantedOrientation, wantedAspect)
@@ -746,7 +747,7 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
     drawMesh(meshes.screen, [1, 1, 1], true)
   }
 
-  rebuildGeometry(args.orientation, aspectOfPicture(currentPicture()))
+  rebuildGeometry(pictureOrientationFor(args.platform, args.orientation, currentPicture() !== null), aspectOfPicture(currentPicture()))
   currentDistance = distance
 
   return {
@@ -767,7 +768,7 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
         currentDistance = distance
       }
       if (deviceChanged) {
-        rebuildGeometry(next.orientation, aspectOfPicture(currentPicture()))
+        rebuildGeometry(pictureOrientationFor(next.platform, next.orientation, currentPicture() !== null), aspectOfPicture(currentPicture()))
       }
       syncKeyboard()
       if (!next.visible) {

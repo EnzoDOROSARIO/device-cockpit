@@ -9,6 +9,7 @@ import {
   initialViewMode,
   orbitYawFromDrag,
   orbitYawFromWheel,
+  pictureOrientationFor,
   projectScreenPoint,
   restOrbit,
   rotationsToPortrait,
@@ -135,6 +136,20 @@ describe('3D device rules', () => {
         y: expect.closeTo(point.y, 4),
       })
     }
+  })
+
+  it('keeps Android pictures upright while iOS pictures follow the reported turn', () => {
+    const android = deviceBodySpec('android', 'Fake Pixel AVD')
+    const rawLandscapeAspect = screenAspectFromSize(1280, 576)
+    const orientation = pictureOrientationFor('android', 'landscape_left', true)
+    expect(orientation).toBe('portrait')
+    const geometry = screenGeometry(android, orientation, rawLandscapeAspect)
+    expect(geometry.width).toBeCloseTo(2.2, 6)
+    expect(geometry.width / geometry.height).toBeCloseTo(1280 / 576, 6)
+    expect(textureUvForOrientation(orientation, 0.2, 0.3)).toEqual({ x: 0.2, y: 0.3 })
+    expect(pictureOrientationFor('android', 'landscape_left', false)).toBe('landscape_left')
+    expect(pictureOrientationFor('ios', 'landscape_left', true)).toBe('landscape_left')
+    expect(pictureOrientationFor('android', 'portrait', true)).toBe('portrait')
   })
 
   it('limits orbit yaw to sixty degrees and springs back to the front', () => {

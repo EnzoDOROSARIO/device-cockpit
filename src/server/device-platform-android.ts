@@ -10,7 +10,7 @@ import { DeviceActionUnavailable, DeviceBootFailed, DeviceOperationFailed, Devic
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 import type { AccessibilitySnapshot, DeviceForegroundApp } from '../domain/device-info.ts'
 import type { LiveInputEvent } from '../domain/device-input.ts'
-import { LIVE_FRAME_MAX_BYTES, quarterTurnsForOrientation } from '../domain/device-live.ts'
+import { LIVE_FRAME_MAX_BYTES } from '../domain/device-live.ts'
 import type { LiveFrame, LiveScreenInfo } from '../domain/device-live.ts'
 import type { PlatformSupport } from '../domain/device-state.ts'
 import { asDeviceId } from '../domain/device-values.ts'
@@ -1282,7 +1282,7 @@ const buildAndroidPlatform = (
           platform: 'android',
           foregroundApp: windowRaw === null ? null : parseForegroundPackage(windowRaw),
           appearance: parseNightMode(nightRaw),
-          textSize: parseTextSize(fontRaw),
+          textSize: parseTextSize(fontRaw) ?? 'default',
           reduceMotion: parseReduceMotion(animatorRaw),
           increaseContrast: null,
           reduceTransparency: null,
@@ -1553,7 +1553,7 @@ const buildAndroidPlatform = (
                   width,
                   height,
                   orientation,
-                  quarterTurns: quarterTurnsForOrientation(orientation),
+                  quarterTurns: 0,
                   inputAvailable: true,
                   inputUnavailableReason: null,
                 }

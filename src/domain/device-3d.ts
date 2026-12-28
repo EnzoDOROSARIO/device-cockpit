@@ -259,6 +259,9 @@ export const rotationsToPortrait = (orientation: DeviceOrientation): number => {
   }
 }
 
+export const pictureOrientationFor = (platform: DevicePlatform, orientation: DeviceOrientation, hasPicture: boolean): DeviceOrientation =>
+  platform === 'android' && hasPicture ? 'portrait' : orientation
+
 export const textureUvForOrientation = (orientation: DeviceOrientation, u: number, v: number): ScreenPoint => {
   switch (orientation) {
     case 'portrait':

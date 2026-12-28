@@ -1035,6 +1035,16 @@ describe('DevicePlatformAndroid', () => {
     ),
   )
 
+  it.effect('treats an unset Android font scale as the default text size', () =>
+    scenario({}, ({ platform, setRules }) =>
+      Effect.gen(function* () {
+        setRules(baseCommands().map(rule => (rule.match.includes('font_scale') ? { ...rule, stdout: 'null\n' } : rule)))
+        const detail = yield* platform.detail(SERIAL)
+        expect(detail.textSize).toBe('default')
+      }),
+    ),
+  )
+
   it.effect('translates a SEMU WebSocket stream into live frames and reports a closed socket', () =>
     scenario({}, ({ platform, hub }) =>
       Effect.gen(function* () {
@@ -1059,7 +1069,7 @@ describe('DevicePlatformAndroid', () => {
         expect(frames[3]).toMatchObject({ _tag: 'delta', flags: 0, timestamp: 2_033_333 })
         expect(frames[4]).toMatchObject({
           _tag: 'screen',
-          screen: { width: 650, height: 300, orientation: 'landscape_left', quarterTurns: 1 },
+          screen: { width: 650, height: 300, orientation: 'landscape_left', quarterTurns: 0 },
         })
         expect(hub.requests.some(request => request.path === '/vendor/serve-emu/api' && request.deviceId === String(SERIAL))).toBe(true)
         const wsRequest = hub.requests.find(request => request.method === 'WS' && request.query['video'] === '1')
