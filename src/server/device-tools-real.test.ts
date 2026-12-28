@@ -239,6 +239,30 @@ sleep 5
     ),
   )
 
+  it.effect('rejects an Android phone helper that does not match the checksum written in code', () =>
+    withPath(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-tools-helper-fixed-'))
+        const dataDir = join(dir, 'data')
+        const npm = yield* Effect.promise(() => scriptFile(dir, 'npm', okNpm))
+        const tools = yield* makeTools(dataDir, npm, {
+          fetchImpl: async () => new Response(new TextEncoder().encode('wrong'), { status: 200 }),
+        })
+        yield* tools.install('hub')
+        const error = yield* Effect.flip(tools.install('androidPhoneHelper'))
+        expect(error).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: 'wrong-checksum' })
+        const helperFile = join(tools.destination('androidPhoneHelper'), deviceToolSpecs.androidPhoneHelper.entry)
+        expect(
+          yield* Effect.promise(() =>
+            stat(helperFile)
+              .then(() => true)
+              .catch(() => false),
+          ),
+        ).toBe(false)
+      }),
+    ),
+  )
+
   it.effect('atomically refuses a second install while one is running', () =>
     withPath(
       Effect.gen(function* () {

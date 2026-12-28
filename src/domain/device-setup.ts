@@ -64,6 +64,10 @@ export const simulatorReadiness = (platform: DevicePlatform, support: PlatformSu
   if (!support.available) {
     return { ready: false, message: support.reason ?? `${label} support was not detected.` }
   }
+  const reason = support.reason?.trim() ?? ''
+  if (reason !== '') {
+    return { ready: false, message: reason }
+  }
   const listed = devices.filter(device => device.platform === platform)
   if (listed.length > 0) {
     return {
@@ -79,7 +83,7 @@ export const simulatorReadiness = (platform: DevicePlatform, support: PlatformSu
     message:
       platform === 'ios'
         ? 'Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components.'
-        : 'The Android SDK is installed, but no Android device was found. Connect a phone with USB debugging on, or create a virtual device in Android Studio → Device Manager.',
+        : "No Android virtual device was found. Create one in Android Studio's Device Manager, or connect a phone with USB debugging on.",
   }
 }
 

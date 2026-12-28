@@ -105,6 +105,7 @@ describe('DeviceSetup scene', () => {
       s.expect(Locator.attr('data-simulator-message', 'android')).toHaveText('The Android SDK is available.')
       s.expect(HtmlLocator.role('button', { name: 'Check again' })).toExist()
       s.expect(Locator.attr('data-device-tool-consent', 'androidPhoneHelper')).toHaveText(/scrcpy-server 4\.0.*732\.2 KB \(732,226 bytes\)/)
+      expect(s.pending).toEqual([])
       s.click(HtmlLocator.role('button', { name: 'Download and install the Android phone helper' })).expectExact(
         InstallSetupTool.make({ tool: 'androidPhoneHelper' }),
       )
@@ -202,11 +203,11 @@ describe('DeviceSetup scene', () => {
         revision: 5,
         platforms: {
           ios: { available: true, reason: null, listIncomplete: false },
-          android: { available: false, reason: 'Android support comes later.', listIncomplete: false },
+          android: { available: false, reason: 'Android SDK was not found.', listIncomplete: false },
         },
       })
       const s = yield* reachStepOne(shown)
-      s.expect(Locator.attr('data-simulator-message', 'android')).toHaveText('Android support comes later.')
+      s.expect(Locator.attr('data-simulator-message', 'android')).toHaveText('Android SDK was not found.')
       s.click(HtmlLocator.role('button', { name: 'Check again' })).expectExact(RefreshSetupState.make())
       s.expect(HtmlLocator.role('button', { name: 'Checking…' })).toBeDisabled()
       const older = setupReadyState({
@@ -217,7 +218,7 @@ describe('DeviceSetup scene', () => {
         },
       })
       s.resolve(RefreshSetupState, DeviceSetupMessage.RefreshedState({ state: older }))
-      s.expect(Locator.attr('data-simulator-message', 'android')).toHaveText('Android support comes later.')
+      s.expect(Locator.attr('data-simulator-message', 'android')).toHaveText('Android SDK was not found.')
       s.expect(HtmlLocator.role('button', { name: 'Check again' })).toBeDisabled(false)
       s.expect(Locator.attr('data-device-setup-body')).toExist()
     }),

@@ -431,7 +431,7 @@ describe('DevicePanel scene', () => {
           devices: [],
           platforms: {
             ios: { available: service.state === 'ready', reason: null, listIncomplete: false },
-            android: { available: false, reason: 'Android support comes later.', listIncomplete: false },
+            android: { available: false, reason: 'Android SDK was not found.', listIncomplete: false },
           },
         })
         const subscribed = s.subscription('device-panel-state', pushed(state))

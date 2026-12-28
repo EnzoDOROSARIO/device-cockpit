@@ -42,12 +42,15 @@ describe('Android live input translation', () => {
     expect(androidKeycodeFor('PageDown', 'PageDown')).toBe(93)
     expect(androidKeycodeFor('Escape', 'Escape')).toBe('back')
     expect(androidKeycodeFor('KeyA', 'a')).toBeNull()
+    expect(androidKeycodeFor('KeyA', 'Enter')).toBe(66)
+    expect(androidKeycodeFor('Enter', 'a')).toBeNull()
 
     const translation = translateAndroidInputEvents([
       { _tag: 'key', action: 'down', code: 'Escape', key: 'Escape', modifiers },
       { _tag: 'key', action: 'down', code: 'Enter', key: 'Enter', modifiers },
       { _tag: 'key', action: 'down', code: 'ArrowLeft', key: 'ArrowLeft', modifiers },
       { _tag: 'key', action: 'down', code: 'KeyA', key: 'a', modifiers },
+      { _tag: 'key', action: 'down', code: 'KeyQ', key: 'a', modifiers },
       { _tag: 'key', action: 'down', code: 'KeyB', key: 'b', modifiers: { ...modifiers, ctrl: true } },
       { _tag: 'key', action: 'down', code: 'KeyC', key: 'c', modifiers: { ...modifiers, meta: true } },
       { _tag: 'key', action: 'down', code: 'KeyD', key: 'D', modifiers: { ...modifiers, shift: true } },
@@ -58,6 +61,7 @@ describe('Android live input translation', () => {
       { type: 'back' },
       { type: 'key', keycode: 66 },
       { type: 'key', keycode: 21 },
+      { type: 'text', text: 'a' },
       { type: 'text', text: 'a' },
       { type: 'text', text: 'D' },
     ])

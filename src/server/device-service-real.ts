@@ -65,35 +65,6 @@ export const makeNoopAgentCommands = (): AgentCommandsShape => {
   }
 }
 
-export const makeUnavailablePlatform = (platform: DevicePlatform): DevicePlatformShape => {
-  const unavailable = () =>
-    Effect.fail(
-      new DevicePlatformUnavailable({
-        message: `${platformLabel(platform)} devices come later.`,
-      }),
-    )
-  const later = `${platformLabel(platform)} support comes later.`
-  return {
-    platform,
-    availability: Effect.succeed({
-      available: false,
-      reason: later,
-      listIncomplete: false,
-    }),
-    list: unavailable(),
-    start: () => unavailable(),
-    shutDown: () => unavailable(),
-    detail: () => unavailable(),
-    action: () => unavailable(),
-    screenshot: () => unavailable(),
-    accessibility: () => unavailable(),
-    eventLog: () => Stream.fail(new DevicePlatformUnavailable({ message: `${platformLabel(platform)} devices come later.` })),
-    foregroundApp: () => Stream.fail(new DevicePlatformUnavailable({ message: `${platformLabel(platform)} devices come later.` })),
-    liveFrames: () => Stream.fail(new DevicePlatformUnavailable({ message: `${platformLabel(platform)} devices come later.` })),
-    input: () => unavailable(),
-  }
-}
-
 export type ViewerEndReason = 'max-lifetime' | 'device-closed' | 'devices-off' | 'viewer-left' | 'stream-failed'
 
 interface ViewerRecord {

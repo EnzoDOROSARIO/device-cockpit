@@ -9,6 +9,7 @@ describe('device tools', () => {
     expect(deviceToolSpecs.hub.version).toBe('0.26.1')
     expect(deviceToolSpecs.agent.version).toBe('0.22.0')
     expect(deviceToolSpecs.androidPhoneHelper.version).toBe('4.0')
+    expect(deviceToolSpecs.androidPhoneHelper.checksumSha256).toBe('84924bd564a1eb6089c872c7521f968058977f91f5ff02514a8c74aff3210f3a')
     for (const name of deviceToolNames) {
       expect(deviceToolSpecs[name].source).toMatch(/^https:\/\//u)
       expect(deviceToolSpecs[name].sizeBytes).toBeGreaterThan(0)

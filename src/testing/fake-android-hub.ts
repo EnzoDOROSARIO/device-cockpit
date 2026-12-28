@@ -1,11 +1,12 @@
 import http from 'node:http'
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Effect, Stream } from 'effect'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
-import type { DeviceHubShape, HubRequest, HubResponse, HubStreamResponse } from '../server/device-hub.ts'
-import { parseJsonLine } from '../server/android-protocol.ts'
-import type { Json } from '../server/android-protocol.ts'
+import type { DeviceHubShape, HubStreamResponse } from '../server/device-hub.ts'
+import { isJsonObject, parseJsonLine } from '../server/json.ts'
+import type { Json } from '../server/json.ts'
+import { collectResponse, createFakeHubWaiters, jsonResponse, listenOnLoopback, parseBodyJson, readBody } from './fake-hub.ts'
+import type { FakeHubRequest } from './fake-hub.ts'
 import { acceptWebSocketUpgrade, connectWebSocket } from './loopback-websocket.ts'
 import type { LoopbackServerSocket } from './loopback-websocket.ts'
 
@@ -32,15 +33,6 @@ export interface FakeAndroidHubOptions {
   readonly screenshotJpeg?: Uint8Array
 }
 
-interface FakeAndroidHubRequest {
-  readonly method: string
-  readonly path: string
-  readonly search: string
-  readonly query: Readonly<Record<string, string>>
-  readonly body: Json | null
-  readonly deviceId: string | null
-}
-
 interface FakeAndroidHubWsMessage {
   readonly path: string
   readonly query: Readonly<Record<string, string>>
@@ -56,7 +48,7 @@ interface FakeHubResponseSpec {
 export interface FakeAndroidHub {
   readonly baseUrl: string
   readonly deviceId: string
-  readonly requests: ReadonlyArray<FakeAndroidHubRequest>
+  readonly requests: ReadonlyArray<FakeHubRequest>
   readonly violations: ReadonlyArray<string>
   readonly wsMessages: ReadonlyArray<FakeAndroidHubWsMessage>
   readonly setEmulators: (emulators: ReadonlyArray<FakeAndroidHubDevice>) => void
@@ -81,31 +73,9 @@ export interface FakeAndroidHub {
   readonly waitForWsMessageCount: (count: number) => Promise<void>
   readonly waitForVideoSocketCount: (count: number) => Promise<void>
   readonly waitForInputSocketCount: (count: number) => Promise<void>
-  readonly waitForRequest: (predicate: (request: FakeAndroidHubRequest) => boolean) => Promise<void>
+  readonly waitForRequest: (predicate: (request: FakeHubRequest) => boolean) => Promise<void>
   readonly close: () => Promise<void>
 }
-
-const jsonResponse = (response: ServerResponse, status: number, value: Json): void => {
-  const bytes = Buffer.from(JSON.stringify(value), 'utf8')
-  response.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'Content-Length': String(bytes.length),
-  })
-  response.end(bytes)
-}
-
-const readBody = async (request: IncomingMessage): Promise<Buffer> => {
-  const chunks: Array<Buffer> = []
-  for await (const raw of request) {
-    chunks.push(Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw)))
-  }
-  return Buffer.concat(chunks)
-}
-
-const parseBodyJson = (bytes: Buffer): Json | null => (bytes.length === 0 ? null : parseJsonLine(bytes.toString('utf8')))
-
-const isObject = (value: Json | null): value is Readonly<Record<string, Json>> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 const defaultEmulators = (): Array<FakeAndroidHubDevice> => [
   { id: FAKE_ANDROID_SERIAL, name: FAKE_ANDROID_AVD, version: 'Android 15', booted: true, physical: false },
@@ -154,13 +124,13 @@ const validateAndroidHubRequest = (method: string, url: URL, body: Json | null):
     return null
   }
   if (method === 'POST' && path === '/api/devices/boot') {
-    if (!isObject(body) || body['platform'] !== 'android' || typeof body['id'] !== 'string' || body['id'] === '' || body['id'] === 'booted') {
+    if (!isJsonObject(body) || body['platform'] !== 'android' || typeof body['id'] !== 'string' || body['id'] === '' || body['id'] === 'booted') {
       return 'boot did not name an Android device'
     }
     return null
   }
   if (method === 'POST' && path === '/api/devices/shutdown') {
-    if (!isObject(body) || body['platform'] !== 'android' || typeof body['id'] !== 'string' || body['id'] === '' || body['id'] === 'booted') {
+    if (!isJsonObject(body) || body['platform'] !== 'android' || typeof body['id'] !== 'string' || body['id'] === '' || body['id'] === 'booted') {
       return 'shutdown did not name an Android device'
     }
     return null
@@ -185,11 +155,11 @@ const validateAndroidHubRequest = (method: string, url: URL, body: Json | null):
 
 export const startFakeAndroidHub = async (options: FakeAndroidHubOptions = {}): Promise<FakeAndroidHub> => {
   const deviceId = options.deviceId ?? FAKE_ANDROID_SERIAL
-  const requests: Array<FakeAndroidHubRequest> = []
+  const requests: Array<FakeHubRequest> = []
   const violations: Array<string> = []
   const wsMessages: Array<FakeAndroidHubWsMessage> = []
   const wsSockets = new Set<HubSocketRecord>()
-  const waiters: Array<() => void> = []
+  const { notify, waitFor, releaseAll } = createFakeHubWaiters()
   let emulators: Array<FakeAndroidHubDevice> = [...(options.emulators ?? defaultEmulators())]
   let listErrors: Array<Json> = [...(options.errors ?? [])]
   let listResponse: FakeHubResponseSpec | null = null
@@ -221,29 +191,6 @@ export const startFakeAndroidHub = async (options: FakeAndroidHubOptions = {}): 
   let wsAckHang = false
   let liftedFingers = 0
 
-  const notify = () => {
-    for (const waiter of waiters) {
-      waiter()
-    }
-  }
-
-  const waitFor = (condition: () => boolean): Promise<void> =>
-    condition()
-      ? Promise.resolve()
-      : new Promise<void>(resolve => {
-          const check = () => {
-            if (condition()) {
-              const index = waiters.indexOf(check)
-              if (index >= 0) {
-                waiters.splice(index, 1)
-              }
-              resolve()
-            }
-          }
-          waiters.push(check)
-          notify()
-        })
-
   const nextHealth = (): FakeHubResponseSpec => {
     if (healthSequence.length === 0) {
       return { status: 503, body: { ok: false, error: 'stream starting' } }
@@ -262,7 +209,7 @@ export const startFakeAndroidHub = async (options: FakeAndroidHubOptions = {}): 
       const bodyBytes = method === 'GET' || method === 'HEAD' ? Buffer.alloc(0) : await readBody(request)
       const body = parseBodyJson(bodyBytes)
       const deviceFromQuery = query['device'] ?? null
-      const deviceFromBody = isObject(body) && typeof body['id'] === 'string' ? body['id'] : null
+      const deviceFromBody = isJsonObject(body) && typeof body['id'] === 'string' ? body['id'] : null
       const requestDevice = deviceFromQuery ?? deviceFromBody
       const violation = validateAndroidHubRequest(method, url, body)
       if (violation !== null) {
@@ -358,8 +305,8 @@ export const startFakeAndroidHub = async (options: FakeAndroidHubOptions = {}): 
       const payload = parseJsonLine(message)
       wsMessages.push({ path: url.pathname, query, payload, raw: message })
       notify()
-      const wantsAck = !isObject(payload) || payload['ack'] !== false
-      if (isObject(payload) && payload['type'] === 'touch') {
+      const wantsAck = !isJsonObject(payload) || payload['ack'] !== false
+      if (isJsonObject(payload) && payload['type'] === 'touch') {
         const action = payload['action']
         if (action === 'down') {
           if (record.pointerDown) {
@@ -395,17 +342,7 @@ export const startFakeAndroidHub = async (options: FakeAndroidHubOptions = {}): 
     })
   })
 
-  const listen = await new Promise<number>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      if (address === null || typeof address === 'string') {
-        reject(new Error('Fake hub did not get a loopback port.'))
-        return
-      }
-      resolve(address.port)
-    })
-  })
+  const listen = await listenOnLoopback(server)
   const baseUrl = `http://127.0.0.1:${listen}`
 
   const sockets = (video: string | null): ReadonlyArray<HubSocketRecord> => [...wsSockets].filter(record => video === null || record.query['video'] === video)
@@ -482,9 +419,7 @@ export const startFakeAndroidHub = async (options: FakeAndroidHubOptions = {}): 
         record.socket.close(1001)
       }
       wsSockets.clear()
-      for (const waiter of waiters.splice(0)) {
-        waiter()
-      }
+      releaseAll()
       const closed = new Promise<void>(resolve => {
         server.close(() => resolve())
       })
@@ -493,48 +428,6 @@ export const startFakeAndroidHub = async (options: FakeAndroidHubOptions = {}): 
     },
   }
 }
-
-const collectResponse = (baseUrl: string, request: HubRequest): Effect.Effect<HubResponse, DeviceCockpitOperationError> =>
-  Effect.callback<HubResponse, DeviceCockpitOperationError>(resume => {
-    const target = new URL(request.path, baseUrl)
-    const payload = request.body === undefined ? undefined : JSON.stringify(request.body)
-    const headers: Record<string, string> = { ...(request.headers ?? {}) }
-    if (payload !== undefined) {
-      headers['Content-Type'] = 'application/json'
-      headers['Content-Length'] = String(Buffer.byteLength(payload))
-    }
-    const req = http.request(
-      {
-        hostname: target.hostname,
-        port: Number(target.port),
-        path: `${target.pathname}${target.search}`,
-        method: request.method,
-        headers,
-      },
-      res => {
-        const chunks: Array<Buffer> = []
-        res.on('data', (chunk: Buffer | string) => chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk))
-        res.on('end', () => {
-          resume(
-            Effect.succeed({
-              status: res.statusCode ?? 0,
-              contentType: res.headers['content-type'] ?? null,
-              body: new Uint8Array(Buffer.concat(chunks)),
-            }),
-          )
-        })
-        res.on('error', error => resume(Effect.fail(new DeviceOperationFailed({ message: error.message }))))
-      },
-    )
-    req.on('error', error => resume(Effect.fail(new DeviceOperationFailed({ message: error.message }))))
-    if (payload !== undefined) {
-      req.write(payload)
-    }
-    req.end()
-    return Effect.sync(() => {
-      req.destroy()
-    })
-  })
 
 export const createAndroidLoopbackHub = (baseUrl: string): DeviceHubShape => ({
   ensureReady: Effect.succeed({ state: 'ready', detail: null }),

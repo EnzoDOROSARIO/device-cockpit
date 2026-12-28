@@ -1,34 +1,10 @@
-import { Option, Schema } from 'effect'
 import type { AccessibilityElement, AccessibilitySnapshot } from '../domain/device-info.ts'
 import type { FoldPosture, DeviceOrientation, TextSize } from '../domain/device-values.ts'
+import { decodeJsonBytes, isJsonObject, jsonArrayOf, parseJsonLine } from './json.ts'
+import type { Json } from './json.ts'
 
-const textDecoder = new TextDecoder()
-
-export type Json = Schema.Json
-type JsonObject = Schema.JsonObject
-
-const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
-const decodeJsonArray = Schema.decodeUnknownOption(Schema.Array(Schema.Json))
-
-export const parseJsonLine = (text: string): Json | null => {
-  const parsed = decodeJsonText(text)
-  return Option.isSome(parsed) ? parsed.value : null
-}
-
-export const isJsonObject = (value: Json | null | undefined): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value)
-
-export const jsonArrayOf = (value: Json | null | undefined): ReadonlyArray<Json> | null => {
-  if (value === null || value === undefined) {
-    return null
-  }
-  const parsed = decodeJsonArray(value)
-  return Option.isSome(parsed) ? parsed.value : null
-}
-
-export const decodeJsonBytes = (bytes: Uint8Array): Json | null => {
-  const text = textDecoder.decode(bytes)
-  return text.trim() === '' ? null : parseJsonLine(text)
-}
+export { decodeJsonBytes, isJsonObject, jsonArrayOf, parseJsonLine }
+export type { Json }
 
 export const ANDROID_ORIENTATION_ORDER: ReadonlyArray<DeviceOrientation> = ['portrait', 'landscape_left', 'portrait_upside_down', 'landscape_right']
 
@@ -96,11 +72,11 @@ export const parseDisplayRotation = (stdout: string): number | null => {
 }
 
 const foregroundPatterns: ReadonlyArray<RegExp> = [
-  /mCurrentFocus=Window\{[^}]*\s([A-Za-z0-9_.]+\/[A-Za-z0-9_.$]+)\}/u,
-  /mFocusedApp=ActivityRecord\{[^}]*\s([A-Za-z0-9_.]+\/[A-Za-z0-9_.$]+)(?:\s|\})/u,
-  /mInputMethodTarget=Window\{[^}]*\s([A-Za-z0-9_.]+\/[A-Za-z0-9_.$]+)\}/u,
-  /topResumedActivity=ActivityRecord\{[^}]*\s([A-Za-z0-9_.]+\/[A-Za-z0-9_.$]+)(?:\s|\})/u,
-  /mResumedActivity: ActivityRecord\{[^}]*\s([A-Za-z0-9_.]+\/[A-Za-z0-9_.$]+)(?:\s|\})/u,
+  /mCurrentFocus=Window\{[^}]*\s([^\s}/]+\/[^\s}]+)\}/u,
+  /mFocusedApp=ActivityRecord\{[^}]*\s([^\s}/]+\/[^\s}]+)(?:\s|\})/u,
+  /mInputMethodTarget=Window\{[^}]*\s([^\s}/]+\/[^\s}]+)\}/u,
+  /topResumedActivity=ActivityRecord\{[^}]*\s([^\s}/]+\/[^\s}]+)(?:\s|\})/u,
+  /mResumedActivity: ActivityRecord\{[^}]*\s([^\s}/]+\/[^\s}]+)(?:\s|\})/u,
 ]
 
 export const parseForegroundPackage = (stdout: string): string | null => {
@@ -109,7 +85,9 @@ export const parseForegroundPackage = (stdout: string): string | null => {
     if (captured === undefined) {
       continue
     }
-    const packageName = captured.split('/')[0] ?? ''
+    const raw = (captured.split('/')[0] ?? '').trim()
+    const suffixStart = raw.indexOf('(')
+    const packageName = suffixStart >= 0 && raw.endsWith(')') ? raw.slice(0, suffixStart).trim() : raw
     if (/^[A-Za-z0-9_.]+$/u.test(packageName) && packageName !== 'null') {
       return packageName
     }
@@ -477,104 +455,4 @@ export const parseFoldStatus = (sensorStdout: string, stateStdout: string | null
     return { supported: false, posture: null }
   }
   return { supported: true, posture: parseDeviceStatePosture(stateStdout) ?? postureFromHingeAngle(angle) }
-}
-
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const
-
-const crcTable = (() => {
-  const table = new Uint32Array(256)
-  for (let index = 0; index < 256; index += 1) {
-    let value = index
-    for (let bit = 0; bit < 8; bit += 1) {
-      value = (value & 1) === 1 ? 0xed_b8_83_20 ^ (value >>> 1) : value >>> 1
-    }
-    table[index] = value >>> 0
-  }
-  return table
-})()
-
-const crc32 = (bytes: Uint8Array, start: number, end: number): number => {
-  let crc = 0xff_ff_ff_ff
-  for (let index = start; index < end; index += 1) {
-    crc = (crcTable[(crc ^ (bytes[index] ?? 0)) & 0xff] ?? 0) ^ (crc >>> 8)
-  }
-  return (crc ^ 0xff_ff_ff_ff) >>> 0
-}
-
-const chunkType = (bytes: Uint8Array, offset: number): string =>
-  String.fromCharCode(bytes[offset] ?? 0, bytes[offset + 1] ?? 0, bytes[offset + 2] ?? 0, bytes[offset + 3] ?? 0)
-
-export const parseCompletePng = (bytes: Uint8Array): { readonly width: number; readonly height: number } | null => {
-  if (bytes.length < 8 + 25 + 12) {
-    return null
-  }
-  for (let index = 0; index < PNG_SIGNATURE.length; index += 1) {
-    if (bytes[index] !== PNG_SIGNATURE[index]) {
-      return null
-    }
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  let offset = 8
-  let width: number | null = null
-  let height: number | null = null
-  let sawIdat = false
-  let sawEnd = false
-  while (offset + 12 <= bytes.length) {
-    const length = view.getUint32(offset, false)
-    const typeAt = offset + 4
-    const dataStart = offset + 8
-    const dataEnd = dataStart + length
-    const crcEnd = dataEnd + 4
-    if (crcEnd > bytes.length) {
-      return null
-    }
-    const type = chunkType(bytes, typeAt)
-    const expectedCrc = view.getUint32(dataEnd, false)
-    const actualCrc = crc32(bytes, typeAt, dataEnd)
-    if (expectedCrc !== actualCrc) {
-      return null
-    }
-    if (type === 'IHDR') {
-      if (width !== null || length !== 13) {
-        return null
-      }
-      const candidateWidth = view.getUint32(dataStart, false)
-      const candidateHeight = view.getUint32(dataStart + 4, false)
-      if (candidateWidth === 0 || candidateHeight === 0) {
-        return null
-      }
-      width = candidateWidth
-      height = candidateHeight
-    } else if (type === 'IDAT') {
-      sawIdat = true
-    } else if (type === 'IEND') {
-      if (length !== 0) {
-        return null
-      }
-      sawEnd = true
-      offset = crcEnd
-      break
-    }
-    offset = crcEnd
-  }
-  if (width === null || height === null || !sawIdat || !sawEnd || offset !== bytes.length) {
-    return null
-  }
-  return { width, height }
-}
-
-export const findPngStart = (bytes: Uint8Array): number => {
-  for (let index = 0; index + PNG_SIGNATURE.length <= bytes.length; index += 1) {
-    let matches = true
-    for (let offset = 0; offset < PNG_SIGNATURE.length; offset += 1) {
-      if (bytes[index + offset] !== PNG_SIGNATURE[offset]) {
-        matches = false
-        break
-      }
-    }
-    if (matches) {
-      return index
-    }
-  }
-  return -1
 }

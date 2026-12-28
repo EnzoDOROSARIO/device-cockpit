@@ -1,33 +1,16 @@
-import { Option, Schema } from 'effect'
 import { newestDeviceEventLog } from '../domain/device-info.ts'
 import type { AccessibilityElement, AccessibilitySnapshot, DeviceEventLogEntry, DeviceForegroundApp } from '../domain/device-info.ts'
 import { LIVE_FRAME_MAX_BYTES, quarterTurnsForOrientation } from '../domain/device-live.ts'
 import type { LiveScreenInfo } from '../domain/device-live.ts'
 import type { DeviceOrientation } from '../domain/device-values.ts'
+import { isJsonObject, jsonArrayOf, parseJsonLine } from './json.ts'
+import type { Json, JsonObject } from './json.ts'
+
+export { isJsonObject, jsonArrayOf, parseJsonLine }
+export type { Json, JsonObject }
 
 const textDecoder = new TextDecoder()
 const textEncoder = new TextEncoder()
-
-export type Json = Schema.Json
-export type JsonObject = Schema.JsonObject
-
-const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
-const decodeJsonArray = Schema.decodeUnknownOption(Schema.Array(Schema.Json))
-
-export const parseJsonLine = (text: string): Json | null => {
-  const parsed = decodeJsonText(text)
-  return Option.isSome(parsed) ? parsed.value : null
-}
-
-export const isJsonObject = (value: Json | null | undefined): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value)
-
-export const jsonArrayOf = (value: Json | null | undefined): ReadonlyArray<Json> | null => {
-  if (value === null || value === undefined) {
-    return null
-  }
-  const parsed = decodeJsonArray(value)
-  return Option.isSome(parsed) ? parsed.value : null
-}
 
 export const INPUT_UNAVAILABLE_REASON = 'Simulator input is unavailable'
 

@@ -20,11 +20,14 @@ import type { DeviceHubShape, HubRequest, HubResponse, HubSocket, HubStreamRespo
 import { DeviceTools } from './device-tools.ts'
 import { DevicePlatformIos } from './device-platform.ts'
 import type { DevicePlatformShape, PlatformLiveRequest, PlatformStartInput } from './device-platform.ts'
+import { hubErrorText } from './hub-error.ts'
 import { commandEnvironmentOf, environmentOf, makeSpawnCommandRunner } from './ios-command-runner.ts'
 import type { CommandRunner, XcrunEnvironment } from './ios-command-runner.ts'
 import { initialIosInputState, iosKeyboardLayoutFromDefaults, parseIosDefaultsStringList, translateIosInputEvents } from './ios-input.ts'
 import type { IosButtonUnavailable, IosKeyboardLayout } from './ios-input.ts'
-import { parsePng } from './ios-png.ts'
+import { decodeJsonBytes as decodeJson, isJsonObject, jsonArrayOf, parseJsonLine } from './json.ts'
+import type { Json, JsonObject } from './json.ts'
+import { parsePng } from './png.ts'
 import {
   accessibilityErrorOf,
   contentSizeTextSize,
@@ -36,16 +39,13 @@ import {
   parseBooleanToggle,
   parseIosConfig,
   parseIosConfigBytes,
-  parseJsonLine,
   parseMjpegChunk,
   parseSseText,
   parseTaggedMessage,
   screenInfoFromConfig,
   taggedMessage,
-  isJsonObject,
-  jsonArrayOf,
 } from './ios-protocol.ts'
-import type { IosConfigSnapshot, Json, JsonObject } from './ios-protocol.ts'
+import type { IosConfigSnapshot } from './ios-protocol.ts'
 
 const LIST_TIMEOUT_MS = 40_000
 const BOOT_TIMEOUT_MS = 130_000
@@ -72,16 +72,6 @@ const APP_STATE_PATH = (deviceId: DeviceId): string => `/vendor/serve-sim/appsta
 const SCREENSHOT_PATH = (deviceId: DeviceId): string => `/vendor/serve-sim/api/screenshot?device=${encodeURIComponent(deviceId)}&format=png`
 
 const nowMicros: Effect.Effect<number> = Effect.map(Clock.currentTimeMillis, millis => Math.max(0, Math.trunc(millis * 1000)))
-
-const textDecoder = new TextDecoder()
-
-const decodeJson = (bytes: Uint8Array): Json | null => {
-  const text = textDecoder.decode(bytes)
-  if (text.trim() === '') {
-    return null
-  }
-  return parseJsonLine(text)
-}
 
 const failure = (message: string): DeviceOperationFailed => new DeviceOperationFailed({ message })
 
@@ -180,30 +170,6 @@ const callHubJson = (
     }
     return decodeJson(response.body)
   })
-
-const hubErrorText = (body: Json | null): string => {
-  if (!isJsonObject(body)) {
-    return ''
-  }
-  const pieces: Array<string> = []
-  if (typeof body['error'] === 'string' && body['error'].trim() !== '') {
-    pieces.push(body['error'].trim())
-  }
-  if (typeof body['message'] === 'string' && body['message'].trim() !== '') {
-    pieces.push(body['message'].trim())
-  }
-  for (const item of jsonArrayOf(body['errors']) ?? []) {
-    if (typeof item === 'string' && item.trim() !== '') {
-      pieces.push(item.trim())
-    } else if (isJsonObject(item)) {
-      const text = typeof item['message'] === 'string' ? item['message'] : typeof item['error'] === 'string' ? item['error'] : ''
-      if (text.trim() !== '') {
-        pieces.push(text.trim())
-      }
-    }
-  }
-  return pieces.join(' ').slice(0, 2000)
-}
 
 const runtimeVersionFromKey = (key: string): string => {
   const match = /SimRuntime\.iOS-([0-9]+)-([0-9]+)/iu.exec(key)

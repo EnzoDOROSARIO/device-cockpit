@@ -20,18 +20,6 @@ const namedKeycodes: Readonly<Record<string, number>> = {
   PageDown: 93,
 }
 
-export const androidKeycodeFor = (code: string, key: string): number | 'back' | null => {
-  if (code === 'Escape' || key === 'Escape') {
-    return 'back'
-  }
-  const byCode = namedKeycodes[code]
-  if (byCode !== undefined) {
-    return byCode
-  }
-  const byKey = namedKeycodes[key]
-  return byKey ?? null
-}
-
 const isSinglePrintable = (key: string): boolean => {
   const point = key.codePointAt(0)
   if (point === undefined) {
@@ -39,6 +27,21 @@ const isSinglePrintable = (key: string): boolean => {
   }
   const expectedLength = point > 0xff_ff ? 2 : 1
   return key.length === expectedLength && point >= 0x20 && point !== 0x7f
+}
+
+export const androidKeycodeFor = (code: string, key: string): number | 'back' | null => {
+  if (code === 'Escape' || key === 'Escape') {
+    return 'back'
+  }
+  const byKey = namedKeycodes[key]
+  if (byKey !== undefined) {
+    return byKey
+  }
+  if (isSinglePrintable(key)) {
+    return null
+  }
+  const byCode = namedKeycodes[code]
+  return byCode ?? null
 }
 
 export const splitAndroidText = (text: string): ReadonlyArray<string> => {

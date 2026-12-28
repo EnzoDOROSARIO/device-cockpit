@@ -1,19 +1,39 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Context, Effect, FileSystem, Layer, Path, Ref } from 'effect'
+import { Context, Effect, FileSystem, Layer, Path, Ref, Stream } from 'effect'
 import { ChildProcessSpawner } from 'effect/process'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PluginControl } from '@notrecode/runtime-contracts/services'
 import { makeNodeSpawner, nodeFileSystem } from '../../test/node-platform.ts'
 import { deviceCockpitPluginId } from '../domain/device-cockpit-identity.ts'
+import { DeviceOperationFailed } from '../domain/device-errors.ts'
+import type { DevicePlatform } from '../domain/device-values.ts'
 import { AgentCommands } from './agent-commands.ts'
 import { DeviceHub } from './device-hub.ts'
 import { DevicePlatformAndroid, DevicePlatformIos } from './device-platform.ts'
 import type { DevicePlatformShape } from './device-platform.ts'
 import { DeviceService } from './device-service.ts'
 import { layerRealDeviceTools, makeLayerRealDeviceHub, makeLayerRealDeviceService, makeLayerRealDeviceTools } from './device-service-layer.ts'
-import { makeNoopAgentCommands, makeUnavailablePlatform } from './device-service-real.ts'
+import { makeNoopAgentCommands } from './device-service-real.ts'
 import { DeviceTools } from './device-tools.ts'
+
+const unavailable = () => Effect.fail(new DeviceOperationFailed({ message: 'Test platform is unavailable.' }))
+
+const testPlatform = (platform: DevicePlatform): DevicePlatformShape => ({
+  platform,
+  availability: Effect.succeed({ available: false, reason: 'Test platform is unavailable.', listIncomplete: false }),
+  list: unavailable(),
+  start: () => unavailable(),
+  shutDown: () => unavailable(),
+  detail: () => unavailable(),
+  action: () => unavailable(),
+  screenshot: () => unavailable(),
+  accessibility: () => unavailable(),
+  eventLog: () => Stream.fail(new DeviceOperationFailed({ message: 'Test platform is unavailable.' })),
+  foregroundApp: () => Stream.fail(new DeviceOperationFailed({ message: 'Test platform is unavailable.' })),
+  liveFrames: () => Stream.fail(new DeviceOperationFailed({ message: 'Test platform is unavailable.' })),
+  input: () => unavailable(),
+})
 
 const tempDir = () =>
   Effect.promise(async () => {
@@ -44,10 +64,10 @@ describe('real device layers', () => {
           const tools = yield* DeviceTools
           yield* Ref.set(capturedHub, hub)
           yield* Ref.set(capturedTools, tools)
-          return makeUnavailablePlatform('ios')
+          return testPlatform('ios')
         }),
       )
-      const androidLayer = Layer.succeed(DevicePlatformAndroid, makeUnavailablePlatform('android'))
+      const androidLayer = Layer.succeed(DevicePlatformAndroid, testPlatform('android'))
       const commandsLayer = Layer.succeed(AgentCommands, makeNoopAgentCommands())
       const baseLayer = Layer.provideMerge(hubLayer, toolsLayer)
       const platformsAndCommands = Layer.mergeAll(iosLayer, androidLayer, commandsLayer)
@@ -63,7 +83,7 @@ describe('real device layers', () => {
       if (service.stop !== undefined) {
         yield* service.stop
       }
-      const platform: DevicePlatformShape = makeUnavailablePlatform('ios')
+      const platform: DevicePlatformShape = testPlatform('ios')
       expect(platform.platform).toBe('ios')
     }),
   )

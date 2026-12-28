@@ -103,8 +103,20 @@ describe('device setup rules', () => {
       ),
     ).toEqual({
       ready: false,
-      message:
-        'The Android SDK is installed, but no Android device was found. Connect a phone with USB debugging on, or create a virtual device in Android Studio → Device Manager.',
+      message: "No Android virtual device was found. Create one in Android Studio's Device Manager, or connect a phone with USB debugging on.",
+    })
+  })
+
+  it('passes an available Android reason through so setup names the missing part', () => {
+    expect(
+      simulatorReadiness(
+        'android',
+        { available: true, reason: 'The Android Emulator program is missing. Install it in Android Studio.', listIncomplete: false },
+        devices,
+      ),
+    ).toEqual({
+      ready: false,
+      message: 'The Android Emulator program is missing. Install it in Android Studio.',
     })
   })
 

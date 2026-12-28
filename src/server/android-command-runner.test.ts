@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
-import { makeSpawnCommandRunner } from './android-command-runner.ts'
+import { makeSpawnCommandRunner } from './command-runner.ts'
 
 const killFromPidFile = (pidFile: string): void => {
   if (!existsSync(pidFile)) {

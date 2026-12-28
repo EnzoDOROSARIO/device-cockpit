@@ -4,16 +4,17 @@ import { join, win32 } from 'node:path'
 import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
-import { commandEnvironmentOf, makeSpawnCommandRunner } from './android-command-runner.ts'
 import {
   ANDROID_EMULATOR_FFMPEG_NO_LIBX264_MESSAGE,
   ANDROID_EMULATOR_FFMPEG_NOT_FOUND_MESSAGE,
   ANDROID_SDK_NOT_FOUND_MESSAGE,
   androidHubEnvironment,
+  commandEnvironmentOf,
   discoverAndroidSdk,
   ensureAndroidEmulatorFfmpeg,
   missingPlatformToolsMessage,
 } from './android-sdk.ts'
+import { makeSpawnCommandRunner } from './command-runner.ts'
 
 const withTemp = <A, E>(run: (dir: string) => Effect.Effect<A, E>): Effect.Effect<A, E> =>
   Effect.acquireUseRelease(

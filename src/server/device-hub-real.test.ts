@@ -118,6 +118,22 @@ describe('real DeviceHub', () => {
           const dir = yield* Effect.promise(() => tempDir('device-hub-start-'))
           const dataDir = join(dir, 'data')
           yield* Effect.promise(() => prepareHubInstall(dataDir, hubReadyScript()))
+          const androidHome = join(dir, 'android-sdk')
+          const platformTools = join(androidHome, 'platform-tools')
+          const androidEmulatorDir = join(androidHome, 'emulator')
+          const androidUserHome = join(dir, 'android-user')
+          const androidEmulatorHome = join(dir, 'android-emulator')
+          const androidAvdHome = join(dir, 'android-avd')
+          const binDir = join(dir, 'bin')
+          const fakeFfmpeg = join(binDir, 'ffmpeg')
+          yield* Effect.promise(async () => {
+            await mkdir(platformTools, { recursive: true })
+            await writeFile(join(platformTools, 'adb'), '')
+            await mkdir(androidEmulatorDir, { recursive: true })
+            await writeFile(join(androidEmulatorDir, 'emulator'), '')
+            await mkdir(binDir, { recursive: true })
+            await writeFile(fakeFfmpeg, '', { mode: 0o755 })
+          })
           const path = yield* Path.Path
           const spawns: Array<{ readonly program: string; readonly args: ReadonlyArray<string>; readonly env: Readonly<Record<string, string>> }> = []
           const spawner = makeNodeSpawner({
@@ -145,7 +161,12 @@ describe('real DeviceHub', () => {
               NOTRECODE_HOME: '/secret/home',
               NOTRECODE_SECRET_KEY: 'shh',
               DEVELOPER_DIR: '/opt/fake-xcode/Contents/Developer',
-              PATH: '/usr/bin:/bin',
+              PATH: `${binDir}:/usr/bin:/bin`,
+              ANDROID_HOME: androidHome,
+              ANDROID_USER_HOME: androidUserHome,
+              ANDROID_EMULATOR_HOME: androidEmulatorHome,
+              ANDROID_AVD_HOME: androidAvdHome,
+              SERVE_EMU_FFMPEG: undefined,
             },
             httpRequest: nodeHttpRequest,
             httpStreamRequest: nodeHttpStreamRequest,
@@ -180,6 +201,13 @@ describe('real DeviceHub', () => {
               expect(launched?.env['SERVE_SIM_STATE_DIR']).toContain(join(dataDir, 'hub', 'serve-sim'))
               expect(launched?.env['ARGENT_MCP_LOG']).toContain('argent-empty.log')
               expect(launched?.env['PATH']).toContain('/opt/homebrew/bin')
+              expect(launched?.env['PATH']).toContain(platformTools)
+              expect(launched?.env['PATH']).toContain(androidEmulatorDir)
+              expect(launched?.env['ANDROID_HOME']).toBe(androidHome)
+              expect(launched?.env['SERVE_EMU_FFMPEG']).toBe(fakeFfmpeg)
+              expect(launched?.env['ANDROID_USER_HOME']).toBe(androidUserHome)
+              expect(launched?.env['ANDROID_EMULATOR_HOME']).toBe(androidEmulatorHome)
+              expect(launched?.env['ANDROID_AVD_HOME']).toBe(androidAvdHome)
               const argent = yield* Effect.promise(() => readFile(launched?.env['ARGENT_MCP_LOG'] ?? '', 'utf8'))
               expect(argent).toBe('')
               const answer = yield* hub.call({ method: 'GET', path: '/api/devices' })

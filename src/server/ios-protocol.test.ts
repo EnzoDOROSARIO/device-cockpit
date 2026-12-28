@@ -14,7 +14,7 @@ import {
   parseTaggedMessage,
   screenInfoFromConfig,
 } from './ios-protocol.ts'
-import { parsePng } from './ios-png.ts'
+import { parsePng } from './png.ts'
 import {
   edgeForOrientation,
   hidUsageOf,

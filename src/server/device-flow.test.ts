@@ -183,7 +183,7 @@ describe('real device flow from page operations to a fake hub process', () => {
             platformAndroid: {
               ...platformIos,
               platform: 'android',
-              availability: Effect.succeed({ available: false, reason: 'Android support comes later.', listIncomplete: false }),
+              availability: Effect.succeed({ available: false, reason: 'Android SDK was not found.', listIncomplete: false }),
               list: Effect.succeed({ devices: [], incomplete: false, detail: null }),
             },
             agentCommands: yield* makeFakeAgentCommands(),

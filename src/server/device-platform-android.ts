@@ -15,15 +15,16 @@ import type { LiveFrame, LiveScreenInfo } from '../domain/device-live.ts'
 import type { PlatformSupport } from '../domain/device-state.ts'
 import { asDeviceId } from '../domain/device-values.ts'
 import type { Device, DeviceId, DeviceOrientation, PermissionName } from '../domain/device-values.ts'
-import { commandEnvironmentOf, makeSpawnCommandRunner } from './android-command-runner.ts'
-import type { AndroidEnvironment, CommandResult, CommandRunner } from './android-command-runner.ts'
+import { commandEnvironmentOf, discoverAndroidSdk, ensureAndroidEmulatorFfmpeg, missingAndroidEmulatorMessage } from './android-sdk.ts'
+import type { AndroidEnvironment, AndroidSdkDiscovery } from './android-sdk.ts'
+import { makeSpawnCommandRunner } from './command-runner.ts'
+import type { CommandResult, CommandRunner } from './command-runner.ts'
 import { translateAndroidInputEvents } from './android-input.ts'
 import type { AndroidInputMessage } from './android-input.ts'
 import {
   adjustOrientationForNaturalLandscape,
   androidVersionFromRelease,
   decodeJsonBytes,
-  findPngStart,
   foldSensorUnsupported,
   gravityForOrientation,
   isEmulatorProps,
@@ -36,7 +37,6 @@ import {
   parseAdbDevices,
   parseAndroidAccessibility,
   parseAvdName,
-  parseCompletePng,
   parseDisplayRotation,
   parseFoldStatus,
   parseForegroundPackage,
@@ -53,9 +53,9 @@ import {
   scanAnnexB,
   versionFromProps,
 } from './android-protocol.ts'
-import type { FoldStatus, Json } from './android-protocol.ts'
-import { discoverAndroidSdk, ensureAndroidEmulatorFfmpeg } from './android-sdk.ts'
-import type { AndroidSdkDiscovery } from './android-sdk.ts'
+import type { FoldStatus } from './android-protocol.ts'
+import { hubErrorText } from './hub-error.ts'
+import { findPngStart, parsePng } from './png.ts'
 import { DeviceHub } from './device-hub.ts'
 import type { DeviceHubShape, HubResponse, HubSocket } from './device-hub.ts'
 import { DevicePlatformAndroid } from './device-platform.ts'
@@ -140,35 +140,6 @@ const normalizeDiagnostic = (text: string): string => {
   const stackAt = lines.findIndex(line => /^\s*at\s/u.test(line))
   const useful = stackAt === -1 ? lines : lines.slice(0, stackAt)
   return useful.join('\n').trim().slice(0, 2000)
-}
-
-const hubErrorText = (body: Json | null): string => {
-  if (!isJsonObject(body)) {
-    return ''
-  }
-  const pieces: Array<string> = []
-  const add = (value: Json | undefined): void => {
-    if (typeof value === 'string' && value.trim() !== '') {
-      pieces.push(value.trim())
-      return
-    }
-    if (isJsonObject(value)) {
-      const message = value['message']
-      if (typeof message === 'string' && message.trim() !== '') {
-        pieces.push(message.trim())
-      }
-    }
-  }
-  add(body['error'])
-  add(body['message'])
-  for (const item of jsonArrayOf(body['errors']) ?? []) {
-    if (typeof item === 'string') {
-      add(item)
-    } else if (isJsonObject(item)) {
-      add(item['message'] ?? item['error'] ?? item)
-    }
-  }
-  return [...new Set(pieces)].join(' ').slice(0, 2000)
 }
 
 const alreadyEndedDiagnostic = (text: string): boolean =>
@@ -1458,7 +1429,7 @@ const buildAndroidPlatform = (
         }
         const start = findPngStart(result.stdout)
         const bytes = start < 0 ? result.stdout : result.stdout.slice(start)
-        if (parseCompletePng(bytes) === null) {
+        if (parsePng(bytes) === null) {
           return yield* Effect.fail(new DeviceOperationFailed({ message: `The screenshot of ${serial} is not a complete PNG.` }))
         }
         return bytes
@@ -1743,9 +1714,20 @@ const buildAndroidPlatform = (
         )
       })
 
-    const availability: Effect.Effect<PlatformSupport, DeviceCockpitOperationError> = Effect.sync(() => {
+    const availability: Effect.Effect<PlatformSupport, DeviceCockpitOperationError> = Effect.gen(function* () {
       const sdk = sdkNow()
-      return { available: sdk.available, reason: sdk.reason, listIncomplete: false }
+      if (!sdk.available) {
+        return { available: false, reason: sdk.reason, listIncomplete: false }
+      }
+      if (!sdk.hasEmulator) {
+        return { available: true, reason: missingAndroidEmulatorMessage(sdk.root ?? 'the Android SDK'), listIncomplete: false }
+      }
+      const ffmpeg = yield* Effect.result(ensureEmulatorVideo())
+      return {
+        available: true,
+        reason: ffmpeg._tag === 'Failure' ? ffmpeg.failure.message : null,
+        listIncomplete: false,
+      }
     })
 
     const service: DevicePlatformShape = {

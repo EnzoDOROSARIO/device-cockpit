@@ -9,11 +9,17 @@ import { DeviceHub } from './device-hub.ts'
 import { DeviceTools } from './device-tools.ts'
 import { DevicePlatformAndroid } from './device-platform.ts'
 import type { DevicePlatformShape } from './device-platform.ts'
+import {
+  ANDROID_EMULATOR_FFMPEG_NO_LIBX264_MESSAGE,
+  ANDROID_EMULATOR_FFMPEG_NOT_FOUND_MESSAGE,
+  missingAndroidEmulatorMessage,
+  missingPlatformToolsMessage,
+} from './android-sdk.ts'
 import { layerDevicePlatformAndroid, makeDevicePlatformAndroid, shellQuote } from './device-platform-android.ts'
 import type { AndroidPlatformOptions } from './device-platform-android.ts'
-import type { CommandRunner } from './android-command-runner.ts'
+import type { CommandRunner } from './command-runner.ts'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
-import { parseCompletePng } from './android-protocol.ts'
+import { parsePng } from './png.ts'
 import { asDeviceId } from '../domain/device-values.ts'
 import { FAKE_ANDROID_AVD, FAKE_ANDROID_PHONE_SERIAL, FAKE_ANDROID_SERIAL, createAndroidLoopbackHub, startFakeAndroidHub } from '../testing/fake-android-hub.ts'
 import type { FakeAndroidHub, FakeAndroidHubOptions } from '../testing/fake-android-hub.ts'
@@ -337,20 +343,45 @@ const baseCommands = (): ReadonlyArray<CommandRule> => [
 
 describe('DevicePlatformAndroid', () => {
   it.effect('answers platform availability with actionable SDK reasons', () =>
-    scenario({}, ({ platform, sdkDir, tempDir }) =>
+    scenario({}, ({ platform, tempDir }) =>
       Effect.gen(function* () {
         expect(yield* platform.availability).toEqual({ available: true, reason: null, listIncomplete: false })
+        const phoneOnly = join(tempDir, 'phone-only')
+        mkdirSync(join(phoneOnly, 'platform-tools'), { recursive: true })
+        writeFileSync(join(phoneOnly, 'platform-tools', 'adb'), '')
         const emulatorMissing = yield* makeDevicePlatformAndroid(
           createAndroidLoopbackHub('http://127.0.0.1:1'),
           { entryPath: () => Effect.succeed(null) },
           {
             platform: 'darwin',
-            env: { PATH: '', ANDROID_HOME: sdkDir },
+            env: { PATH: '', ANDROID_HOME: phoneOnly },
             homeDir: join(tempDir, 'home'),
             extraBinaryDirs: [],
           },
         )
-        expect(yield* emulatorMissing.availability).toEqual({ available: true, reason: null, listIncomplete: false })
+        expect(yield* emulatorMissing.availability).toEqual({
+          available: true,
+          reason: missingAndroidEmulatorMessage(phoneOnly),
+          listIncomplete: false,
+        })
+        const emulatorOnly = join(tempDir, 'emulator-only')
+        mkdirSync(join(emulatorOnly, 'emulator'), { recursive: true })
+        writeFileSync(join(emulatorOnly, 'emulator', 'emulator'), '')
+        const platformToolsMissing = yield* makeDevicePlatformAndroid(
+          createAndroidLoopbackHub('http://127.0.0.1:1'),
+          { entryPath: () => Effect.succeed(null) },
+          {
+            platform: 'darwin',
+            env: { PATH: '', ANDROID_HOME: emulatorOnly },
+            homeDir: join(tempDir, 'home'),
+            extraBinaryDirs: [],
+          },
+        )
+        expect(yield* platformToolsMissing.availability).toEqual({
+          available: false,
+          reason: missingPlatformToolsMessage(emulatorOnly),
+          listIncomplete: false,
+        })
         const missing = yield* makeDevicePlatformAndroid(
           createAndroidLoopbackHub('http://127.0.0.1:1'),
           { entryPath: () => Effect.succeed(null) },
@@ -364,6 +395,32 @@ describe('DevicePlatformAndroid', () => {
         expect(yield* missing.availability).toEqual({
           available: false,
           reason: 'Android SDK was not found. Install it with Android Studio or set ANDROID_HOME to your SDK directory.',
+          listIncomplete: false,
+        })
+      }),
+    ),
+  )
+
+  it.effect('reports ffmpeg availability reasons before opening an emulator', () =>
+    scenario({ sdk: { ffmpeg: false } }, ({ platform, setRules }) =>
+      Effect.gen(function* () {
+        setRules([], null)
+        expect(yield* platform.availability).toEqual({
+          available: true,
+          reason: ANDROID_EMULATOR_FFMPEG_NOT_FOUND_MESSAGE,
+          listIncomplete: false,
+        })
+      }),
+    ),
+  )
+
+  it.effect('reports ffmpeg without libx264 as an availability reason', () =>
+    scenario({}, ({ platform, setRules }) =>
+      Effect.gen(function* () {
+        setRules([], { match: ['-hide_banner', '-encoders'], stdout: ' V..... h263                 H.263\n' })
+        expect(yield* platform.availability).toEqual({
+          available: true,
+          reason: ANDROID_EMULATOR_FFMPEG_NO_LIBX264_MESSAGE,
           listIncomplete: false,
         })
       }),
@@ -865,7 +922,7 @@ describe('DevicePlatformAndroid', () => {
         ])
         const bytes = yield* platform.screenshot(SERIAL)
         expect(Array.from(bytes)).toEqual(Array.from(screenshotPng))
-        expect(parseCompletePng(bytes)).not.toBeNull()
+        expect(parsePng(bytes)).not.toBeNull()
         expect(commands().map(entry => norm(entry.args))).toContainEqual(['-s', String(SERIAL), 'exec-out', 'screencap', '-p'])
 
         const truncated = screenshotPng.slice(0, screenshotPng.length - 10)
@@ -1021,6 +1078,15 @@ describe('DevicePlatformAndroid', () => {
         expect(frames[0]).toMatchObject({ _tag: 'screen' })
         expect(frames.at(-1)).toMatchObject({ _tag: 'end', reason: 'stream-failed' })
         expect(frames.some(frame => frame._tag === 'delta')).toBe(false)
+
+        const reconnected = yield* Effect.forkChild(
+          Stream.runCollect(Stream.take(platform.liveFrames({ deviceId: SERIAL, media: 'h264', viewerId: 'viewer-slow-again' }), 3)),
+        )
+        yield* Effect.promise(() => hub.waitForVideoSocketCount(1))
+        hub.sendVideoBinary(semuFrame(keyData, { keyframe: true, timestamp: 4_000_000 }))
+        const next = Array.from(yield* Fiber.join(reconnected))
+        expect(next.map(frame => frame._tag)).toEqual(['screen', 'decoder', 'key'])
+        expect(next[1]).toMatchObject({ _tag: 'decoder', decoder: { codec: 'avc1.42C01F' }, timestamp: 4_000_000 })
       }),
     ),
   )

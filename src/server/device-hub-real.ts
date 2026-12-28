@@ -5,6 +5,7 @@ import type { Cause, FileSystem, Path } from 'effect'
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
 import type { ServiceStatus } from '../domain/device-state.ts'
+import { androidHubEnvironment, discoverAndroidSdk, findAndroidFfmpegPath } from './android-sdk.ts'
 import { isOurHelperProcess, isOurHubProcess, parseProcessTable } from './device-processes.ts'
 import type { ProcessRow } from './device-processes.ts'
 import type { DeviceHubShape, HubRequest, HubResponse, HubSocket, HubSocketRequest, HubStreamResponse } from './device-hub.ts'
@@ -380,16 +381,17 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
           pushPath(dir)
         }
         const home = baseEnv['HOME'] ?? ''
-        const sdkRoots = [baseEnv['ANDROID_HOME'], baseEnv['ANDROID_SDK_ROOT'], home === '' ? undefined : path.join(home, 'Library/Android/sdk')]
-        for (const root of sdkRoots) {
-          if (root === undefined || root === '') {
-            continue
+        const sdk = discoverAndroidSdk({
+          env: baseEnv,
+          platform: globalThis.process.platform,
+          ...(home === '' ? null : { homeDir: home }),
+        })
+        if (sdk.root !== null) {
+          if (sdk.hasAdb) {
+            pushPath(path.join(sdk.root, 'platform-tools'))
           }
-          for (const child of ['platform-tools', 'emulator']) {
-            const dir = path.join(root, child)
-            if (yield* fileExists(fs, dir)) {
-              pushPath(dir)
-            }
+          if (sdk.hasEmulator) {
+            pushPath(path.join(sdk.root, 'emulator'))
           }
         }
         if (yield* fileExists(fs, '/opt/homebrew/bin')) {
@@ -414,6 +416,8 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
         if (developerDir !== undefined && developerDir !== '') {
           env['DEVELOPER_DIR'] = developerDir
         }
+        const ffmpegPath = findAndroidFfmpegPath({ env: baseEnv, platform: globalThis.process.platform })
+        Object.assign(env, androidHubEnvironment({ sdk, ffmpegPath, env: baseEnv }))
         return env
       })
 

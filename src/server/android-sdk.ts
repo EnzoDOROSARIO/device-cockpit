@@ -4,12 +4,42 @@ import { delimiter, posix, win32 } from 'node:path'
 import { Effect } from 'effect'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
-import type { CommandEnvironment, CommandRunner } from './android-command-runner.ts'
+import { pickCommandEnvironment } from './command-runner.ts'
+import type { CommandEnvironment, CommandRunner } from './command-runner.ts'
+
+export interface AndroidEnvironment {
+  readonly platform?: NodeJS.Platform
+  readonly env?: CommandEnvironment
+  readonly homeDir?: string
+}
+
+const COMMAND_ENVIRONMENT_KEYS = [
+  'PATH',
+  'Path',
+  'HOME',
+  'USERPROFILE',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'LANG',
+  'LOCALAPPDATA',
+  'ANDROID_HOME',
+  'ANDROID_SDK_ROOT',
+  'ANDROID_USER_HOME',
+  'ANDROID_EMULATOR_HOME',
+  'ANDROID_AVD_HOME',
+  'SERVE_EMU_FFMPEG',
+] as const
+
+export const commandEnvironmentOf = (env: CommandEnvironment): CommandEnvironment => pickCommandEnvironment(env, COMMAND_ENVIRONMENT_KEYS)
 
 export const ANDROID_SDK_NOT_FOUND_MESSAGE = 'Android SDK was not found. Install it with Android Studio or set ANDROID_HOME to your SDK directory.'
 
 export const missingPlatformToolsMessage = (root: string): string =>
   `Android SDK Platform-Tools are missing from ${root}. Install them in Android Studio's SDK Manager.`
+
+export const missingAndroidEmulatorMessage = (root: string): string =>
+  `The Android Emulator program is missing from ${root}. Install it in Android Studio's SDK Manager.`
 
 export const ANDROID_EMULATOR_FFMPEG_NOT_FOUND_MESSAGE =
   'Android emulator video needs working ffmpeg, but it was not found on PATH, in /opt/homebrew/bin, or in /usr/local/bin. Install ffmpeg or set SERVE_EMU_FFMPEG, then try opening the emulator again.'
@@ -166,7 +196,7 @@ interface FfmpegPathOptions {
   readonly extraDirs?: ReadonlyArray<string>
 }
 
-const findFfmpegPath = (options: FfmpegPathOptions): string | null => {
+export const findAndroidFfmpegPath = (options: FfmpegPathOptions): string | null => {
   const platform = options.platform ?? process.platform
   const path = pathFor(platform)
   const configured = options.env['SERVE_EMU_FFMPEG']?.trim()
@@ -215,7 +245,7 @@ const encoderLine = /^[ \t]*V\S*[ \t]+.*\blibx264\b/mu
 
 export const ensureAndroidEmulatorFfmpeg = (options: AndroidFfmpegCheckOptions): Effect.Effect<string, DeviceCockpitOperationError> =>
   Effect.gen(function* () {
-    const ffmpeg = findFfmpegPath(options)
+    const ffmpeg = findAndroidFfmpegPath(options)
     if (ffmpeg === null) {
       return yield* Effect.fail(new DeviceOperationFailed({ message: ANDROID_EMULATOR_FFMPEG_NOT_FOUND_MESSAGE }))
     }

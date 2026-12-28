@@ -3,7 +3,8 @@ import { Effect } from 'effect'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 
-interface CommandOptions {
+export interface CommandOptions {
+  readonly stdin?: string
   readonly timeoutMs: number
   readonly maxOutputBytes?: number
 }
@@ -21,11 +22,26 @@ export interface CommandRunner {
 
 export type CommandEnvironment = Readonly<Record<string, string | undefined>>
 
+export interface SpawnCommandRunnerOptions {
+  readonly describeCommand?: (command: string, args: ReadonlyArray<string>) => string
+}
+
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 
 const secondsOf = (timeoutMs: number): number => (timeoutMs >= 1000 ? Math.round(timeoutMs / 100) / 10 : timeoutMs / 1000)
 
-export const makeSpawnCommandRunner = (env: CommandEnvironment): CommandRunner => ({
+export const pickCommandEnvironment = (env: CommandEnvironment, keys: ReadonlyArray<string>): CommandEnvironment => {
+  const result: Record<string, string> = {}
+  for (const key of keys) {
+    const value = env[key]
+    if (value !== undefined && value !== '') {
+      result[key] = value
+    }
+  }
+  return result
+}
+
+export const makeSpawnCommandRunner = (env: CommandEnvironment, runnerOptions: SpawnCommandRunnerOptions = {}): CommandRunner => ({
   run: (command, args, options) =>
     Effect.callback<CommandResult, DeviceCockpitOperationError>(resume => {
       let settled = false
@@ -35,11 +51,12 @@ export const makeSpawnCommandRunner = (env: CommandEnvironment): CommandRunner =
       const stdoutParts: Array<Buffer> = []
       const stderrParts: Array<Buffer> = []
       const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES
+      const described = runnerOptions.describeCommand === undefined ? command : runnerOptions.describeCommand(command, args)
 
       const child = spawn(command, [...args], {
         env: { ...env },
         shell: false,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe'],
       })
 
       const complete = (effect: Effect.Effect<CommandResult, DeviceCockpitOperationError>) => {
@@ -79,7 +96,13 @@ export const makeSpawnCommandRunner = (env: CommandEnvironment): CommandRunner =
           return
         }
         child.kill('SIGKILL')
-        complete(Effect.fail(new DeviceOperationFailed({ message: `\`${command}\` timed out after ${secondsOf(options.timeoutMs)} s` })))
+        complete(
+          Effect.fail(
+            new DeviceOperationFailed({
+              message: `\`${described}\` timed out after ${secondsOf(options.timeoutMs)} s`,
+            }),
+          ),
+        )
       }, options.timeoutMs)
 
       const collect = (parts: Array<Buffer>) => (chunk: Buffer) => {
@@ -89,7 +112,7 @@ export const makeSpawnCommandRunner = (env: CommandEnvironment): CommandRunner =
         outputBytes += chunk.length
         if (outputBytes > maxOutputBytes) {
           child.kill('SIGKILL')
-          complete(Effect.fail(new DeviceOperationFailed({ message: `\`${command}\` wrote too much output` })))
+          complete(Effect.fail(new DeviceOperationFailed({ message: `\`${described}\` wrote too much output` })))
           return
         }
         parts.push(chunk)
@@ -102,6 +125,8 @@ export const makeSpawnCommandRunner = (env: CommandEnvironment): CommandRunner =
         settle(null, null)
       })
       child.on('close', (code, signal) => settle(code, signal))
+      child.stdin?.on('error', () => {})
+      child.stdin?.end(options.stdin ?? '')
 
       return Effect.sync(() => {
         if (!settled) {
@@ -115,38 +140,3 @@ export const makeSpawnCommandRunner = (env: CommandEnvironment): CommandRunner =
       })
     }),
 })
-
-export interface AndroidEnvironment {
-  readonly platform?: NodeJS.Platform
-  readonly env?: CommandEnvironment
-  readonly homeDir?: string
-}
-
-const COMMAND_ENVIRONMENT_KEYS = [
-  'PATH',
-  'Path',
-  'HOME',
-  'USERPROFILE',
-  'TMPDIR',
-  'TEMP',
-  'TMP',
-  'LANG',
-  'LOCALAPPDATA',
-  'ANDROID_HOME',
-  'ANDROID_SDK_ROOT',
-  'ANDROID_USER_HOME',
-  'ANDROID_EMULATOR_HOME',
-  'ANDROID_AVD_HOME',
-  'SERVE_EMU_FFMPEG',
-] as const
-
-export const commandEnvironmentOf = (env: CommandEnvironment): CommandEnvironment => {
-  const result: Record<string, string> = {}
-  for (const key of COMMAND_ENVIRONMENT_KEYS) {
-    const value = env[key]
-    if (value !== undefined && value !== '') {
-      result[key] = value
-    }
-  }
-  return result
-}

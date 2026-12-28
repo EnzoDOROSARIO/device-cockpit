@@ -4,7 +4,6 @@ import {
   ANDROID_ORIENTATION_ORDER,
   adjustOrientationForNaturalLandscape,
   androidVersionFromRelease,
-  findPngStart,
   foldSensorUnsupported,
   gravityForOrientation,
   lockRotationForOrientation,
@@ -14,7 +13,6 @@ import {
   parseAdbDevices,
   parseAndroidAccessibility,
   parseAvdName,
-  parseCompletePng,
   parseDeviceStatePosture,
   parseDisplayRotation,
   parseFoldStatus,
@@ -32,6 +30,7 @@ import {
   scanAnnexB,
   versionFromProps,
 } from './android-protocol.ts'
+import { findPngStart, parsePng } from './png.ts'
 
 const screenshotPng = new Uint8Array(readFileSync(new URL('../testing/fixtures/screenshot.png', import.meta.url)))
 const h264Fixture = new Uint8Array(readFileSync(new URL('../testing/fixtures/live-test-pattern.h264', import.meta.url)))
@@ -78,6 +77,7 @@ describe('Android protocol helpers', () => {
       parseForegroundPackage('  mCurrentFocus=Window{123 u0 com.fake.app/com.fake.app.MainActivity}\n  mFocusedApp=ActivityRecord{1 u0 com.other/.Main}'),
     ).toBe('com.fake.app')
     expect(parseForegroundPackage('  mFocusedApp=ActivityRecord{1 u0 com.other/.Main}')).toBe('com.other')
+    expect(parseForegroundPackage('  mCurrentFocus=Window{123 u0 com.fake.app((null))/com.fake.app.MainActivity}')).toBe('com.fake.app')
     expect(parseForegroundPackage('nothing')).toBeNull()
     expect(parseNightMode('Night mode: yes')).toBe('dark')
     expect(parseNightMode('Night mode: no')).toBe('light')
@@ -257,14 +257,14 @@ describe('Android protocol helpers', () => {
   })
 
   it('checks complete PNG chunks and finds a PNG after leading text', () => {
-    const dimensions = parseCompletePng(screenshotPng)
+    const dimensions = parsePng(screenshotPng)
     expect(dimensions).not.toBeNull()
     expect(dimensions?.width).toBeGreaterThan(0)
     expect(dimensions?.height).toBeGreaterThan(0)
-    expect(parseCompletePng(screenshotPng.slice(0, screenshotPng.length - 8))).toBeNull()
+    expect(parsePng(screenshotPng.slice(0, screenshotPng.length - 8))).toBeNull()
     const corrupted = screenshotPng.slice()
     corrupted[100] = (corrupted[100] ?? 0) ^ 0xff
-    expect(parseCompletePng(corrupted)).toBeNull()
+    expect(parsePng(corrupted)).toBeNull()
     const withPrefix = new Uint8Array(5 + screenshotPng.length)
     withPrefix.set([1, 2, 3, 4, 5], 0)
     withPrefix.set(screenshotPng, 5)

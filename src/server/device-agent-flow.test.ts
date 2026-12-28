@@ -11,11 +11,13 @@ import { describe, expect, it } from '@effect/vitest'
 import { Kernel } from '@notrecode/kernel/kernel-service'
 import type { KernelShape } from '@notrecode/kernel/kernel-service'
 import type { WireError } from '@notrecode/kernel/errors'
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from 'effect'
+import { Context, Effect, FileSystem, Layer, Option, Path, Schema, Stream } from 'effect'
 import { Base64 } from 'effect/encoding'
 import { ChildProcessSpawner } from 'effect/process'
 import { makeNodeSpawner, nodeFileSystem } from '../../test/node-platform.ts'
-import { makeRealDeviceService, makeUnavailablePlatform } from './device-service-real.ts'
+import { DeviceOperationFailed } from '../domain/device-errors.ts'
+import type { DevicePlatformShape } from './device-platform.ts'
+import { makeRealDeviceService } from './device-service-real.ts'
 import type { RealDeviceServiceShape } from './device-service-real.ts'
 import { deviceAgentOperations, deviceClose, deviceList, deviceOpen, deviceScreenshot } from '../contracts/device-agent-operations.ts'
 import { deviceCockpitSettingsSave } from '../contracts/operations/settings.ts'
@@ -37,6 +39,24 @@ import { floatingPictureKey } from '../views/device/device-floating-picture.ts'
 import { DeviceFloatingRequestsMount } from '../views/device/device-floating-requests.ts'
 import { resetDeviceFloatingStores } from '../views/device/device-floating-store.ts'
 import { floatingAspect } from '../domain/device-floating-layout.ts'
+
+const unavailableAndroid = () => Effect.fail(new DeviceOperationFailed({ message: 'Android is not used in this flow.' }))
+
+const unusedAndroidPlatform = (): DevicePlatformShape => ({
+  platform: 'android',
+  availability: Effect.succeed({ available: false, reason: 'Android is not used in this flow.', listIncomplete: false }),
+  list: unavailableAndroid(),
+  start: () => unavailableAndroid(),
+  shutDown: () => unavailableAndroid(),
+  detail: () => unavailableAndroid(),
+  action: () => unavailableAndroid(),
+  screenshot: () => unavailableAndroid(),
+  accessibility: () => unavailableAndroid(),
+  eventLog: () => Stream.fail(new DeviceOperationFailed({ message: 'Android is not used in this flow.' })),
+  foregroundApp: () => Stream.fail(new DeviceOperationFailed({ message: 'Android is not used in this flow.' })),
+  liveFrames: () => Stream.fail(new DeviceOperationFailed({ message: 'Android is not used in this flow.' })),
+  input: () => unavailableAndroid(),
+})
 
 const fakeAgentFixture = fileURLToPath(new URL('../testing/fixtures/fake-agent-device.mjs', import.meta.url))
 const fixtureSha256 = createHash('sha256').update(readFileSync(fakeAgentFixture)).digest('hex')
@@ -270,7 +290,7 @@ const withFlow = <A, E, R>(body: (flow: Flow) => Effect.Effect<A, E, R>) =>
             }),
         },
       })
-      const platformAndroid = makeUnavailablePlatform('android')
+      const platformAndroid = unusedAndroidPlatform()
       const service = yield* makeRealDeviceService({
         dataDir,
         fs: nodeFileSystem,
