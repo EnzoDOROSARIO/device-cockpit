@@ -34,6 +34,7 @@ import { decodeLiveFrameChunk } from '../../domain/device-live.ts'
 import type { LiveDecoderInfo, LiveFrame, LiveMedia, LiveScreenInfo, LiveTicket, LiveTicketRequest } from '../../domain/device-live.ts'
 import { asDeviceId } from '../../domain/device-values.ts'
 import type { DeviceOrientation, DevicePlatform } from '../../domain/device-values.ts'
+import type { LiveKeyboardControl } from './live-keyboard.ts'
 import type { LiveScreenState } from './live-screen-state.ts'
 import { initialLiveScreenState } from './live-screen-state.ts'
 
@@ -43,7 +44,7 @@ export interface LivePictureSource {
   readonly orientation: DeviceOrientation
 }
 
-export interface LiveScreenInputControl {
+export interface LiveScreenInputControl extends LiveKeyboardControl {
   readonly sendTouch: (events: ReadonlyArray<LiveInputEvent>) => void
   readonly sendButton: (button: 'home' | 'back' | 'recents' | 'power') => void
   readonly rotate: () => void
@@ -1390,6 +1391,11 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     reconnect: () => {
       restart()
     },
+    keyDown: event => runtime.keyDown(event),
+    keyUp: event => runtime.keyUp(event),
+    paste: text => runtime.paste(text),
+    blur: () => runtime.blur(),
+    windowBlur: () => runtime.windowBlur(),
   }
 
   const runtime = {

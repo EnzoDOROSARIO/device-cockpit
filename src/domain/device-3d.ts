@@ -76,9 +76,13 @@ export interface ScreenGeometry {
   readonly screenRadius: number
 }
 
-export const screenGeometry = (spec: DeviceBodySpec, orientation: DeviceOrientation): ScreenGeometry => {
+export const screenAspectFromSize = (width: number, height: number): number | null =>
+  Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 ? Math.min(width, height) / Math.max(width, height) : null
+
+export const screenGeometry = (spec: DeviceBodySpec, orientation: DeviceOrientation, aspect: number | null = null): ScreenGeometry => {
   const landscape = orientation === 'landscape_left' || orientation === 'landscape_right'
-  const short = DEVICE_SCREEN_LONG_SIDE * spec.aspect
+  const usableAspect = aspect !== null && Number.isFinite(aspect) && aspect > 0 ? (aspect > 1 ? 1 / aspect : aspect) : spec.aspect
+  const short = DEVICE_SCREEN_LONG_SIDE * usableAspect
   const width = landscape ? DEVICE_SCREEN_LONG_SIDE : short
   const height = landscape ? short : DEVICE_SCREEN_LONG_SIDE
   return {

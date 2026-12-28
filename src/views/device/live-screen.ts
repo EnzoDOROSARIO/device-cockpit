@@ -13,6 +13,7 @@ import {
 import { css } from '../design/css.ts'
 import { browserScheduler, createBrowserDecoderFactory, createLiveScreenRpc, makeDomSurface } from './live-screen-browser.ts'
 import type { LivePictureSource, LiveScreenInputControl, LiveScreenRuntime } from './live-screen-runtime.ts'
+import { attachLiveKeyboardInput } from './live-keyboard.ts'
 import { createLiveScreenRuntime } from './live-screen-runtime.ts'
 import type { LiveScreenState } from './live-screen-state.ts'
 export type { LivePictureSource, LiveScreenInputControl } from './live-screen-runtime.ts'
@@ -172,7 +173,6 @@ const inputControlCallback = Schema.declare<((control: LiveScreenInputControl | 
 const attachLiveCanvasInput = (canvas: HTMLCanvasElement, runtime: LiveScreenRuntime): (() => void) => {
   const listeners = new AbortController()
   const signal = listeners.signal
-  const view = canvas.ownerDocument.defaultView
   canvas.addEventListener(
     'pointerdown',
     event => {
@@ -225,62 +225,11 @@ const attachLiveCanvasInput = (canvas: HTMLCanvasElement, runtime: LiveScreenRun
     },
     { signal },
   )
-  canvas.addEventListener(
-    'keydown',
-    event => {
-      if (event.target !== canvas) {
-        return
-      }
-      const decision = runtime.keyDown({
-        code: event.code,
-        key: event.key,
-        meta: event.metaKey,
-        ctrl: event.ctrlKey,
-        alt: event.altKey,
-        shift: event.shiftKey,
-        repeat: event.repeat,
-      })
-      event.stopPropagation()
-      if (decision.preventDefault) {
-        event.preventDefault()
-      }
-    },
-    { signal },
-  )
-  canvas.addEventListener(
-    'keyup',
-    event => {
-      if (event.target !== canvas) {
-        return
-      }
-      const decision = runtime.keyUp({
-        code: event.code,
-        key: event.key,
-        meta: event.metaKey,
-        ctrl: event.ctrlKey,
-        alt: event.altKey,
-        shift: event.shiftKey,
-        repeat: event.repeat,
-      })
-      event.stopPropagation()
-      if (decision.preventDefault) {
-        event.preventDefault()
-      }
-    },
-    { signal },
-  )
-  canvas.addEventListener(
-    'paste',
-    event => {
-      event.preventDefault()
-      event.stopPropagation()
-      runtime.paste(event.clipboardData?.getData('text/plain') ?? '')
-    },
-    { signal },
-  )
-  canvas.addEventListener('blur', () => runtime.blur(), { signal })
-  view?.addEventListener('blur', () => runtime.windowBlur(), { signal })
-  return () => listeners.abort()
+  const detachKeyboard = attachLiveKeyboardInput(canvas, runtime)
+  return () => {
+    detachKeyboard()
+    listeners.abort()
+  }
 }
 
 export const LiveScreenPropsSchema = Schema.Struct({

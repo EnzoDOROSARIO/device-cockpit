@@ -5,6 +5,7 @@ import {
   orbitYawFromDrag,
   orbitYawFromWheel,
   restOrbit,
+  screenAspectFromSize,
   screenGeometry,
   screenPointAt,
   stepOrbitSpring,
@@ -13,6 +14,8 @@ import {
 import type { DeviceBodySpec, ScreenGeometry } from '../../domain/device-3d.ts'
 import { isDuoDevice } from '../../domain/device-controls.ts'
 import type { LiveInputEvent } from '../../domain/device-input.ts'
+import { attachLiveKeyboardInput, keyboardControlOf } from './live-keyboard.ts'
+import type { LiveKeyboardControl } from './live-keyboard.ts'
 import type { DeviceInputControl, PictureSource } from './device-workspace-types.ts'
 
 export interface ThreeDRendererArgs {
@@ -335,6 +338,11 @@ const glassColor: readonly [number, number, number] = [0.035, 0.04, 0.05]
 const cameraRingColor: readonly [number, number, number] = [0.55, 0.58, 0.61]
 const lensColor: readonly [number, number, number] = [0.02, 0.025, 0.035]
 
+const aspectOfPicture = (picture: PictureSource | null): number | null =>
+  picture === null ? null : screenAspectFromSize(picture.canvas.width, picture.canvas.height)
+
+const sameAspect = (left: number | null, right: number | null): boolean => left === right || (left !== null && right !== null && Math.abs(left - right) < 1e-6)
+
 export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeDRendererEvents): Device3DRenderer | null => {
   const context = (() => {
     try {
@@ -389,6 +397,7 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
   let geometry = screenGeometry(spec, 'portrait')
   let meshes: GeometryMeshes = { frame: null, front: null, back: null, cameraRing: null, cameraLens: null, glass: null, screen: null }
   let renderedOrientation: ThreeDRendererArgs['orientation'] = 'portrait'
+  let renderedAspect: number | null = null
   let distance = frameDistance(1, 2, 0.085, 1)
   let currentDistance = distance
   let orbit = restOrbit
@@ -419,10 +428,11 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
 
   const currentPicture = (): PictureSource | null => args.pictureSource ?? null
 
-  const rebuildGeometry = (orientation: ThreeDRendererArgs['orientation']) => {
+  const rebuildGeometry = (orientation: ThreeDRendererArgs['orientation'], screenAspect: number | null) => {
     renderedOrientation = orientation
+    renderedAspect = screenAspect
     spec = deviceBodySpec(args.platform, args.deviceName)
-    geometry = screenGeometry(spec, orientation)
+    geometry = screenGeometry(spec, orientation, screenAspect)
     clearMeshes()
     meshes = buildGeometry(context, spec, geometry, orientation)
     const rect = canvas.getBoundingClientRect()
@@ -618,6 +628,16 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
   canvas.addEventListener('webglcontextlost', onContextLost)
   globalThis.addEventListener('blur', onBlur)
 
+  let keyboard: { readonly control: LiveKeyboardControl; readonly detach: () => void } | null = null
+  const syncKeyboard = () => {
+    const next = keyboardControlOf(args.control)
+    if (next === keyboard?.control) {
+      return
+    }
+    keyboard?.detach()
+    keyboard = next === null ? null : { control: next, detach: attachLiveKeyboardInput(canvas, next) }
+  }
+
   const drawMesh = (mesh: GpuMesh | null, color: readonly [number, number, number], textured: boolean) => {
     if (mesh === null) {
       return
@@ -669,8 +689,9 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
     previousTime = time
     const picture = currentPicture()
     const wantedOrientation = picture?.orientation ?? args.orientation
-    if (wantedOrientation !== renderedOrientation) {
-      rebuildGeometry(wantedOrientation)
+    const wantedAspect = aspectOfPicture(picture)
+    if (wantedOrientation !== renderedOrientation || !sameAspect(wantedAspect, renderedAspect)) {
+      rebuildGeometry(wantedOrientation, wantedAspect)
     }
 
     const rect = canvas.getBoundingClientRect()
@@ -725,7 +746,7 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
     drawMesh(meshes.screen, [1, 1, 1], true)
   }
 
-  rebuildGeometry(args.orientation)
+  rebuildGeometry(args.orientation, aspectOfPicture(currentPicture()))
   currentDistance = distance
 
   return {
@@ -746,8 +767,9 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
         currentDistance = distance
       }
       if (deviceChanged) {
-        rebuildGeometry(next.orientation)
+        rebuildGeometry(next.orientation, aspectOfPicture(currentPicture()))
       }
+      syncKeyboard()
       if (!next.visible) {
         stopLoop()
       } else if (becameVisible) {
@@ -771,6 +793,8 @@ export const createDevice3DRenderer = (canvas: HTMLCanvasElement, events: ThreeD
       canvas.removeEventListener('gestureend', onGestureEnd)
       canvas.removeEventListener('webglcontextlost', onContextLost)
       globalThis.removeEventListener('blur', onBlur)
+      keyboard?.detach()
+      keyboard = null
       clearMeshes()
       if (texture !== null) {
         context.deleteTexture(texture)

@@ -1019,6 +1019,28 @@ describe('live screen runtime: input batching, keyboard and paste', () => {
     await settle()
   })
 
+  it('exposes the same key down/up, paste and blur operations on the input control', async () => {
+    const harness = setup({ withCallbacks: true })
+    await startStream(harness)
+    await presentH264(harness)
+    const control = harness.controls.at(-1)
+    expect(control).toBeDefined()
+    if (control === null || control === undefined) {
+      return
+    }
+    expect(control.keyDown).toBeTypeOf('function')
+    expect(control.keyDown(keyInput({ code: 'KeyK', key: 'k', meta: true }))).toEqual({ preventDefault: false })
+    expect(control.keyDown(keyInput({ code: 'KeyV', key: 'v', ctrl: true }))).toEqual({ preventDefault: false })
+    expect(control.keyDown(keyInput())).toEqual({ preventDefault: true })
+    control.blur()
+    harness.scheduler.frame()
+    await settle()
+    expect(harness.rpc.sentBatches.at(-1)?.events).toEqual([
+      { _tag: 'key', action: 'down', code: 'KeyA', key: 'a', modifiers: { alt: false, ctrl: false, meta: false, shift: false } },
+      { _tag: 'key', action: 'up', code: 'KeyA', key: 'a', modifiers: { alt: false, ctrl: false, meta: false, shift: false } },
+    ])
+  })
+
   it('releases pressed pointer and keys immediately on blur and dispose, and ignores input when screen input is unavailable', async () => {
     const harness = setup()
     await startStream(harness)

@@ -12,6 +12,7 @@ import {
   projectScreenPoint,
   restOrbit,
   rotationsToPortrait,
+  screenAspectFromSize,
   screenGeometry,
   screenPointAt,
   stepOrbitSpring,
@@ -59,6 +60,56 @@ describe('3D device rules', () => {
     expect(DEVICE_CAMERA_FOV_DEGREES).toBe(32)
     expect(frameDistance(1.2, 2.4, 0.085, 0.6)).toBeGreaterThan(2.4 / (2 * Math.tan((32 * Math.PI) / 360)))
     expect(frameDistance(1.2, 2.4, 0.085, 0.2)).toBeGreaterThan(frameDistance(1.2, 2.4, 0.085, 3))
+  })
+
+  it('sizes the short screen side from the picture canvas while keeping the long side at 2.2 units', () => {
+    const phone = deviceBodySpec('ios', 'Fake iPhone 17')
+    const defaultPortrait = screenGeometry(phone, 'portrait')
+    const sizes = [
+      { width: 1180, height: 2556, label: 'phone' },
+      { width: 1668, height: 2388, label: 'tablet' },
+      { width: 2000, height: 2100, label: 'nearly square' },
+    ]
+    for (const size of sizes) {
+      const aspect = screenAspectFromSize(size.width, size.height)
+      expect(aspect).toBeCloseTo(Math.min(size.width, size.height) / Math.max(size.width, size.height), 6)
+      const portrait = screenGeometry(phone, 'portrait', aspect)
+      expect(portrait.height).toBeCloseTo(2.2, 6)
+      expect(portrait.width).toBeCloseTo(2.2 * (aspect ?? 0), 6)
+      expect(portrait.bodyWidth).toBeCloseTo(portrait.width + 0.11, 6)
+      const landscape = screenGeometry(phone, 'landscape_left', aspect)
+      expect(landscape.width).toBeCloseTo(2.2, 6)
+      expect(landscape.height).toBeCloseTo(2.2 * (aspect ?? 0), 6)
+    }
+    expect(screenGeometry(phone, 'portrait', screenAspectFromSize(2000, 2100)).width).toBeCloseTo(2.2 * (2000 / 2100), 6)
+    expect(screenAspectFromSize(0, 100)).toBeNull()
+    expect(screenAspectFromSize(100, Number.NaN)).toBeNull()
+    expect(screenAspectFromSize(-10, 20)).toBeNull()
+    expect(screenGeometry(phone, 'portrait', null).width).toBeCloseTo(defaultPortrait.width, 6)
+    expect(screenGeometry(phone, 'portrait', undefined).width).toBeCloseTo(defaultPortrait.width, 6)
+  })
+
+  it('keeps raycast taps aligned with the picture-sized screen geometry', () => {
+    const phone = deviceBodySpec('ios', 'Fake iPhone 17')
+    const geometry = screenGeometry(phone, 'portrait', screenAspectFromSize(2000, 2100))
+    const base = {
+      canvasAspect: 1,
+      distance: frameDistance(geometry.bodyWidth, geometry.bodyHeight, geometry.depth, 1),
+      width: geometry.width,
+      height: geometry.height,
+      depth: geometry.depth,
+    }
+    for (const point of [
+      { x: 0.5, y: 0.5 },
+      { x: 0.1, y: 0.8 },
+      { x: 0.9, y: 0.2 },
+    ]) {
+      const ndc = projectScreenPoint(point, { ...base, ndcX: 0, ndcY: 0, yaw: 0.3 })
+      expect(screenPointAt({ ...base, ndcX: ndc.x, ndcY: ndc.y, yaw: 0.3 })).toMatchObject({
+        x: expect.closeTo(point.x, 4),
+        y: expect.closeTo(point.y, 4),
+      })
+    }
   })
 
   it('limits orbit yaw to sixty degrees and springs back to the front', () => {
