@@ -713,6 +713,60 @@
           "test": "keeps current sessions and retries a failed settings read at the next state instead of losing the device"
         }
       ]
+    },
+    {
+      "id": "device-platform-android",
+      "title": "The Android emulator and phone platform",
+      "summary": "SDK discovery order and reasons, device listing with hub, adb fallback and stopped AVDs, ffmpeg and phone helper gates, boot waits and clean-up, shutdown, SEMU live frames, input translation with text chunks, detail, typed actions with shell quoting, screenshots, accessibility, foreground app and fold state.",
+      "surfaces": ["server"],
+      "operations": [
+        "deviceCockpit.open",
+        "deviceCockpit.shutdown",
+        "deviceCockpit.live.video",
+        "deviceCockpit.live.input",
+        "deviceCockpit.detail.read",
+        "deviceCockpit.action.run",
+        "deviceCockpit.screenshot",
+        "deviceCockpit.accessibility.read",
+        "deviceCockpit.foreground.watch"
+      ],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "lists hub devices, completes with adb fallback and stopped AVDs, without doubles"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "boots a stopped AVD, waits for sys.boot_completed and warms the stream"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "reads detail and runs every Android typed action with shell-quoted arguments"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "translates a SEMU WebSocket stream into live frames and reports a closed socket"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-android.test.ts",
+          "test": "sends Android input batches over the input socket, splits text and rotates when asked"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/android-protocol.test.ts",
+          "test": "maps orientations from the natural display size to rotation numbers, gravity and back"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/android-sdk.test.ts",
+          "test": "searches explicit roots, then the default location, then adb on PATH and prefers roots with both tools"
+        }
+      ]
     }
   ]
 }
