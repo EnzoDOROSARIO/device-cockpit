@@ -1,6 +1,7 @@
 import { Schema } from 'effect'
 
-export const DeviceServiceState = Schema.Literals(['off'])
+/** The state of the device service as the legacy status reports it. */
+export const DeviceServiceState = Schema.Literals(['off', 'idle', 'installing', 'starting', 'ready', 'failed'])
 export type DeviceServiceState = typeof DeviceServiceState.Type
 
 export const DeviceServiceStatus = Schema.Struct({ state: DeviceServiceState })

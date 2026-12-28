@@ -2,7 +2,7 @@ import { contribute } from '@notrecode/kernel/contribution'
 import { defineOperation } from '@notrecode/kernel/operation'
 import { whenLoaded } from '@notrecode/kernel/when-loaded'
 import { Effect, Schema } from 'effect'
-import type { AgentCommandsShape } from './agent-commands.ts'
+import type { DeviceServiceShape } from './device-service.ts'
 
 const threadsArchiveObserved = defineOperation({
   id: 'threads.archive',
@@ -18,20 +18,24 @@ const threadsPurgeObserved = defineOperation({
   output: Schema.Struct({ purged: Schema.Array(Schema.String) }),
 })
 
-export const threadCleanupContributions = (agentCommands: AgentCommandsShape) => [
+const endThread = (deviceService: Pick<DeviceServiceShape, 'close' | 'agentCommands'>, threadId: string) =>
+  Effect.gen(function* () {
+    yield* deviceService.close({ threadId }).pipe(Effect.ignore)
+    yield* deviceService.agentCommands.endForThread(threadId).pipe(Effect.ignore)
+  })
+
+export const threadCleanupContributions = (deviceService: Pick<DeviceServiceShape, 'close' | 'agentCommands'>) => [
   whenLoaded(
     contribute(threadsArchiveObserved).observe({
-      name: 'end-archived-thread-agent-commands',
-      tap: event => (event._tag === 'Succeeded' ? agentCommands.endForThread(event.output.id).pipe(Effect.ignore) : Effect.void),
+      name: 'close-archived-thread-devices',
+      tap: event => (event._tag === 'Succeeded' ? endThread(deviceService, event.output.id) : Effect.void),
     }),
   ),
   whenLoaded(
     contribute(threadsPurgeObserved).observe({
-      name: 'end-purged-thread-agent-commands',
+      name: 'close-purged-thread-devices',
       tap: event =>
-        event._tag === 'Succeeded'
-          ? Effect.forEach(event.output.purged, threadId => agentCommands.endForThread(threadId), { discard: true }).pipe(Effect.ignore)
-          : Effect.void,
+        event._tag === 'Succeeded' ? Effect.forEach(event.output.purged, threadId => endThread(deviceService, threadId), { discard: true }) : Effect.void,
     }),
   ),
 ]

@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Effect, Fiber, Path, Stream } from 'effect'
+import { Deferred, Duration, Effect, Fiber, Path, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
 import { chmod, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { deviceToolSpecs } from '../domain/device-tools.ts'
@@ -174,7 +175,6 @@ sleep 5
           return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')
         })
         let requested = 0
-        let stopCalls = 0
         const tools = yield* makeTools(dataDir, npm, {
           fetchImpl: async url => {
             requested += 1
@@ -182,10 +182,6 @@ sleep 5
             return new Response(goodBytes, { status: 200 })
           },
           helperChecksum: checksum,
-          onWrongChecksum: () =>
-            Effect.sync(() => {
-              stopCalls += 1
-            }),
         })
         const tooEarly = yield* Effect.flip(tools.install('androidPhoneHelper'))
         expect(tooEarly).toMatchObject({ _tag: 'DeviceToolInstallFailed' })
@@ -197,21 +193,14 @@ sleep 5
         expect(requested).toBe(1)
         const finalFile = join(tools.destination('androidPhoneHelper'), deviceToolSpecs.androidPhoneHelper.entry)
         expect(new Uint8Array(yield* Effect.promise(() => readFile(finalFile)))).toEqual(goodBytes)
-        expect(stopCalls).toBe(0)
         const otherDir = yield* Effect.promise(() => tempDir('device-tools-helper-bad-'))
         const badTools = yield* makeTools(join(otherDir, 'data'), npm, {
           fetchImpl: async () => new Response(new TextEncoder().encode('wrong'), { status: 200 }),
           helperChecksum: checksum,
-          onWrongChecksum: () =>
-            Effect.sync(() => {
-              stopCalls += 1
-            }),
         })
-        yield* makeTools(join(otherDir, 'data'), npm)
         yield* badTools.install('hub')
         const bad = yield* Effect.flip(badTools.install('androidPhoneHelper'))
         expect(bad).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: 'wrong-checksum' })
-        expect(stopCalls).toBe(1)
         const badFile = join(badTools.destination('androidPhoneHelper'), deviceToolSpecs.androidPhoneHelper.entry)
         expect(
           yield* Effect.promise(() =>
@@ -221,6 +210,115 @@ sleep 5
           ),
         ).toBe(false)
         expect((yield* badTools.progress).androidPhoneHelper).toMatchObject({ _tag: 'failed', code: 'wrong-checksum' })
+      }),
+    ),
+  )
+
+  it.effect('atomically refuses a second install while one is running', () =>
+    withPath(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-tools-concurrent-'))
+        const npm = yield* Effect.promise(() =>
+          scriptFile(
+            dir,
+            'npm',
+            `#!/bin/sh
+sleep 1
+if grep -q expo-device-hub package.json; then
+  mkdir -p node_modules/expo-device-hub/dist/server
+  echo ok > node_modules/expo-device-hub/dist/server/cli.mjs
+fi
+`,
+          ),
+        )
+        const tools = yield* makeTools(join(dir, 'data'), npm)
+        const [first, second] = yield* Effect.all([Effect.result(tools.install('hub')), Effect.result(tools.install('hub'))], {
+          concurrency: 'unbounded',
+        })
+        const results = [first, second]
+        expect(results.filter(result => result._tag === 'Success')).toHaveLength(1)
+        const failures = results.filter(result => result._tag === 'Failure')
+        expect(failures).toHaveLength(1)
+        const failure = failures[0]
+        if (failure !== undefined && failure._tag === 'Failure') {
+          expect(failure.failure).toMatchObject({ _tag: 'DeviceOperationFailed' })
+          if (failure.failure._tag === 'DeviceOperationFailed') {
+            expect(failure.failure.message).toContain('already in progress')
+          }
+        }
+      }),
+    ),
+  )
+
+  it.effect('explains that the hub must be installed before the Android phone helper', () =>
+    withPath(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-tools-helper-no-hub-'))
+        const npm = yield* Effect.promise(() => scriptFile(dir, 'npm', okNpm))
+        const tools = yield* makeTools(join(dir, 'data'), npm)
+        const error = yield* Effect.flip(tools.install('androidPhoneHelper'))
+        expect(error).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: 'other' })
+        expect(error.message).toContain('Install the device hub first')
+        expect((yield* tools.progress).androidPhoneHelper).toMatchObject({ _tag: 'failed', code: 'other' })
+      }),
+    ),
+  )
+
+  it.effect('refuses an oversized helper download, times out, and aborts the fetch on cancel', () =>
+    withPath(
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => tempDir('device-tools-helper-limits-'))
+        const npm = yield* Effect.promise(() => scriptFile(dir, 'npm', okNpm))
+        const dataDir = join(dir, 'data')
+        const oversized = yield* makeTools(dataDir, npm, {
+          fetchImpl: async () =>
+            new Response('tiny', {
+              status: 200,
+              headers: { 'content-length': String(deviceToolSpecs.androidPhoneHelper.sizeBytes + 1) },
+            }),
+        })
+        yield* oversized.install('hub')
+        const tooLarge = yield* Effect.flip(oversized.install('androidPhoneHelper'))
+        expect(tooLarge).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: 'other' })
+        expect(tooLarge.message).toContain('larger than the expected')
+
+        const timeoutDir = yield* Effect.promise(() => tempDir('device-tools-helper-timeout-'))
+        const timeoutFetchStarted = yield* Deferred.make<void>()
+        const timeoutTools = yield* makeTools(join(timeoutDir, 'data'), npm, {
+          fetchImpl: async () => {
+            void Effect.runPromise(Deferred.succeed(timeoutFetchStarted, undefined))
+            return new Promise<Response>(() => {})
+          },
+          helperDownloadTimeoutMs: 1000,
+        })
+        yield* timeoutTools.install('hub')
+        const timeoutFiber = yield* Effect.forkChild(timeoutTools.install('androidPhoneHelper'))
+        yield* Stream.runHead(Stream.filter(timeoutTools.changes, progress => progress.androidPhoneHelper._tag === 'installing'))
+        yield* Deferred.await(timeoutFetchStarted)
+        yield* TestClock.adjust(Duration.millis(1100))
+        const timedOut = yield* Effect.flip(Fiber.join(timeoutFiber))
+        expect(timedOut).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: 'no-network' })
+
+        const cancelDir = yield* Effect.promise(() => tempDir('device-tools-helper-cancel-'))
+        const aborted = yield* Deferred.make<void>()
+        const fetchStarted = yield* Deferred.make<void>()
+        const cancelTools = yield* makeTools(join(cancelDir, 'data'), npm, {
+          fetchImpl: async (_url, signal) => {
+            signal.addEventListener('abort', () => {
+              void Effect.runPromise(Deferred.succeed(aborted, undefined))
+            })
+            void Effect.runPromise(Deferred.succeed(fetchStarted, undefined))
+            return new Promise<Response>(() => {})
+          },
+        })
+        yield* cancelTools.install('hub')
+        const cancelFiber = yield* Effect.forkChild(cancelTools.install('androidPhoneHelper'))
+        yield* Stream.runHead(Stream.filter(cancelTools.changes, progress => progress.androidPhoneHelper._tag === 'installing'))
+        yield* Deferred.await(fetchStarted)
+        expect(yield* cancelTools.cancel('androidPhoneHelper')).toEqual({ cancelled: true })
+        const cancelled = yield* Effect.flip(Fiber.join(cancelFiber))
+        expect(cancelled).toMatchObject({ _tag: 'DeviceToolInstallFailed', code: 'cancelled' })
+        expect(yield* Deferred.isDone(aborted)).toBe(true)
       }),
     ),
   )

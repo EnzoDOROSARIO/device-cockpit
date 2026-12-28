@@ -26,9 +26,21 @@ const styles = {
   statusDetail: css.class({ margin: 0, color: 'fg-muted', fontSize: 'sm' }),
 }
 
-const stateWords: Readonly<Record<DeviceServiceState, string>> = { off: 'Off' }
+const stateWords: Readonly<Record<DeviceServiceState, string>> = {
+  off: 'Off',
+  idle: 'Idle',
+  installing: 'Installing',
+  starting: 'Starting',
+  ready: 'Ready',
+  failed: 'Failed',
+}
 const stateDetails: Readonly<Record<DeviceServiceState, string>> = {
   off: 'The device service is off: nothing is discovered, started or driven yet.',
+  idle: 'The device service is ready to list devices.',
+  installing: 'Installing device support.',
+  starting: 'Starting device support.',
+  ready: 'Devices are listed and ready to open.',
+  failed: 'Device support could not start.',
 }
 
 const DeviceServiceStatusView = (h: Html.H<DevicePanelMessage>, status: DeviceServiceStatus) =>

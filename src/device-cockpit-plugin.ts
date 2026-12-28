@@ -38,7 +38,7 @@ export const buildDeviceCockpitPlugin = <E = never, R = never>(options: DeviceCo
       )
       return [
         ...pageContributions(pageHandlerEntries(deviceService)),
-        ...threadCleanupContributions(deviceService.agentCommands),
+        ...threadCleanupContributions(deviceService),
         whenLoaded(exposeTools({ name: deviceCockpitPluginId, entries: deviceCockpitViewExposures })),
         contributeHttpStream({
           plugin: deviceCockpitPluginId,

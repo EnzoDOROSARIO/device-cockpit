@@ -12,8 +12,9 @@ shipped entry `src/device-cockpit.plugin.ts` builds the real device service: too
 under `src/server/device-tool-packages/` (after the person's yes), the local hub process, in-memory sessions, live
 tickets and viewers, atomic settings in the plugin data folder, and the configured platform services. The real iOS and
 Android platform layers are plugged in as `DevicePlatformIos` and `DevicePlatformAndroid` services, and the real agent
-command layer as `AgentCommands`. Turning on **Agents can use devices** stops normal agent use through the tools, but it
-is not a security lock: an agent with a free shell on this machine can get around it.
+command layer as `AgentCommands`. Turning off **Agents can use devices** stops normal agent use through the tools, but it
+is not a security lock: an agent with a free shell on this machine can get around it. The real parts are built by the
+layers `layerRealDeviceTools`, `layerRealDeviceHub` and `layerRealDeviceService`.
 
 A real trial on 2026-12-28 installed `expo-device-hub@0.26.1` and `agent-device@0.22.0` into a temporary home, started
 the hub and read the iOS simulator list (`/api/devices`) without starting any simulator, then stopped the hub. The

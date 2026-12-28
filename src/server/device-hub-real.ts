@@ -1,6 +1,6 @@
 import { ChildProcess } from 'effect/process'
 import type { ChildProcessSpawner } from 'effect/process'
-import { Clock, Duration, Effect, Exit, Fiber, Queue, Ref, Scope, Semaphore, Stream, SubscriptionRef } from 'effect'
+import { Clock, Deferred, Duration, Effect, Exit, Fiber, Queue, Ref, Scope, Semaphore, Stream, SubscriptionRef } from 'effect'
 import type { Cause, FileSystem, Path } from 'effect'
 import type { DeviceCockpitOperationError } from '../domain/device-errors.ts'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
@@ -21,6 +21,7 @@ export interface HttpRequestLike {
   readonly method: string
   readonly headers: Readonly<Record<string, string>>
   readonly body?: string
+  readonly signal?: AbortSignal
 }
 
 export interface HttpStreamLike {
@@ -47,7 +48,7 @@ export interface RealDeviceHubOptions {
   readonly restartBaseDelayMs?: number
   readonly restartMaxDelayMs?: number
   readonly maxRestarts?: number
-  readonly onStatusChange?: (status: ServiceStatus) => Effect.Effect<void>
+  readonly socketConnectTimeoutMs?: number
 }
 
 interface HubProcessState {
@@ -72,6 +73,7 @@ const defaultHttpRequest = async (request: HttpRequestLike): Promise<HttpRespons
   const response = await globalThis.fetch(request.url, {
     method: request.method,
     headers: request.headers,
+    ...(request.signal === undefined ? null : { signal: request.signal }),
     ...(request.body === undefined ? null : { body: request.body }),
   })
   const body = new Uint8Array(await response.arrayBuffer())
@@ -168,6 +170,7 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
     const restartBaseDelayMs = options.restartBaseDelayMs ?? 1000
     const restartMaxDelayMs = options.restartMaxDelayMs ?? 30_000
     const maxRestarts = options.maxRestarts ?? 5
+    const socketConnectTimeoutMs = options.socketConnectTimeoutMs ?? 10_000
 
     const hubDir = path.join(dataDir, 'hub')
     const hubStateDir = path.join(hubDir, 'state')
@@ -181,12 +184,16 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
     const crashesRef = yield* Ref.make(0)
     const lock = yield* Semaphore.make(1)
 
+    const startCancelRef = yield* Ref.make<Deferred.Deferred<void> | null>(null)
+    const stopRequestedRef = yield* Ref.make(false)
+
     const publish = (status: ServiceStatus) =>
       Effect.gen(function* () {
-        yield* SubscriptionRef.set(statusRef, status)
-        if (options.onStatusChange !== undefined) {
-          yield* options.onStatusChange(status).pipe(Effect.ignore)
+        const current = yield* SubscriptionRef.get(statusRef)
+        if (current.state === status.state && current.detail === status.detail) {
+          return
         }
+        yield* SubscriptionRef.set(statusRef, status)
       })
 
     const freshDirs = Effect.gen(function* () {
@@ -388,8 +395,6 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
         if (yield* fileExists(fs, '/opt/homebrew/bin')) {
           pushPath('/opt/homebrew/bin')
         }
-        const hubRoot = path.dirname(path.dirname(path.dirname(entryPath)))
-        void hubRoot
         const env: Record<string, string> = {
           HOME: home,
           PATH: segments.join(':'),
@@ -451,7 +456,7 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
         yield* Scope.close(running.childScope, Exit.void).pipe(Effect.ignore)
       })
 
-    const startHubLocked: Effect.Effect<ServiceStatus, DeviceCockpitOperationError> = Effect.gen(function* () {
+    const startCore: Effect.Effect<ServiceStatus, DeviceCockpitOperationError> = Effect.gen(function* () {
       const existing = yield* Ref.get(runningRef)
       if (existing !== null) {
         return yield* SubscriptionRef.get(statusRef)
@@ -494,132 +499,182 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
         yield* publish(failed)
         return failed
       }
-      const parsedRef = yield* Ref.make<{ port: number; token: string } | null>(null)
-      const lineBufferRef = yield* Ref.make('')
-      const scanStdout = handle.stdout.pipe(
-        Stream.decodeText(),
-        Stream.runForEach(chunk =>
-          Effect.gen(function* () {
-            const combined = (yield* Ref.get(lineBufferRef)) + chunk
-            const lines = combined.split(/\r?\n/u)
-            const rest = lines.pop() ?? ''
-            yield* Ref.set(lineBufferRef, rest)
-            for (const line of lines) {
-              const found = parseTokenLine(line)
-              if (found !== null) {
-                yield* Ref.set(parsedRef, found)
+      let committed = false
+      const core = Effect.gen(function* () {
+        const pid = Number(handle.pid)
+        const started = yield* findStartTime(pid)
+        const hubRoot = path.dirname(path.dirname(path.dirname(entryPath)))
+        yield* writeProcessState({
+          pid,
+          started,
+          entryPath,
+          hubRoot,
+          hubStateDir,
+          serveSimStateDir,
+        })
+        const parsedRef = yield* Ref.make<{ port: number; token: string } | null>(null)
+        const lineBufferRef = yield* Ref.make('')
+        const scanStdout = handle.stdout.pipe(
+          Stream.decodeText(),
+          Stream.runForEach(chunk =>
+            Effect.gen(function* () {
+              const combined = (yield* Ref.get(lineBufferRef)) + chunk
+              const lines = combined.split(/\r?\n/u)
+              const rest = lines.pop() ?? ''
+              yield* Ref.set(lineBufferRef, rest)
+              for (const line of lines) {
+                const found = parseTokenLine(line)
+                if (found !== null) {
+                  yield* Ref.set(parsedRef, found)
+                }
               }
+              const partial = parseTokenLine(rest)
+              if (partial !== null) {
+                yield* Ref.set(parsedRef, partial)
+              }
+            }),
+          ),
+          Effect.catchCause(() => Effect.void),
+        )
+        const drainStderr = handle.stderr.pipe(
+          Stream.runDrain,
+          Effect.catchCause(() => Effect.void),
+        )
+        yield* Effect.forkIn(scanStdout, childScope)
+        yield* Effect.forkIn(drainStderr, childScope)
+
+        const startedAt = yield* Clock.currentTimeMillis
+        const deadline = startedAt + readyTimeoutMs
+        let ready: { port: number; token: string } | null = null
+        let failureDetail: string | null = null
+        let stoppedDuringStart = false
+        while (ready === null && failureDetail === null) {
+          if (yield* Ref.get(stopRequestedRef)) {
+            stoppedDuringStart = true
+            break
+          }
+          const parsed = yield* Ref.get(parsedRef)
+          if (parsed !== null) {
+            const probe = yield* probeReady(parsed.port, parsed.token)
+            if (probe === 'ready') {
+              ready = parsed
+              break
             }
-            const partial = parseTokenLine(rest)
-            if (partial !== null) {
-              yield* Ref.set(parsedRef, partial)
+            if (probe === 'insecure') {
+              failureDetail = 'The device hub answered without its token, so it was stopped.'
+              break
+            }
+          }
+          const alive = yield* handle.isRunning.pipe(Effect.orElseSucceed(() => false))
+          if (!alive) {
+            failureDetail = 'The device hub stopped before it was ready.'
+            break
+          }
+          const now = yield* Clock.currentTimeMillis
+          if (now >= deadline) {
+            failureDetail = `The device hub did not become ready within ${Math.round(readyTimeoutMs / 1000)} seconds.`
+            break
+          }
+          yield* Effect.sleep(Duration.millis(pollIntervalMs))
+        }
+
+        if (stoppedDuringStart) {
+          const stopped: ServiceStatus = { state: 'disabled', detail: null }
+          return { status: stopped, committed: false }
+        }
+        if (ready === null || failureDetail !== null) {
+          const failed: ServiceStatus = { state: 'failed', detail: failureDetail ?? 'The device hub failed to start.' }
+          yield* publish(failed)
+          return { status: failed, committed: false }
+        }
+
+        const watcherEffect: Effect.Effect<void> = Effect.gen(function* () {
+          yield* handle.exitStatus.pipe(Effect.ignore)
+          const currentId = yield* Ref.get(runIdRef)
+          if (currentId !== runId) {
+            return
+          }
+          yield* Ref.set(runningRef, null)
+          yield* Scope.close(childScope, Exit.void).pipe(Effect.ignore)
+          yield* removeProcessState
+          yield* sweepHelpers(hubRoot).pipe(Effect.ignore)
+          const uptime = (yield* Clock.currentTimeMillis) - startedAt
+          const crashes = yield* Ref.updateAndGet(crashesRef, value => (uptime >= 60_000 ? 1 : value + 1))
+          if (crashes > maxRestarts) {
+            yield* publish({
+              state: 'failed',
+              detail: `The device hub stopped ${maxRestarts} times in a row. Check the device tools and try again.`,
+            })
+            return
+          }
+          const delay = crashDelayMs(restartBaseDelayMs, restartMaxDelayMs, crashes)
+          yield* publish({
+            state: 'starting',
+            detail: `The device hub stopped unexpectedly. Restarting in ${Math.round(delay / 1000)} seconds…`,
+          })
+          yield* Effect.sleep(Duration.millis(delay))
+          yield* Semaphore.withPermit(lock)(
+            Effect.gen(function* () {
+              const stillCurrent = yield* Ref.get(runIdRef)
+              if (stillCurrent !== runId) {
+                return
+              }
+              yield* startWithCancellation.pipe(Effect.ignore)
+            }),
+          )
+        })
+        const watcher = yield* Effect.forkDetach(watcherEffect)
+        yield* Ref.set(runningRef, {
+          runId,
+          handle,
+          childScope,
+          token: ready.token,
+          port: ready.port,
+          watcher,
+        })
+        committed = true
+        const status: ServiceStatus = { state: 'ready', detail: null }
+        yield* publish(status)
+        return { status, committed: true }
+      })
+      const outcome = yield* core.pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            if (!committed) {
+              yield* handle.kill({ killSignal: 'SIGTERM', forceKillAfter: '1 second' }).pipe(Effect.catch(() => Effect.void))
+              yield* Scope.close(childScope, Exit.void).pipe(Effect.ignore)
+              yield* removeProcessState
             }
           }),
         ),
-        Effect.catchCause(() => Effect.void),
       )
-      const drainStderr = handle.stderr.pipe(
-        Stream.runDrain,
-        Effect.catchCause(() => Effect.void),
+      return outcome.status
+    })
+
+    const startWithCancellation: Effect.Effect<ServiceStatus, DeviceCockpitOperationError> = Effect.gen(function* () {
+      if (yield* Ref.get(stopRequestedRef)) {
+        return { state: 'disabled' as const, detail: null }
+      }
+      const cancel = yield* Deferred.make<void>()
+      yield* Ref.set(startCancelRef, cancel)
+      const raceEffect = Effect.race(
+        startCore.pipe(Effect.map(status => ({ _tag: 'done' as const, status }))),
+        Deferred.await(cancel).pipe(Effect.map(() => ({ _tag: 'cancelled' as const }))),
       )
-      const stdoutFiber = yield* Effect.forkIn(scanStdout, childScope)
-      const stderrFiber = yield* Effect.forkIn(drainStderr, childScope)
-      void stdoutFiber
-      void stderrFiber
-
-      const startedAt = yield* Clock.currentTimeMillis
-      const deadline = startedAt + readyTimeoutMs
-      let ready: { port: number; token: string } | null = null
-      let failureDetail: string | null = null
-      while (ready === null && failureDetail === null) {
-        const parsed = yield* Ref.get(parsedRef)
-        if (parsed !== null) {
-          const probe = yield* probeReady(parsed.port, parsed.token)
-          if (probe === 'ready') {
-            ready = parsed
-            break
-          }
-          if (probe === 'insecure') {
-            failureDetail = 'The device hub answered without its token, so it was stopped.'
-            break
-          }
-        }
-        const alive = yield* handle.isRunning.pipe(Effect.orElseSucceed(() => false))
-        if (!alive) {
-          failureDetail = 'The device hub stopped before it was ready.'
-          break
-        }
-        const now = yield* Clock.currentTimeMillis
-        if (now >= deadline) {
-          failureDetail = `The device hub did not become ready within ${Math.round(readyTimeoutMs / 1000)} seconds.`
-          break
-        }
-        yield* Effect.sleep(Duration.millis(pollIntervalMs))
+      const raced = yield* raceEffect.pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            const current = yield* Ref.get(startCancelRef)
+            if (current === cancel) {
+              yield* Ref.set(startCancelRef, null)
+            }
+          }),
+        ),
+      )
+      if (raced._tag === 'cancelled') {
+        return { state: 'disabled' as const, detail: null }
       }
-
-      if (ready === null || failureDetail !== null) {
-        yield* handle.kill({ killSignal: 'SIGTERM', forceKillAfter: '1 second' }).pipe(Effect.catch(() => Effect.void))
-        yield* Scope.close(childScope, Exit.void).pipe(Effect.ignore)
-        const failed: ServiceStatus = { state: 'failed', detail: failureDetail ?? 'The device hub failed to start.' }
-        yield* publish(failed)
-        return failed
-      }
-
-      const pid = Number(handle.pid)
-      const started = yield* findStartTime(pid)
-      const hubRoot = path.dirname(path.dirname(path.dirname(entryPath)))
-      yield* writeProcessState({
-        pid,
-        started,
-        entryPath,
-        hubRoot,
-        hubStateDir,
-        serveSimStateDir,
-      })
-
-      const watcherEffect: Effect.Effect<void> = Effect.gen(function* () {
-        yield* handle.exitStatus.pipe(Effect.ignore)
-        const currentId = yield* Ref.get(runIdRef)
-        if (currentId !== runId) {
-          return
-        }
-        yield* Ref.set(runningRef, null)
-        yield* Scope.close(childScope, Exit.void).pipe(Effect.ignore)
-        yield* removeProcessState
-        yield* sweepHelpers(hubRoot).pipe(Effect.ignore)
-        const uptime = (yield* Clock.currentTimeMillis) - startedAt
-        const crashes = yield* Ref.updateAndGet(crashesRef, value => (uptime >= 60_000 ? 1 : value + 1))
-        if (crashes > maxRestarts) {
-          yield* publish({
-            state: 'failed',
-            detail: `The device hub stopped ${maxRestarts} times in a row. Check the device tools and try again.`,
-          })
-          return
-        }
-        const delay = crashDelayMs(restartBaseDelayMs, restartMaxDelayMs, crashes)
-        yield* publish({
-          state: 'starting',
-          detail: `The device hub stopped unexpectedly. Restarting in ${Math.round(delay / 1000)} seconds…`,
-        })
-        yield* Effect.sleep(Duration.millis(delay))
-        const stillCurrent = yield* Ref.get(runIdRef)
-        if (stillCurrent !== runId) {
-          return
-        }
-        yield* Semaphore.withPermit(lock)(startHubLocked).pipe(Effect.ignore)
-      })
-      const watcher = yield* Effect.forkDetach(watcherEffect)
-      yield* Ref.set(runningRef, {
-        runId,
-        handle,
-        childScope,
-        token: ready.token,
-        port: ready.port,
-        watcher,
-      })
-      const status: ServiceStatus = { state: 'ready', detail: null }
-      yield* publish(status)
-      return status
+      return raced.status
     })
 
     const ensureReady: Effect.Effect<ServiceStatus, DeviceCockpitOperationError> = Semaphore.withPermit(lock)(
@@ -639,33 +694,40 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
         if (status.state === 'failed') {
           yield* Ref.set(crashesRef, 0)
         }
-        return yield* startHubLocked
+        return yield* startWithCancellation
       }),
     )
 
-    const stop: Effect.Effect<void> = Semaphore.withPermit(lock)(
-      Effect.gen(function* () {
-        const current = yield* Ref.get(runningRef)
-        yield* Ref.update(runIdRef, value => value + 1)
-        yield* Ref.set(runningRef, null)
-        if (current !== null) {
-          yield* stopRunningInternal(current)
-        }
-        yield* removeProcessState
-        yield* tools.entryPath('hub').pipe(
-          Effect.flatMap(entryPath => {
-            if (entryPath === null) {
-              return Effect.void
-            }
-            const hubRoot = path.dirname(path.dirname(path.dirname(entryPath)))
-            return sweepHelpers(hubRoot)
-          }),
-          Effect.ignore,
-        )
-        yield* Ref.set(crashesRef, 0)
-        yield* publish({ state: 'disabled', detail: null })
-      }),
-    )
+    const stop: Effect.Effect<void> = Effect.gen(function* () {
+      yield* Ref.set(stopRequestedRef, true)
+      const cancel = yield* Ref.get(startCancelRef)
+      if (cancel !== null) {
+        yield* Deferred.succeed(cancel, undefined).pipe(Effect.ignore)
+      }
+      yield* Semaphore.withPermit(lock)(
+        Effect.gen(function* () {
+          const current = yield* Ref.get(runningRef)
+          yield* Ref.update(runIdRef, value => value + 1)
+          yield* Ref.set(runningRef, null)
+          if (current !== null) {
+            yield* stopRunningInternal(current)
+          }
+          yield* removeProcessState
+          yield* tools.entryPath('hub').pipe(
+            Effect.flatMap(entryPath => {
+              if (entryPath === null) {
+                return Effect.void
+              }
+              const hubRoot = path.dirname(path.dirname(path.dirname(entryPath)))
+              return sweepHelpers(hubRoot)
+            }),
+            Effect.ignore,
+          )
+          yield* Ref.set(crashesRef, 0)
+          yield* publish({ state: 'disabled', detail: null })
+        }),
+      ).pipe(Effect.ensuring(Ref.set(stopRequestedRef, false)))
+    })
 
     const requireRunning = (): Effect.Effect<RunningHub, DeviceCockpitOperationError> =>
       Effect.gen(function* () {
@@ -693,16 +755,18 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
         if (body !== undefined && headers['content-type'] === undefined && headers['Content-Type'] === undefined) {
           headers['content-type'] = 'application/json'
         }
+        const controller = new AbortController()
         const response = yield* Effect.tryPromise({
           try: () =>
             httpRequest({
               url: `http://127.0.0.1:${running.port}${pathWithSlash}`,
               method: request.method,
               headers,
+              signal: controller.signal,
               ...(body === undefined ? null : { body }),
             }),
           catch: () => new DeviceOperationFailed({ message: 'Could not communicate with the device hub. Try refreshing devices.' }),
-        })
+        }).pipe(Effect.onInterrupt(() => Effect.sync(() => controller.abort())))
         return { status: response.status, contentType: response.contentType, body: response.body }
       })
 
@@ -759,10 +823,19 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
             ? `ws://127.0.0.1:${running.port}${pathWithSlash}`
             : `ws://127.0.0.1:${running.port}${pathWithSlash}${separator}token=${running.token}`
         const protocol = isVendorSim ? `serve-sim.token.${running.token}` : isVendorEmu ? `serve-emu.token.${running.token}` : undefined
-        const socket = yield* Effect.tryPromise({
+        let pendingSocket: WebSocket | null = null
+        const closePending = Effect.sync(() => {
+          try {
+            pendingSocket?.close()
+          } catch {
+            return
+          }
+        })
+        const connected = yield* Effect.tryPromise({
           try: () =>
             new Promise<WebSocket>((resolve, reject) => {
               const ws = protocol === undefined ? new WebSocket(url) : new WebSocket(url, [protocol])
+              pendingSocket = ws
               ws.binaryType = 'arraybuffer'
               const onOpen = () => {
                 ws.removeEventListener('error', onError)
@@ -776,7 +849,15 @@ export const makeRealDeviceHub = (options: RealDeviceHubOptions): Effect.Effect<
               ws.addEventListener('error', onError, { once: true })
             }),
           catch: () => new DeviceOperationFailed({ message: 'The device hub socket could not be opened.' }),
-        })
+        }).pipe(
+          Effect.timeoutOption(Duration.millis(socketConnectTimeoutMs)),
+          Effect.onInterrupt(() => closePending),
+        )
+        if (connected._tag === 'None') {
+          yield* closePending
+          return yield* new DeviceOperationFailed({ message: 'The device hub socket did not open in time.' })
+        }
+        const socket = connected.value
         const queue = yield* Queue.unbounded<Uint8Array | string, Cause.Done>()
         socket.addEventListener('message', event => {
           const data: unknown = event.data

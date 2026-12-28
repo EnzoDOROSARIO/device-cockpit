@@ -1,4 +1,4 @@
-import { Effect, Schema } from 'effect'
+import { Effect, Semaphore, Schema } from 'effect'
 import type { FileSystem, Path } from 'effect'
 import { DeviceOperationFailed } from '../domain/device-errors.ts'
 import type { DeviceCockpitSettingsPatch } from '../domain/device-settings.ts'
@@ -26,6 +26,7 @@ export const makeDeviceSettingsStore = (options: DeviceSettingsStoreOptions): Ef
     const dir = path.join(dataDir, 'settings')
     const filePath = path.join(dir, settingsFile)
     let current = defaultDeviceCockpitSettings
+    const saveLock = yield* Semaphore.make(1)
 
     const ensureDir = fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
       Effect.andThen(fs.chmod(dir, 0o700).pipe(Effect.ignore)),
@@ -61,33 +62,32 @@ export const makeDeviceSettingsStore = (options: DeviceSettingsStoreOptions): Ef
     })
 
     const save = (patch: DeviceCockpitSettingsPatch) =>
-      Effect.gen(function* () {
-        const previous = current
-        const next = applySettingsPatch(previous, patch)
-        const random = globalThis.crypto.randomUUID().replaceAll('-', '')
-        const tempPath = path.join(dir, `.settings-${random}.tmp`)
-        const write = Effect.gen(function* () {
-          yield* ensureDir
-          yield* fs.writeFileString(tempPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
-          yield* fs.chmod(tempPath, 0o600).pipe(Effect.ignore)
-          yield* fs.rename(tempPath, filePath)
-        }).pipe(
-          Effect.catchCause(cause =>
-            Effect.gen(function* () {
-              yield* fs.remove(tempPath, { force: true }).pipe(Effect.ignore)
-              const message = String(cause)
-              return yield* new DeviceOperationFailed({
-                message: message.includes('DeviceOperationFailed')
-                  ? message
-                  : 'Device settings could not be saved. Check that the plugin data folder is writable, then try again.',
-              })
-            }),
-          ),
-        )
-        yield* write
-        current = next
-        return { settings: next, previous } as const
-      })
+      Semaphore.withPermit(saveLock)(
+        Effect.gen(function* () {
+          const previous = current
+          const next = applySettingsPatch(previous, patch)
+          const random = globalThis.crypto.randomUUID().replaceAll('-', '')
+          const tempPath = path.join(dir, `.settings-${random}.tmp`)
+          const write = Effect.gen(function* () {
+            yield* ensureDir
+            yield* fs.writeFileString(tempPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
+            yield* fs.chmod(tempPath, 0o600).pipe(Effect.ignore)
+            yield* fs.rename(tempPath, filePath)
+          }).pipe(
+            Effect.catchCause(() =>
+              Effect.gen(function* () {
+                yield* fs.remove(tempPath, { force: true }).pipe(Effect.ignore)
+                return yield* new DeviceOperationFailed({
+                  message: 'Device settings could not be saved. Check that the plugin data folder is writable, then try again.',
+                })
+              }),
+            ),
+          )
+          yield* write
+          current = next
+          return { settings: next, previous } as const
+        }),
+      )
 
     return { read, save, filePath }
   })

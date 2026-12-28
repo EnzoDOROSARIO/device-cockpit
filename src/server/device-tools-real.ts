@@ -23,10 +23,9 @@ export interface RealDeviceToolsOptions {
   readonly nodePath: string
   readonly npmPath?: string
   readonly packageDir?: string
-  readonly fetchImpl?: (url: string) => Promise<Response>
-  readonly onChange?: (progress: DeviceToolProgresses) => Effect.Effect<void>
-  readonly onWrongChecksum?: () => Effect.Effect<void>
+  readonly fetchImpl?: (url: string, signal: AbortSignal) => Promise<Response>
   readonly helperChecksum?: string
+  readonly helperDownloadTimeoutMs?: number
 }
 
 export interface RealDeviceToolsShape extends DeviceToolsShape {
@@ -84,37 +83,42 @@ export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Eff
     const destination = (tool: DeviceToolName): string => path.join(dataDir, deviceToolSpecs[tool].folder)
     const markerPath = (tool: DeviceToolName): string => path.join(destination(tool), '.install-complete')
 
-    const setProgress = (change: (progress: DeviceToolProgresses) => DeviceToolProgresses) =>
-      Effect.gen(function* () {
-        const next = yield* SubscriptionRef.updateAndGet(progressRef, change)
-        if (options.onChange !== undefined) {
-          yield* options.onChange(next).pipe(Effect.ignore)
-        }
-        return next
-      })
+    const setProgress = (change: (progress: DeviceToolProgresses) => DeviceToolProgresses) => SubscriptionRef.updateAndGet(progressRef, change)
 
-    const setFailed = (tool: DeviceToolName, code: DeviceToolFailureCode): Effect.Effect<never, DeviceToolInstallFailed> =>
+    const setFailedDetails = (
+      tool: DeviceToolName,
+      code: DeviceToolFailureCode,
+      message: string,
+      hint: string,
+    ): Effect.Effect<never, DeviceToolInstallFailed> =>
       Effect.gen(function* () {
-        const failure = deviceToolFailure(tool, code)
         yield* setProgress(progress => ({
           ...progress,
-          [tool]: { _tag: 'failed', code: failure.code, message: failure.message, hint: failure.hint },
+          [tool]: { _tag: 'failed', code, message, hint },
         }))
-        return yield* Effect.fail(
-          new DeviceToolInstallFailed({
-            tool,
-            code: failure.code,
-            message: failure.message,
-            hint: failure.hint,
-          }),
-        )
+        return yield* Effect.fail(new DeviceToolInstallFailed({ tool, code, message, hint }))
       })
 
+    const setFailed = (tool: DeviceToolName, code: DeviceToolFailureCode): Effect.Effect<never, DeviceToolInstallFailed> => {
+      const failure = deviceToolFailure(tool, code)
+      return setFailedDetails(tool, code, failure.message, failure.hint)
+    }
+
     const recoverToolError = (tool: DeviceToolName, error: unknown): Effect.Effect<never, DeviceCockpitOperationError> => {
-      if (typeof error === 'object' && error !== null && '_tag' in error && error._tag === 'DeviceToolInstallFailed' && 'code' in error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        '_tag' in error &&
+        error._tag === 'DeviceToolInstallFailed' &&
+        'code' in error &&
+        'message' in error &&
+        'hint' in error &&
+        typeof error.message === 'string' &&
+        typeof error.hint === 'string'
+      ) {
         const code = error.code
         if (code === 'no-network' || code === 'no-npm' || code === 'disk-full' || code === 'wrong-checksum' || code === 'cancelled' || code === 'other') {
-          return setFailed(tool, code)
+          return setFailedDetails(tool, code, error.message, error.hint)
         }
       }
       return setFailed(tool, classifyFailure(String(error)))
@@ -308,33 +312,72 @@ export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Eff
       Effect.gen(function* () {
         const hubInstalled = yield* fileExists(path.join(destination('hub'), deviceToolSpecs.hub.entry))
         if (!hubInstalled) {
-          return yield* setFailed('androidPhoneHelper', 'other')
+          return yield* setFailedDetails(
+            'androidPhoneHelper',
+            'other',
+            'Install the device hub first: the Android phone helper goes inside the hub package before the hub can use it.',
+            'Press Install for the device hub, then install the Android phone helper.',
+          )
         }
         yield* report('Downloading the Android phone helper', 20)
-        const fetchImpl = options.fetchImpl ?? ((url: string) => globalThis.fetch(url))
-        const response = yield* Effect.tryPromise({
-          try: () => fetchImpl(deviceToolSpecs.androidPhoneHelper.source),
-          catch: error => error,
-        }).pipe(Effect.catch(() => Effect.succeed(null)))
-        if (response === null || !response.ok) {
+        const fetchImpl = options.fetchImpl ?? ((url: string, signal: AbortSignal) => globalThis.fetch(url, { signal }))
+        const controller = new AbortController()
+        const expectedSize = deviceToolSpecs.androidPhoneHelper.sizeBytes
+        const timeoutMs = options.helperDownloadTimeoutMs ?? 60_000
+        const download = Effect.gen(function* () {
+          const response = yield* Effect.tryPromise({
+            try: () => fetchImpl(deviceToolSpecs.androidPhoneHelper.source, controller.signal),
+            catch: () => new Error('download-failed'),
+          }).pipe(Effect.orElseSucceed(() => null))
+          if (response === null || !response.ok) {
+            return { _tag: 'failed' as const, reason: 'network' as const }
+          }
+          const lengthHeader = response.headers.get('content-length')
+          if (lengthHeader !== null) {
+            const length = Number(lengthHeader)
+            if (Number.isFinite(length) && length > expectedSize) {
+              return { _tag: 'failed' as const, reason: 'too-large' as const }
+            }
+          }
+          const bytes = yield* Effect.tryPromise({
+            try: async () => new Uint8Array(await response.arrayBuffer()),
+            catch: () => new Error('read-failed'),
+          }).pipe(Effect.orElseSucceed(() => null))
+          if (bytes === null) {
+            return { _tag: 'failed' as const, reason: 'network' as const }
+          }
+          if (bytes.byteLength > expectedSize) {
+            return { _tag: 'failed' as const, reason: 'too-large' as const }
+          }
+          return { _tag: 'ok' as const, bytes }
+        }).pipe(
+          Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+          Effect.timeoutOption(Duration.millis(timeoutMs)),
+        )
+        const downloaded = yield* download
+        if (downloaded._tag === 'None') {
+          controller.abort()
           return yield* setFailed('androidPhoneHelper', 'no-network')
         }
-        const bytes = yield* Effect.tryPromise({
-          try: async () => new Uint8Array(await response.arrayBuffer()),
-          catch: error => error,
-        }).pipe(Effect.catch(() => Effect.succeed(null)))
-        if (bytes === null) {
+        const outcome = downloaded.value
+        if (outcome._tag === 'failed') {
+          if (outcome.reason === 'too-large') {
+            return yield* setFailedDetails(
+              'androidPhoneHelper',
+              'other',
+              `The Android phone helper download was larger than the expected ${expectedSize} bytes, so nothing was installed.`,
+              'Check this computer’s network connection and try again.',
+            )
+          }
           return yield* setFailed('androidPhoneHelper', 'no-network')
         }
+        const bytes = outcome.bytes
         yield* report('Checking the checksum', 80)
         const digest = yield* sha256Hex(bytes)
         const expected = options.helperChecksum ?? deviceToolSpecs.androidPhoneHelper.checksumSha256
         if (expected === undefined || digest !== expected) {
           const destinationFile = path.join(destination('androidPhoneHelper'), deviceToolSpecs.androidPhoneHelper.entry)
           yield* fs.remove(destinationFile, { force: true }).pipe(Effect.ignore)
-          if (options.onWrongChecksum !== undefined) {
-            yield* options.onWrongChecksum().pipe(Effect.ignore)
-          }
           return yield* setFailed('androidPhoneHelper', 'wrong-checksum')
         }
         yield* ensureToolsDir
@@ -349,14 +392,12 @@ export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Eff
         yield* fs.rename(stagedFile, finalFile)
       }).pipe(Effect.catch(error => recoverToolError('androidPhoneHelper', error)))
 
-    const runInstall = (tool: DeviceToolName): Effect.Effect<DeviceToolInstallResult, DeviceCockpitOperationError> =>
+    const runInstall = (tool: DeviceToolName, cancelSignal: Deferred.Deferred<void>): Effect.Effect<DeviceToolInstallResult, DeviceCockpitOperationError> =>
       Effect.gen(function* () {
         const random = globalThis.crypto.randomUUID().replaceAll('-', '').slice(0, 10)
         yield* ensureToolsDir
         yield* resetIncompleteDestination(tool)
         const staging = path.join(toolsDir, `.staging-${tool}-${random}`)
-        const cancelSignal = yield* Deferred.make<void>()
-        yield* Ref.update(active, map => new Map(map).set(tool, cancelSignal))
         yield* setProgress(progress => ({
           ...progress,
           [tool]: {
@@ -378,18 +419,7 @@ export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Eff
             Effect.catch(error => Effect.succeed({ _tag: 'failed' as const, error } as const)),
           ),
           Deferred.await(cancelSignal).pipe(Effect.as({ _tag: 'cancelled' } as const)),
-        ).pipe(
-          Effect.ensuring(
-            Effect.gen(function* () {
-              yield* fs.remove(staging, { recursive: true, force: true }).pipe(Effect.ignore)
-              yield* Ref.update(active, map => {
-                const next = new Map(map)
-                next.delete(tool)
-                return next
-              })
-            }),
-          ),
-        )
+        ).pipe(Effect.ensuring(fs.remove(staging, { recursive: true, force: true }).pipe(Effect.ignore)))
         if (raced._tag === 'cancelled') {
           return yield* setFailed(tool, 'cancelled')
         }
@@ -401,7 +431,15 @@ export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Eff
         }
         yield* setProgress(progress => ({ ...progress, [tool]: { _tag: 'installed' } }))
         return { tool, alreadyInstalled: false }
-      })
+      }).pipe(
+        Effect.ensuring(
+          Ref.update(active, map => {
+            const next = new Map(map)
+            next.delete(tool)
+            return next
+          }),
+        ),
+      )
 
     const install = (tool: DeviceToolName): Effect.Effect<DeviceToolInstallResult, DeviceCockpitOperationError> =>
       Effect.gen(function* () {
@@ -412,7 +450,17 @@ export const makeRealDeviceTools = (options: RealDeviceToolsOptions): Effect.Eff
         if (current[tool]._tag === 'installing') {
           return yield* Effect.fail(new DeviceOperationFailed({ message: `Installing ${tool} is already in progress.` }))
         }
-        return yield* runInstall(tool)
+        const cancelSignal = yield* Deferred.make<void>()
+        const claimed = yield* Ref.modify(active, map => {
+          if (map.has(tool)) {
+            return [false, map] as const
+          }
+          return [true, new Map(map).set(tool, cancelSignal)] as const
+        })
+        if (!claimed) {
+          return yield* Effect.fail(new DeviceOperationFailed({ message: `Installing ${tool} is already in progress.` }))
+        }
+        return yield* runInstall(tool, cancelSignal)
       })
 
     const cancel = (tool: DeviceToolName): Effect.Effect<DeviceToolCancelResult, DeviceCockpitOperationError> =>
