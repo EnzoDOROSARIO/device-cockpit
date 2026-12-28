@@ -13,7 +13,6 @@ export const devicePanelContributions: ReadonlyArray<UiContribution> = [
     multiple: true,
     params: DEVICE_PANEL_PARAMS,
     instanceKey: 'panelKey',
-    threadLauncher: true,
     opensIn: 'beside',
     keywords: 'device devices ios simulator android emulator phone mobile',
     source: {

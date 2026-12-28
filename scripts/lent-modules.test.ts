@@ -7,7 +7,7 @@ import { LENT, LENT_GLOBAL, unlentNames } from './lent-modules.ts'
 const outDir = fileURLToPath(new URL('../src/ui/', import.meta.url))
 
 /** The island bundles `node --run build` writes (scripts/build-ui.ts `ISLANDS`). */
-const ISLAND_BUNDLES = ['device-panel.js', 'device-listener.js', 'live-preview.js']
+const ISLAND_BUNDLES = ['device-panel.js', 'device-header.js', 'device-listener.js', 'live-preview.js']
 
 const pageReadsOf = (code: string): ReadonlyArray<{ readonly specifier: string; readonly names: ReadonlyArray<string> }> => {
   const load = String.raw`\(?\s*await\s+globalThis\.${LENT_GLOBAL}\.load\(\s*[\x60"']([^\x60"']+)[\x60"']\s*\)\s*\)?`
