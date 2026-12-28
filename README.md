@@ -43,7 +43,7 @@ notre config set plugins.directories '["/absolute/path/to/device-cockpit/src"]'
 notre plugins list device-cockpit
 ```
 
-The user's NOTREcode loads plugins from the folders in the `plugins.directories` setting in
+NOTREcode loads plugins from the folders in the `plugins.directories` setting in
 `<NOTRECODE_HOME>/config.json` (the `notre config set` line above writes it): point that line at the plugin's `src`
 folder, exactly `/absolute/path/to/device-cockpit/src`, which holds `device-cockpit.plugin.ts` and the built `ui/`
 folder. For the fake device service used for screen work, point it at the repository root
@@ -87,8 +87,8 @@ hub package and the plugin's data stay in `<NOTRECODE_HOME>/plugins/device-cockp
   second for a key and then reconnects (a slow server viewer ends with `stream-failed` and reconnects).
 - The plugin data folder is readable by the same user and is wiped by `notre plugins remove`; do not store secrets there.
 
-The plugin installs and runs two outside tools on this machine after the person agrees: `expo-device-hub` 0.26.1 (MIT,
-<https://github.com/expo/expo-device-hub/tree/main/packages/expo-device-hub>), which discovers, starts, stops and streams
-iOS Simulators and Android Emulators, and `agent-device` 0.22.0 (MIT,
-<https://github.com/callstack/agent-device>), which drives app UI, accessibility snapshots and screenshots. Their
-licences and bundled notices are in `THIRD_PARTY_NOTICES.md`.
+The plugin installs and runs one outside tool on this machine in this version after the person agrees:
+`expo-device-hub` 0.26.1 (MIT, <https://github.com/expo/expo-device-hub/tree/main/packages/expo-device-hub>), which
+discovers, starts, stops and streams iOS Simulators and Android Emulators. `agent-device` 0.22.0 (MIT,
+<https://github.com/callstack/agent-device>), which drives app UI, accessibility snapshots and screenshots, comes with
+agent access and is not installed in this version. Their licences and bundled notices are in `THIRD_PARTY_NOTICES.md`.
