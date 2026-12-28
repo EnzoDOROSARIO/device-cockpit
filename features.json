@@ -394,6 +394,44 @@
           "test": "recovers on the same connection when a key arrives after a decoder error, else falls back once"
         }
       ]
+    },
+    {
+      "id": "device-controls",
+      "title": "The controls rail, device menus, fold controls, screenshot, Tools panel, accessibility overlay and event log",
+      "summary": "The workspace around one open device: the per-platform controls rail with appearance, text size, tools and more menus; fold controls for the Duo and Android foldables; PNG screenshot download; the Tools panel with App, Simulator/Emulator, Accessibility, Location, Permissions, Push notification and the iOS Event log; and the pointer-transparent accessibility frame overlay.",
+      "surfaces": ["web"],
+      "operations": [
+        "deviceCockpit.detail.read",
+        "deviceCockpit.action.run",
+        "deviceCockpit.screenshot",
+        "deviceCockpit.accessibility.read",
+        "deviceCockpit.eventLog.watch",
+        "deviceCockpit.foreground.watch",
+        "deviceCockpit.close",
+        "deviceCockpit.live.input"
+      ],
+      "proof": [
+        {
+          "kind": "unit",
+          "file": "src/domain/device-controls.test.ts",
+          "test": "orders the rail controls for iOS and Android"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/device/device-workspace-kernel.test.ts",
+          "test": "reads the detail, runs an action, sends input, saves a PNG screenshot and powers off"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/device-workspace.story.test.ts",
+          "test": "keeps the confirmed setting until the answer, ignores a second action while pending, and keeps it on failure"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-workspace.scene.test.ts",
+          "test": "shows the iOS rail in order with its menus and the Tools panel sections and labels"
+        }
+      ]
     }
   ]
 }

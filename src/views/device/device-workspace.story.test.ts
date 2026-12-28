@@ -1,0 +1,283 @@
+import { Subscription } from '@effect/ui'
+import { Story } from '@effect/ui/testing'
+import { describe, expect, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import type { DeviceDetail } from '../../domain/device-detail.ts'
+import { asDeviceId } from '../../domain/device-values.ts'
+import { ReadDeviceDetail, RunAction, SendLiveInput, CaptureScreenshot, PowerOffDevice, DeviceWorkspace } from './device-workspace.ts'
+import { DeviceWorkspaceMessage } from './device-workspace-message.ts'
+import type { DeviceWorkspaceProps } from './device-workspace-types.ts'
+
+const deviceId = asDeviceId('fake-ios-phone')
+const props: DeviceWorkspaceProps = {
+  threadId: 'thread-1',
+  deviceId,
+  platform: 'ios',
+  deviceName: 'Fake iPhone 17',
+}
+
+const detailOf = (overrides: Partial<DeviceDetail> = {}): DeviceDetail => ({
+  deviceId,
+  platform: 'ios',
+  foregroundApp: 'com.fake.app',
+  appearance: 'light',
+  textSize: 'default',
+  reduceMotion: false,
+  increaseContrast: false,
+  reduceTransparency: false,
+  showBorders: false,
+  voiceOver: false,
+  networkEnabled: null,
+  liquidGlass: 'clear',
+  colorFilter: 'none',
+  orientation: 'portrait',
+  location: null,
+  fold: { shape: null, stance: null, posture: null },
+  ...overrides,
+})
+
+const subscriptionKey = (name: string) => Subscription.keyOf(name, ['thread-1', deviceId])
+
+const started = (overrides: Partial<DeviceWorkspaceProps> = {}) =>
+  Effect.gen(function* () {
+    const story = yield* Story.make(DeviceWorkspace, { ...props, ...overrides })
+    story.expectExact(ReadDeviceDetail.make({ threadId: 'thread-1', deviceId }))
+    return story
+  })
+
+describe('DeviceWorkspace story', () => {
+  it.effect('keeps the confirmed setting until the answer, ignores a second action while pending, and keeps it on failure', () =>
+    Effect.gen(function* () {
+      const story = yield* started()
+      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      expect(story.model.detail?.appearance).toBe('light')
+
+      const dark = { _tag: 'setAppearance', value: 'dark' } as const
+      story.send(DeviceWorkspaceMessage.RequestedAction({ action: dark }))
+      story.expectExact(RunAction.make({ threadId: 'thread-1', deviceId, action: dark }))
+      expect(story.model.pendingAction).toBe('setAppearance')
+      expect(story.model.detail?.appearance).toBe('light')
+
+      story.send(DeviceWorkspaceMessage.RequestedAction({ action: { _tag: 'setTextSize', value: 'large' } }))
+      expect(story.model.pendingAction).toBe('setAppearance')
+      expect(story.model.detail?.textSize).toBe('default')
+
+      story.resolve(RunAction, DeviceWorkspaceMessage.FailedAction({ action: dark, message: 'The device refused.' }))
+      expect(story.model.pendingAction).toBeNull()
+      expect(story.model.actionError).toBe('The device refused.')
+      expect(story.model.detail?.appearance).toBe('light')
+
+      story.send(DeviceWorkspaceMessage.RequestedAction({ action: dark }))
+      story.resolve(RunAction, DeviceWorkspaceMessage.CompletedAction({ action: dark, detail: detailOf({ appearance: 'dark' }) }))
+      expect(story.model.pendingAction).toBeNull()
+      expect(story.model.actionError).toBeNull()
+      expect(story.model.detail?.appearance).toBe('dark')
+    }),
+  )
+
+  it.effect('clears submit fields only on success, fills presets and resolves the permission app from the foreground', () =>
+    Effect.gen(function* () {
+      const story = yield* started()
+      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      story.send(DeviceWorkspaceMessage.ForegroundRead({ appId: 'com.fake.foreground' }))
+      expect(story.model.foregroundApp).toBe('com.fake.foreground')
+
+      story.send(DeviceWorkspaceMessage.UpdatedOpenUrl({ value: ' https://example.test ' }))
+      story.send(DeviceWorkspaceMessage.SubmittedOpenUrl())
+      story.expectExact(RunAction.make({ threadId: 'thread-1', deviceId, action: { _tag: 'openUrl', url: 'https://example.test' } }))
+      story.resolve(RunAction, DeviceWorkspaceMessage.FailedAction({ action: { _tag: 'openUrl', url: 'https://example.test' }, message: 'No browser.' }))
+      expect(story.model.openUrl).toBe(' https://example.test ')
+
+      story.send(DeviceWorkspaceMessage.SubmittedOpenUrl())
+      story.resolve(RunAction, DeviceWorkspaceMessage.CompletedAction({ action: { _tag: 'openUrl', url: 'https://example.test' }, detail: detailOf() }))
+      expect(story.model.openUrl).toBe('')
+
+      story.send(DeviceWorkspaceMessage.PickedLocationPreset({ presetId: 'tokyo' }))
+      expect(story.model.latitude).toBe('35.6762')
+      expect(story.model.longitude).toBe('139.6503')
+      story.expectExact(RunAction.make({ threadId: 'thread-1', deviceId, action: { _tag: 'setLocation', latitude: 35.6762, longitude: 139.6503 } }))
+      story.resolve(
+        RunAction,
+        DeviceWorkspaceMessage.CompletedAction({
+          action: { _tag: 'setLocation', latitude: 35.6762, longitude: 139.6503 },
+          detail: detailOf({ location: { latitude: 35.6762, longitude: 139.6503 } }),
+        }),
+      )
+      story.send(DeviceWorkspaceMessage.UpdatedLatitude({ value: '91' }))
+      story.send(DeviceWorkspaceMessage.SubmittedLocation())
+      expect(story.current.pending).toEqual([])
+
+      story.send(DeviceWorkspaceMessage.UpdatedPermissionAppId({ value: '' }))
+      story.send(DeviceWorkspaceMessage.SubmittedPermission({ decision: 'reset' }))
+      story.expectExact(
+        RunAction.make({
+          threadId: 'thread-1',
+          deviceId,
+          action: { _tag: 'setPermission', appId: 'com.fake.foreground', permission: 'camera', decision: 'reset' },
+        }),
+      )
+      story.resolve(
+        RunAction,
+        DeviceWorkspaceMessage.CompletedAction({
+          action: { _tag: 'setPermission', appId: 'com.fake.foreground', permission: 'camera', decision: 'reset' },
+          detail: detailOf(),
+        }),
+      )
+
+      story.send(DeviceWorkspaceMessage.UpdatedPushText({ value: 'Hello there' }))
+      story.send(DeviceWorkspaceMessage.SubmittedPush())
+      story.expectExact(
+        RunAction.make({
+          threadId: 'thread-1',
+          deviceId,
+          action: { _tag: 'sendPush', appId: 'com.fake.foreground', payload: 'Hello there' },
+        }),
+      )
+      story.resolve(
+        RunAction,
+        DeviceWorkspaceMessage.CompletedAction({
+          action: { _tag: 'sendPush', appId: 'com.fake.foreground', payload: 'Hello there' },
+          detail: detailOf(),
+        }),
+      )
+      expect(story.model.pushText).toBe('')
+    }),
+  )
+
+  it.effect('runs overlay and iOS event-log subscriptions only while they are on and visible', () =>
+    Effect.gen(function* () {
+      const story = yield* started()
+      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      expect(story.subscriptions).toEqual([subscriptionKey('foreground')])
+
+      story.send(DeviceWorkspaceMessage.ToggledOverlay())
+      expect(story.model.overlayOn).toBe(true)
+      expect(story.subscriptions).toContain(subscriptionKey('accessibility-overlay'))
+      story.subscription(
+        subscriptionKey('accessibility-overlay'),
+        DeviceWorkspaceMessage.AccessibilityRead({
+          snapshot: {
+            screen: { width: 300, height: 650 },
+            elements: [{ id: 'b', label: 'Fake button', role: 'button', value: null, enabled: true, frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 } }],
+          },
+        }),
+      )
+      expect(story.model.accessibility?.elements).toHaveLength(1)
+      expect(story.model.overlayReading).toBe(false)
+
+      story.send(DeviceWorkspaceMessage.ToggledEventLog())
+      expect(story.subscriptions).toContain(subscriptionKey('event-log'))
+      story.subscription(subscriptionKey('event-log'), DeviceWorkspaceMessage.EventLogRead({ log: { entries: [{ at: 1000, summary: 'Launched' }] } }))
+      expect(story.model.eventLogEntries).toEqual([{ at: 1000, summary: 'Launched' }])
+      expect(story.model.eventLogLoading).toBe(false)
+
+      story.send(DeviceWorkspaceMessage.ToggledOverlay())
+      story.send(DeviceWorkspaceMessage.ToggledEventLog())
+      expect(story.model.accessibility).toBeNull()
+      expect(story.subscriptions).toEqual([subscriptionKey('foreground')])
+    }),
+  )
+
+  it.effect('queues fallback live input one batch at a time, or hands each event to the callback after the fact prop', () =>
+    Effect.gen(function* () {
+      const story = yield* started({ viewerId: 'viewer-1' })
+      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      story.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'button', button: 'home' } }))
+      story.expectExact(SendLiveInput.make({ viewerId: 'viewer-1', batchSeq: 1, events: [{ _tag: 'button', button: 'home' }] }))
+      expect(story.model.inputSending).toBe(true)
+      story.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'button', button: 'back' } }))
+      expect(story.current.pending).toHaveLength(1)
+      story.resolve(SendLiveInput, DeviceWorkspaceMessage.InputCompleted({ batchSeq: 1 }))
+      story.expectExact(SendLiveInput.make({ viewerId: 'viewer-1', batchSeq: 2, events: [{ _tag: 'button', button: 'back' }] }))
+      story.resolve(SendLiveInput, DeviceWorkspaceMessage.InputFailed({ message: 'Input refused.' }))
+      expect(story.model.inputSending).toBe(false)
+      expect(story.model.workspaceError).toBe('Input refused.')
+
+      const sent: Array<unknown> = []
+      const withCallback = yield* started({
+        onSendInput: event => {
+          sent.push(event)
+        },
+      })
+      withCallback.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      withCallback.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'rotate' } }))
+      expect(sent).toEqual([{ _tag: 'rotate' }])
+      expect(withCallback.current.pending).toEqual([])
+    }),
+  )
+
+  it.effect('captures a screenshot, powers off, calls close and float callbacks, and remembers fold errors', () =>
+    Effect.gen(function* () {
+      let closed = 0
+      let floated = 0
+      const story = yield* started({
+        onClosePanel: () => {
+          closed += 1
+        },
+        onFloat: () => {
+          floated += 1
+        },
+      })
+      story.resolve(
+        ReadDeviceDetail,
+        DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf({ fold: { shape: 'open', stance: 'laptop', posture: null } }) }),
+      )
+
+      story.send(DeviceWorkspaceMessage.RequestedScreenshot())
+      story.expectExact(CaptureScreenshot.make({ threadId: 'thread-1', deviceId, deviceName: 'Fake iPhone 17' }))
+      expect(story.model.screenshotPending).toBe(true)
+      story.resolve(CaptureScreenshot, DeviceWorkspaceMessage.CapturedScreenshot({ bytes: new Uint8Array([1, 2]), fileName: 'shot.png' }))
+      expect(story.model.screenshotPending).toBe(false)
+      expect(story.model.screenshot?.fileName).toBe('shot.png')
+
+      story.send(DeviceWorkspaceMessage.ToggledMenu({ menu: 'more' }))
+      expect(story.model.openMenu).toBe('more')
+      story.send(DeviceWorkspaceMessage.ClickedFloat())
+      expect(floated).toBe(1)
+      expect(story.model.openMenu).toBe('none')
+
+      story.send(DeviceWorkspaceMessage.RequestedPowerOff())
+      story.expectExact(PowerOffDevice.make({ threadId: 'thread-1', deviceId }))
+      expect(story.model.powerOffPending).toBe(true)
+      story.resolve(PowerOffDevice, DeviceWorkspaceMessage.PoweredOff())
+      expect(closed).toBe(1)
+      expect(story.model.powerOffPending).toBe(false)
+
+      const fold = { _tag: 'setDuoFoldShape', shape: 'closed' } as const
+      story.send(DeviceWorkspaceMessage.RequestedAction({ action: fold }))
+      story.resolve(RunAction, DeviceWorkspaceMessage.FailedAction({ action: fold, message: 'The hinge refused.' }))
+      expect(story.model.foldError).toBe('The hinge refused.')
+      expect(story.model.actionError).toBe('The hinge refused.')
+      expect(story.model.detail?.fold.shape).toBe('open')
+    }),
+  )
+
+  it.effect('uses U1 input control when given, and keeps live input off when control is null', () =>
+    Effect.gen(function* () {
+      const buttons: Array<string> = []
+      let rotations = 0
+      const control = {
+        sendTouch: () => {},
+        sendButton: (button: 'home' | 'back' | 'recents' | 'power') => {
+          buttons.push(button)
+        },
+        rotate: () => {
+          rotations += 1
+        },
+        reconnect: () => {},
+      }
+      const story = yield* started({ control })
+      story.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      story.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'button', button: 'home' } }))
+      story.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'rotate' } }))
+      expect(buttons).toEqual(['home'])
+      expect(rotations).toBe(1)
+      expect(story.current.pending).toEqual([])
+
+      const off = yield* started({ control: null })
+      off.resolve(ReadDeviceDetail, DeviceWorkspaceMessage.CompletedReadDetail({ detail: detailOf() }))
+      off.send(DeviceWorkspaceMessage.RequestedInput({ event: { _tag: 'button', button: 'home' } }))
+      expect(off.current.pending).toEqual([])
+    }),
+  )
+})
