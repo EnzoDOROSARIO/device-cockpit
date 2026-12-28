@@ -1,6 +1,6 @@
 import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
 import { Locator } from '@effect/ui/testing'
-import { describe, it } from '@effect/vitest'
+import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { IslandEvents } from '@notrecode/web-plugin'
 import { DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
@@ -275,10 +275,39 @@ describe('DevicePanel scene', () => {
       s.subscription('device-panel-state', DevicePanelMessage.StateStreamFailed({ message: 'The connection dropped.' }))
       s.expect(HtmlLocator.role('alert')).toHaveText(/The connection dropped\./)
       s.expect(HtmlLocator.role('button', { name: 'Retry' })).toExist()
-      s.click(HtmlLocator.role('button', { name: 'Retry' })).expectExact(RefreshDeviceState.make())
-      s.resolve(RefreshDeviceState, DevicePanelMessage.Refreshed({ state: readyState() }))
+      s.click(HtmlLocator.role('button', { name: 'Retry' }))
+      expect(s.subscriptions).toEqual(['device-panel-state-1'])
+      s.expect(HtmlLocator.role('alert')).toBeAbsent()
+      s.expect(Locator.attr('data-device-loading')).toHaveText(/Finding devices…/)
+      const idle = readyState({ revision: 1, service: { state: 'idle', detail: null }, devices: [] })
+      s.subscription('device-panel-state-1', DevicePanelMessage.StateReceived({ state: idle })).expectExact(RefreshDeviceState.make())
+      s.resolve(RefreshDeviceState, DevicePanelMessage.Refreshed({ state: readyState({ revision: 2 }) }))
       s.expect(HtmlLocator.role('alert')).toBeAbsent()
       s.expect(Locator.attr('data-device-list')).toExist()
+    }),
+  )
+
+  it.effect('recovers to setup with no alert when Retry follows a stream failure with devices off', () =>
+    Effect.gen(function* () {
+      const s = yield* scene()
+      s.subscription('device-panel-state', DevicePanelMessage.StateStreamFailed({ message: 'Devices are off.' }))
+      s.expect(HtmlLocator.role('alert')).toHaveText(/Devices are off\./)
+      s.click(HtmlLocator.role('button', { name: 'Retry' }))
+      expect(s.pending).toHaveLength(0)
+      s.expect(HtmlLocator.role('alert')).toBeAbsent()
+      const disabled = readyState({
+        revision: 0,
+        service: { state: 'disabled', detail: null },
+        devices: [],
+        platforms: {
+          ios: { available: false, reason: 'Devices are off.', listIncomplete: false },
+          android: { available: false, reason: 'Devices are off.', listIncomplete: false },
+        },
+      })
+      s.subscription('device-panel-state-1', DevicePanelMessage.StateReceived({ state: disabled }))
+      expect(s.pending).toHaveLength(0)
+      s.expect(HtmlLocator.role('alert')).toBeAbsent()
+      s.expect(Locator.attr('data-device-setup-slot')).toExist()
     }),
   )
 

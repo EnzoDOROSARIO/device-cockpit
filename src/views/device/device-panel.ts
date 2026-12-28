@@ -320,7 +320,7 @@ export const DevicePanelNoDeps = DevicePanelDef.make({
         .run(...commands)
     },
     StateStreamFailed: ($, { message }) => $.evolve({ connectionError: message, refreshing: false }),
-    ClickedRetryLoad: $ => $.evolve({ connectionError: null, refreshing: true, watchEpoch: $.model.watchEpoch + 1 }).run(RefreshDeviceState.make()),
+    ClickedRetryLoad: $ => $.evolve({ state: null, connectionError: null, refreshing: false, watchEpoch: $.model.watchEpoch + 1 }),
     ClickedRefresh: $ => ($.model.refreshing ? $.evolve({}) : $.evolve({ refreshing: true }).run(RefreshDeviceState.make())),
     Refreshed: ($, { state }) => {
       const current: DevicePanelModel = { ...$.model, refreshing: false, connectionError: null }

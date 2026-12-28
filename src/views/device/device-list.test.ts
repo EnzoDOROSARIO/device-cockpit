@@ -13,7 +13,6 @@ import {
   incompleteWarning,
   isStoppable,
   runningNonPhysical,
-  startingForTarget,
   stoppingKey,
   targetSnapshot,
   targetStopped,
@@ -85,8 +84,8 @@ describe('device list rules', () => {
     expect(bootingBannerText(state, 'thread-1')).toBe('Starting Pixel AVD, Zeta iPhone… This can take a minute.')
     expect(bootingBannerText(state, 'thread-2')).toBe('Starting Alpha iPhone… This can take a minute.')
     expect(bootingBannerText(state, 'thread-3')).toBeNull()
-    expect(startingForTarget(state, 'thread-1', { platform: 'android', deviceId: androidAvd.id })?.name).toBe('Pixel AVD')
-    expect(startingForTarget(state, 'thread-2', { platform: 'android', deviceId: androidAvd.id })).toBeUndefined()
+    expect(targetSnapshot(state, 'thread-1', { platform: 'android', deviceId: androidAvd.id }).starting?.name).toBe('Pixel AVD')
+    expect(targetSnapshot(state, 'thread-2', { platform: 'android', deviceId: androidAvd.id }).starting).toBeUndefined()
   })
 
   it('tells incomplete discovery, unavailable platforms and the Android empty hint', () => {

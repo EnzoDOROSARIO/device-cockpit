@@ -3,18 +3,22 @@ import { Html } from '@effect/ui/html'
 import { IslandEvents, IslandParams } from '@notrecode/web-plugin'
 import type { IslandModule } from '@notrecode/web-plugin'
 import { KernelClient } from '@notrecode/web-plugin/client'
-import { Effect, Schema, Stream } from 'effect'
+import { Duration, Effect, Schema, Stream } from 'effect'
 import { buildDevicePanelParams, DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
 import { deviceCockpitPluginId } from '../../domain/device-cockpit-identity.ts'
 import type { DeviceSession } from '../../domain/device-state.ts'
 import { DeviceCockpitState as DeviceCockpitStateSchema, DeviceSession as DeviceSessionSchema } from '../../domain/device-state.ts'
 import { readDeviceSettings, deviceStateChanges } from '../queries/device-cockpit.ts'
 
+export const LISTENER_RECONNECT_DELAY_MS = 3000
+
 export const DeviceListenerMessage = UiSchema.TaggedEnum({
   Configured: { threadId: Schema.String },
   ReceivedState: { state: DeviceCockpitStateSchema },
   ListenerSettingsRead: { sessions: Schema.Array(DeviceSessionSchema), autoShowFloating: Schema.Boolean },
   ListenerSettingsFailed: {},
+  StateStreamFailed: {},
+  ReconnectWatch: {},
 })
 export type DeviceListenerMessage = typeof DeviceListenerMessage.Type
 
@@ -22,6 +26,8 @@ export const DeviceListenerModel = Schema.Struct({
   threadId: Schema.String,
   baseline: Schema.Boolean,
   knownSessions: Schema.Array(Schema.String),
+  watchEpoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  reconnecting: Schema.Boolean,
 })
 export type DeviceListenerModel = typeof DeviceListenerModel.Type
 
@@ -59,6 +65,15 @@ export class ReadListenerSettings extends Command.Service<ReadListenerSettings>(
   )
 }
 
+export class WaitBeforeReconnect extends Command.Service<WaitBeforeReconnect>()(`${deviceCockpitPluginId}/WaitBeforeReconnect`, {
+  args: {},
+  success: DeviceListenerMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.succeed(() => Effect.sleep(Duration.millis(LISTENER_RECONNECT_DELAY_MS)).pipe(Effect.as(DeviceListenerMessage.ReconnectWatch()))),
+  )
+}
+
 const DeviceListenerDef = Html.component({
   name: 'DevicePanelListener',
   model: DeviceListenerModel,
@@ -67,17 +82,18 @@ const DeviceListenerDef = Html.component({
 })
 
 export const DeviceListenerNoDeps = DeviceListenerDef.make({
-  init: $ => $.set({ threadId: '', baseline: false, knownSessions: [] }).run(ConfigureListener.make()),
+  init: $ => $.set({ threadId: '', baseline: false, knownSessions: [], watchEpoch: 0, reconnecting: false }).run(ConfigureListener.make()),
   subscriptions: ({ model }) => {
     if (model.threadId === '') {
       return []
     }
+    const name = model.watchEpoch === 0 ? 'device-listener-state' : `device-listener-state-${model.watchEpoch}`
     return [
       Subscription.make(
-        'device-listener-state',
+        name,
         deviceStateChanges.pipe(
           Stream.map(state => DeviceListenerMessage.ReceivedState({ state })),
-          Stream.catch(() => Stream.empty),
+          Stream.catch(() => Stream.make(DeviceListenerMessage.StateStreamFailed())),
         ),
       ),
     ]
@@ -114,10 +130,14 @@ export const DeviceListenerNoDeps = DeviceListenerDef.make({
       return $.evolve({}).emit(...events)
     },
     ListenerSettingsFailed: $ => $.evolve({}),
+    StateStreamFailed: $ => ($.model.reconnecting ? $.evolve({}) : $.evolve({ reconnecting: true }).run(WaitBeforeReconnect.make())),
+    ReconnectWatch: $ => $.evolve({ watchEpoch: $.model.watchEpoch + 1, reconnecting: false }),
   },
   view: h => h.span.attr('hidden', '').attr('data-device-listener', ''),
 })
 
-export const DeviceListener = DeviceListenerNoDeps.pipe(Component.provide([ConfigureListener.layer, ReadListenerSettings.layer], { local: true }))
+export const DeviceListener = DeviceListenerNoDeps.pipe(
+  Component.provide([ConfigureListener.layer, ReadListenerSettings.layer, WaitBeforeReconnect.layer], { local: true }),
+)
 
 export default { component: DeviceListener, events: IslandEvents } satisfies IslandModule

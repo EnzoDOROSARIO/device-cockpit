@@ -1,4 +1,6 @@
 import { explainError } from '@notrecode/web-plugin/errors'
+import { Option, Schema } from 'effect'
+import { DeviceCockpitOperationError } from '../../domain/device-errors.ts'
 import type { DeviceCockpitState, DeviceSession, StartingDevice } from '../../domain/device-state.ts'
 import type { Device, DeviceId, DevicePlatform } from '../../domain/device-values.ts'
 import { platformLabel } from '../../domain/device-values.ts'
@@ -79,16 +81,10 @@ export const sessionForTarget = (state: DeviceCockpitState, threadId: string, ta
 export const targetSnapshot = (state: DeviceCockpitState, threadId: string, target: DeviceTarget, resolvedId?: DeviceId | null): TargetSnapshot => {
   const session = sessionForTarget(state, threadId, target)
   const ids = [session?.deviceId, target.deviceId, session?.openedAs, resolvedId ?? undefined].filter((value): value is DeviceId => value !== undefined)
-  const device =
-    ids.flatMap(id => state.devices.filter(candidate => candidate.platform === target.platform && candidate.id === id))[0] ??
-    state.devices.find(candidate => candidate.platform === target.platform && candidate.id === target.deviceId) ??
-    state.devices.find(candidate => candidate.platform === target.platform && session !== undefined && candidate.id === session.deviceId)
+  const device = ids.flatMap(id => state.devices.filter(candidate => candidate.platform === target.platform && candidate.id === id))[0]
   const starting = state.starting.find(entry => entry.threadId === threadId && entry.platform === target.platform && entry.deviceId === target.deviceId)
   return { session, device, starting }
 }
-
-export const startingForTarget = (state: DeviceCockpitState, threadId: string, target: DeviceTarget): StartingDevice | undefined =>
-  state.starting.find(entry => entry.threadId === threadId && entry.platform === target.platform && entry.deviceId === target.deviceId)
 
 export const targetStopped = (input: { readonly wasBooted: boolean; readonly hadSession: boolean; readonly nextDevice: Device | undefined }): boolean =>
   input.nextDevice !== undefined && !input.nextDevice.booted && (input.wasBooted || input.hadSession)
@@ -140,34 +136,16 @@ export const androidEmptyHint = (state: DeviceCockpitState): string | null =>
     ? "No Android virtual devices found. Create one in Android Studio's Device Manager, then refresh."
     : null
 
-const deviceErrorTags = new Set([
-  'DeviceCockpitPersonOnly',
-  'DevicesOff',
-  'AgentAccessOff',
-  'DeviceNotOpen',
-  'DeviceChoiceNeeded',
-  'DeviceNotFound',
-  'DevicePlatformUnavailable',
-  'DeviceBootFailed',
-  'DeviceActionUnavailable',
-  'DeviceOperationFailed',
-  'LiveTicketRefused',
-  'LiveInputRefused',
-  'DeviceToolInstallFailed',
-  'LiveFrameTooLarge',
-  'LiveFrameMalformed',
-])
+const decodeDeviceCockpitError = Schema.decodeUnknownOption(DeviceCockpitOperationError)
 
 export const failureMessage = (error: unknown, fallback: string): string => {
-  if (typeof error === 'object' && error !== null) {
-    const record = error as { readonly _tag?: unknown; readonly message?: unknown }
-    if (typeof record._tag === 'string') {
-      if (deviceErrorTags.has(record._tag) && typeof record.message === 'string' && record.message.trim() !== '') {
-        return record.message
-      }
-      const text = explainError(error).text
-      return text.trim() === '' ? fallback : text
-    }
+  const deviceError = decodeDeviceCockpitError(error)
+  if (Option.isSome(deviceError)) {
+    return deviceError.value.message.trim() === '' ? fallback : deviceError.value.message
+  }
+  if (typeof error === 'object' && error !== null && '_tag' in error && typeof error._tag === 'string') {
+    const text = explainError(error).text
+    return text.trim() === '' ? fallback : text
   }
   return fallback
 }

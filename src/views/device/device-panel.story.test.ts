@@ -73,18 +73,42 @@ describe('DevicePanel story', () => {
     }),
   )
 
-  it.effect('stops following a failed state stream and retries with a new stream and a refresh', () =>
+  it.effect('stops following a failed state stream and retries with a fresh watch only', () =>
     Effect.gen(function* () {
       const s = yield* mounted()
       s.subscription('device-panel-state', DevicePanelMessage.StateStreamFailed({ message: 'The connection dropped.' }))
       expect(s.model.connectionError).toBe('The connection dropped.')
       expect(s.subscriptions).toEqual([])
 
-      s.send(DevicePanelMessage.ClickedRetryLoad()).expectExact(RefreshDeviceState.make())
-      expect(s.model).toMatchObject({ connectionError: null, refreshing: true, watchEpoch: 1 })
+      s.send(DevicePanelMessage.ClickedRetryLoad())
+      expect(s.model).toMatchObject({ state: null, connectionError: null, refreshing: false, watchEpoch: 1 })
+      expect(s.pending).toHaveLength(0)
       expect(s.subscriptions).toEqual(['device-panel-state-1'])
+
+      const idle = readyState({ revision: 1, service: { state: 'idle', detail: null }, devices: [] })
+      s.subscription('device-panel-state-1', pushed('device-panel-state-1', idle)).expectExact(RefreshDeviceState.make())
+      expect(s.model).toMatchObject({ refreshing: true, state: { revision: 1 } })
       s.resolve(RefreshDeviceState, DevicePanelMessage.Refreshed({ state: readyState({ revision: 4 }) }))
-      expect(s.model).toMatchObject({ connectionError: null, refreshing: false, state: { revision: 4 } })
+      expect(s.model).toMatchObject({ connectionError: null, refreshing: false, state: { revision: 4, service: { state: 'ready' } } })
+    }),
+  )
+
+  it.effect('recovers from a failed idle refresh when Retry receives the same revision again', () =>
+    Effect.gen(function* () {
+      const s = yield* mounted()
+      const idle = readyState({ revision: 1, service: { state: 'idle', detail: null }, devices: [] })
+      s.subscription('device-panel-state', pushed('device-panel-state', idle)).expectExact(RefreshDeviceState.make())
+      s.resolve(RefreshDeviceState, DevicePanelMessage.FailedRefresh({ message: 'Devices are off.' }))
+      expect(s.model).toMatchObject({ connectionError: 'Devices are off.', refreshing: false, state: { revision: 1, service: { state: 'idle' } } })
+
+      s.send(DevicePanelMessage.ClickedRetryLoad())
+      expect(s.model).toMatchObject({ state: null, connectionError: null, refreshing: false, watchEpoch: 1 })
+      expect(s.pending).toHaveLength(0)
+      expect(s.subscriptions).toEqual(['device-panel-state-1'])
+      s.subscription('device-panel-state-1', pushed('device-panel-state-1', idle)).expectExact(RefreshDeviceState.make())
+      expect(s.model.refreshing).toBe(true)
+      s.resolve(RefreshDeviceState, DevicePanelMessage.Refreshed({ state: readyState({ revision: 2 }) }))
+      expect(s.model).toMatchObject({ connectionError: null, refreshing: false, state: { revision: 2, service: { state: 'ready' } } })
     }),
   )
 

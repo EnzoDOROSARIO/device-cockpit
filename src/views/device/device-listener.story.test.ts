@@ -5,7 +5,7 @@ import { Effect } from 'effect'
 import { IslandEvents } from '@notrecode/web-plugin'
 import { DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'
 import { iosPhone, iosTablet, readyState, sessionOf, targetParams } from '../testing/device-fixtures.ts'
-import { ConfigureListener, DeviceListener, DeviceListenerMessage, ReadListenerSettings } from './device-listener.ts'
+import { ConfigureListener, DeviceListener, DeviceListenerMessage, ReadListenerSettings, WaitBeforeReconnect } from './device-listener.ts'
 
 const agentSession = (deviceId: ReturnType<typeof sessionOf>['deviceId'], openedAs?: ReturnType<typeof sessionOf>['deviceId']) =>
   sessionOf({
@@ -94,6 +94,46 @@ describe('DevicePanelListener story', () => {
       ).expectExact(ReadListenerSettings.make({ sessions: [third] }))
       s.resolve(ReadListenerSettings.make({ sessions: [third] }), DeviceListenerMessage.ListenerSettingsFailed())
       expect(s.current.emitted).toEqual([])
+    }),
+  )
+
+  it.effect('waits and resubscribes after a failed watch, keeping its baseline and seeing devices opened during the gap', () =>
+    Effect.gen(function* () {
+      const s = yield* mounted()
+      const existing = agentSession(iosPhone)
+      s.subscription('device-listener-state', DeviceListenerMessage.ReceivedState({ state: readyState({ sessions: [existing] }) }))
+      expect(s.model).toMatchObject({
+        baseline: true,
+        knownSessions: ['ios:fake-ios-phone:'],
+        watchEpoch: 0,
+        reconnecting: false,
+      })
+
+      s.subscription('device-listener-state', DeviceListenerMessage.StateStreamFailed()).expectExact(WaitBeforeReconnect.make())
+      expect(s.model).toMatchObject({
+        reconnecting: true,
+        baseline: true,
+        knownSessions: ['ios:fake-ios-phone:'],
+        watchEpoch: 0,
+      })
+      s.resolve(WaitBeforeReconnect, DeviceListenerMessage.ReconnectWatch())
+      expect(s.model).toMatchObject({
+        reconnecting: false,
+        baseline: true,
+        knownSessions: ['ios:fake-ios-phone:'],
+        watchEpoch: 1,
+      })
+      expect(s.subscriptions).toEqual(['device-listener-state-1'])
+
+      const openedDuringGap = agentSession(iosTablet)
+      s.subscription(
+        'device-listener-state-1',
+        DeviceListenerMessage.ReceivedState({ state: readyState({ revision: 2, sessions: [existing, openedDuringGap] }) }),
+      ).expectExact(ReadListenerSettings.make({ sessions: [openedDuringGap] }))
+      s.resolve(
+        ReadListenerSettings.make({ sessions: [openedDuringGap] }),
+        DeviceListenerMessage.ListenerSettingsRead({ sessions: [openedDuringGap], autoShowFloating: false }),
+      ).emitted(panelOpen('thread-1', 'ios', iosTablet))
     }),
   )
 

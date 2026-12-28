@@ -4,7 +4,7 @@
     {
       "id": "device-panel",
       "title": "The Device panel, its device list and its listener",
-      "summary": "One Device panel per thread and device: devices grouped and ordered as the reference, start, open, stop and stop all with pending states, refresh, setup, loading, empty, incomplete, unavailable and error states, close on device stop, fallback on session end, and a hidden listener that opens panels for agent sessions in the background.",
+      "summary": "One Device panel per thread and device: devices grouped iOS then Android, running first then by name, start, open, stop and stop all with pending states, refresh, setup, loading, empty, incomplete, unavailable and error states, close on device stop, fallback on session end, and a hidden listener that opens panels for agent sessions in the background.",
       "surfaces": ["web"],
       "operations": ["deviceCockpit.state.watch", "deviceCockpit.state.refresh", "deviceCockpit.open", "deviceCockpit.shutdown", "deviceCockpit.settings.read"],
       "proof": [
@@ -52,6 +52,21 @@
           "kind": "story",
           "file": "src/views/device/device-listener.story.test.ts",
           "test": "takes the first state as a baseline and opens background panels for new agent sessions only when floating previews are off"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/device-listener.story.test.ts",
+          "test": "waits and resubscribes after a failed watch, keeping its baseline and seeing devices opened during the gap"
+        },
+        {
+          "kind": "story",
+          "file": "src/views/device/device-panel.story.test.ts",
+          "test": "recovers from a failed idle refresh when Retry receives the same revision again"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-panel.scene.test.ts",
+          "test": "recovers to setup with no alert when Retry follows a stream failure with devices off"
         }
       ]
     },

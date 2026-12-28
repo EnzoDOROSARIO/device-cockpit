@@ -55,6 +55,12 @@ const styles = {
     color: 'fg',
     fontSize: 'base',
   }),
+  headerInset: css.class({
+    flex: 'none',
+    paddingInline: 2.5,
+    backgroundColor: 'bg',
+    '[data-wb-dock] &': { backgroundColor: 'bg-sidebar' },
+  }),
   body: css.class({
     flex: 1,
     minHeight: 0,
@@ -188,7 +194,8 @@ const styles = {
     alignItems: 'center',
     justifyContent: 'center',
     gap: 1.5,
-    padding: 3,
+    paddingBlock: 3,
+    paddingInline: 2.5,
     textAlign: 'center',
   }),
   loadingTile: css.class({
@@ -498,7 +505,10 @@ const ListBody = (h: Html.H<DevicePanelMessage>, view: DevicePanelViewState, sta
 }
 
 export const DevicePanelView = (h: Html.H<DevicePanelMessage>, view: DevicePanelViewState) => {
-  const header = PanelParts.header(h, { title: devicePanelTitle(view.target, view.deviceName) })
+  const header = h.div
+    .attr('data-device-header', '')
+    .class(styles.headerInset)
+    .children(PanelParts.header(h, { title: devicePanelTitle(view.target, view.deviceName) }))
   if (!view.restored) {
     return h.main
       .attr('data-device-cockpit', 'device')
