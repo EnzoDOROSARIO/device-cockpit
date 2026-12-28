@@ -12,7 +12,7 @@ import {
 } from '../../domain/device-live-copy.ts'
 import { css } from '../design/css.ts'
 import { browserScheduler, createBrowserDecoderFactory, createLiveScreenRpc, makeDomSurface } from './live-screen-browser.ts'
-import type { LivePictureSource, LiveScreenInputControl } from './live-screen-runtime.ts'
+import type { LivePictureSource, LiveScreenInputControl, LiveScreenRuntime } from './live-screen-runtime.ts'
 import { createLiveScreenRuntime } from './live-screen-runtime.ts'
 import type { LiveScreenState } from './live-screen-state.ts'
 export type { LivePictureSource, LiveScreenInputControl } from './live-screen-runtime.ts'
@@ -20,6 +20,18 @@ export type { LiveScreenState } from './live-screen-state.ts'
 import { initialLiveScreenState, LiveScreenState as LiveScreenStateSchema } from './live-screen-state.ts'
 
 const styles = {
+  smartphoneLarge: css.class({
+    display: 'inline-flex',
+    flex: 'none',
+    width: '24px',
+    height: '24px',
+    backgroundColor: 'currentColor',
+    maskRepeat: 'no-repeat',
+    maskPosition: 'center',
+    maskSize: 'contain',
+    maskImage:
+      "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='14' height='20' x='5' y='2' rx='2'/%3E%3Cpath d='M12 18h.01'/%3E%3C/svg%3E\")",
+  }),
   host: css.class({
     position: 'relative',
     boxSizing: 'border-box',
@@ -62,26 +74,41 @@ const styles = {
     alignItems: 'center',
     justifyContent: 'center',
     gap: 1.5,
-    padding: 2,
+    paddingBlock: 3,
+    paddingInline: 2.5,
     textAlign: 'center',
     backgroundColor: 'bg',
   }),
-  loadingName: css.class({ margin: 0, color: 'fg', fontSize: 'md', fontWeight: 'semibold' }),
-  loadingDescription: css.class({ margin: 0, color: 'fg-muted', fontSize: 'sm' }),
-  loadingText: css.class({ margin: 0, color: 'fg-muted', fontSize: 'sm' }),
+  loadingTile: css.class({
+    width: '48px',
+    height: '48px',
+    borderRadius: 'xl',
+    backgroundColor: 'bg-muted',
+    color: 'fg-muted',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+  }),
+  loadingName: css.class({ margin: 0, color: 'fg', fontSize: 'base', fontWeight: 'medium' }),
+  loadingDescription: css.class({ margin: 0, color: 'fg-muted', fontSize: '2xs' }),
+  loadingMessage: css.class({ display: 'flex', alignItems: 'center', gap: 1, margin: 0, color: 'fg-muted', fontSize: 'base' }),
   spinner: css.class({
-    width: '16px',
-    height: '16px',
+    display: 'inline-block',
+    flex: 'none',
+    width: '12px',
+    height: '12px',
+    borderRadius: 'full',
     borderWidth: '2px',
     borderStyle: 'solid',
-    borderColor: 'border',
+    borderColor: 'border-strong',
     borderTopColor: 'accent',
-    borderRadius: 'round',
+    animation: 'spin 0.8s linear infinite',
+    '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
   }),
-  progress: css.class({ display: 'flex', gap: 0.5, width: '48px' }),
-  progressSegment: css.class({ height: '4px', flex: '1 1 0%', borderRadius: 'full', backgroundColor: 'border' }),
+  progress: css.class({ display: 'flex', gap: 0.5, width: '96px', height: '4px' }),
+  progressSegment: css.class({ height: '4px', flex: '1 1 0%', borderRadius: 'full', backgroundColor: 'bg-muted' }),
   progressActive: css.class({ backgroundColor: 'accent' }),
-  errorText: css.class({ margin: 0, color: 'danger', fontSize: 'md' }),
+  errorText: css.class({ margin: 0, color: 'danger-ink', fontSize: 'base', maxWidth: '420px' }),
   reconnectButton: css.class({
     display: 'inline-flex',
     alignItems: 'center',
@@ -131,8 +158,6 @@ const pointerOf = (event: PointerEvent) => ({
   clientY: event.clientY,
 })
 
-const newListenerController = (): AbortController => new AbortController()
-
 const nonNegativeInteger = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 const pictureSourceCallback = Schema.declare<((source: LivePictureSource | null) => void) | null | undefined>(
@@ -143,6 +168,120 @@ const inputControlCallback = Schema.declare<((control: LiveScreenInputControl | 
   (value): value is ((control: LiveScreenInputControl | null) => void) | null | undefined =>
     value === null || value === undefined || typeof value === 'function',
 )
+
+const attachLiveCanvasInput = (canvas: HTMLCanvasElement, runtime: LiveScreenRuntime): (() => void) => {
+  const listeners = new AbortController()
+  const signal = listeners.signal
+  const view = canvas.ownerDocument.defaultView
+  canvas.addEventListener(
+    'pointerdown',
+    event => {
+      if (event.isPrimary === false) {
+        return
+      }
+      if (
+        runtime.pointerDown({
+          pointerId: event.pointerId,
+          button: event.button,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          pointerType: event.pointerType,
+        })
+      ) {
+        event.preventDefault()
+      }
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'pointermove',
+    event => {
+      if (runtime.pointerMove(pointerOf(event))) {
+        event.preventDefault()
+      }
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'pointerup',
+    event => {
+      if (runtime.pointerUp(pointerOf(event))) {
+        event.preventDefault()
+      }
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'pointercancel',
+    event => {
+      runtime.pointerCancel({ pointerId: event.pointerId })
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'lostpointercapture',
+    event => {
+      runtime.lostPointerCapture({ pointerId: event.pointerId })
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'keydown',
+    event => {
+      if (event.target !== canvas) {
+        return
+      }
+      const decision = runtime.keyDown({
+        code: event.code,
+        key: event.key,
+        meta: event.metaKey,
+        ctrl: event.ctrlKey,
+        alt: event.altKey,
+        shift: event.shiftKey,
+        repeat: event.repeat,
+      })
+      event.stopPropagation()
+      if (decision.preventDefault) {
+        event.preventDefault()
+      }
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'keyup',
+    event => {
+      if (event.target !== canvas) {
+        return
+      }
+      const decision = runtime.keyUp({
+        code: event.code,
+        key: event.key,
+        meta: event.metaKey,
+        ctrl: event.ctrlKey,
+        alt: event.altKey,
+        shift: event.shiftKey,
+        repeat: event.repeat,
+      })
+      event.stopPropagation()
+      if (decision.preventDefault) {
+        event.preventDefault()
+      }
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'paste',
+    event => {
+      event.preventDefault()
+      event.stopPropagation()
+      runtime.paste(event.clipboardData?.getData('text/plain') ?? '')
+    },
+    { signal },
+  )
+  canvas.addEventListener('blur', () => runtime.blur(), { signal })
+  view?.addEventListener('blur', () => runtime.windowBlur(), { signal })
+  return () => listeners.abort()
+}
 
 export const LiveScreenPropsSchema = Schema.Struct({
   threadId: Schema.NonEmptyString,
@@ -193,117 +332,8 @@ export const LiveScreenMount = Mount.makeStream(
           onInputControl: initialArgs.onInputControl ?? null,
         })
 
-        const listeners = newListenerController()
-        const signal = listeners.signal
         const observers: Array<{ disconnect: () => void }> = []
-
-        canvas.addEventListener(
-          'pointerdown',
-          event => {
-            if (event.isPrimary === false) {
-              return
-            }
-            if (
-              runtime.pointerDown({
-                pointerId: event.pointerId,
-                button: event.button,
-                clientX: event.clientX,
-                clientY: event.clientY,
-                pointerType: event.pointerType,
-              })
-            ) {
-              event.preventDefault()
-            }
-          },
-          { signal },
-        )
-        canvas.addEventListener(
-          'pointermove',
-          event => {
-            if (runtime.pointerMove(pointerOf(event))) {
-              event.preventDefault()
-            }
-          },
-          { signal },
-        )
-        canvas.addEventListener(
-          'pointerup',
-          event => {
-            if (runtime.pointerUp(pointerOf(event))) {
-              event.preventDefault()
-            }
-          },
-          { signal },
-        )
-        canvas.addEventListener(
-          'pointercancel',
-          event => {
-            runtime.pointerCancel({ pointerId: event.pointerId })
-          },
-          { signal },
-        )
-        canvas.addEventListener(
-          'lostpointercapture',
-          event => {
-            runtime.lostPointerCapture({ pointerId: event.pointerId })
-          },
-          { signal },
-        )
-        canvas.addEventListener(
-          'keydown',
-          event => {
-            if (event.target !== canvas) {
-              return
-            }
-            const decision = runtime.keyDown({
-              code: event.code,
-              key: event.key,
-              meta: event.metaKey,
-              ctrl: event.ctrlKey,
-              alt: event.altKey,
-              shift: event.shiftKey,
-              repeat: event.repeat,
-            })
-            event.stopPropagation()
-            if (decision.preventDefault) {
-              event.preventDefault()
-            }
-          },
-          { signal },
-        )
-        canvas.addEventListener(
-          'keyup',
-          event => {
-            if (event.target !== canvas) {
-              return
-            }
-            const decision = runtime.keyUp({
-              code: event.code,
-              key: event.key,
-              meta: event.metaKey,
-              ctrl: event.ctrlKey,
-              alt: event.altKey,
-              shift: event.shiftKey,
-              repeat: event.repeat,
-            })
-            event.stopPropagation()
-            if (decision.preventDefault) {
-              event.preventDefault()
-            }
-          },
-          { signal },
-        )
-        canvas.addEventListener(
-          'paste',
-          event => {
-            event.preventDefault()
-            event.stopPropagation()
-            runtime.paste(event.clipboardData?.getData('text/plain') ?? '')
-          },
-          { signal },
-        )
-        canvas.addEventListener('blur', () => runtime.blur(), { signal })
-        view?.addEventListener('blur', () => runtime.windowBlur(), { signal })
+        const detachInput = attachLiveCanvasInput(canvas, runtime)
 
         const measure = (): void => {
           const computed = view?.getComputedStyle(host)
@@ -345,13 +375,11 @@ export const LiveScreenMount = Mount.makeStream(
           intersectionObserver.observe(host)
           observers.push(intersectionObserver)
         }
-        doc.addEventListener(
-          'visibilitychange',
-          () => {
-            runtime.setVisible(computeVisible())
-          },
-          { signal },
-        )
+        const onVisibilityChange = (): void => {
+          runtime.setVisible(computeVisible())
+        }
+        doc.addEventListener('visibilitychange', onVisibilityChange)
+        observers.push({ disconnect: () => doc.removeEventListener('visibilitychange', onVisibilityChange) })
 
         runtime.setVisible(computeVisible())
         runtime.start()
@@ -371,7 +399,7 @@ export const LiveScreenMount = Mount.makeStream(
         )
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
-            listeners.abort()
+            detachInput()
             for (const observer of observers) {
               observer.disconnect()
             }
@@ -451,10 +479,10 @@ export const LiveScreen = LiveScreenDef.make({
             .attr('role', 'status')
             .class(styles.overlay)
             .children(
+              h.span.attr('aria-hidden', 'true').attr('data-live-loading-tile', '').class(styles.loadingTile).children(h.span.class(styles.smartphoneLarge)),
               props.deviceName !== undefined && props.deviceName !== '' && h.p.class(styles.loadingName).children(props.deviceName),
               props.deviceDescription !== undefined && props.deviceDescription !== '' && h.p.class(styles.loadingDescription).children(props.deviceDescription),
-              h.p.class(styles.loadingText).children(loadingText),
-              h.span.class(styles.spinner).attr('aria-hidden', 'true'),
+              h.p.class(styles.loadingMessage).children(h.span.attr('aria-hidden', 'true').attr('data-live-spinner', '').class(styles.spinner), loadingText),
               h.div
                 .class(styles.progress)
                 .attr('role', 'progressbar')
@@ -470,6 +498,7 @@ export const LiveScreen = LiveScreenDef.make({
             .attr('role', 'alert')
             .class(styles.overlay)
             .children(
+              h.span.attr('aria-hidden', 'true').attr('data-live-error-tile', '').class(styles.loadingTile).children(h.span.class(styles.smartphoneLarge)),
               h.p.class(styles.errorText).children(state.error ?? LIVE_STREAM_FAILED_TEXT),
               h.button.class(styles.reconnectButton).attr('type', 'button').on('click', LiveScreenMessage.ClickedReconnect()).children(LIVE_RECONNECT_LABEL),
             ),

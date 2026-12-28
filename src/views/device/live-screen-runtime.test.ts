@@ -163,12 +163,16 @@ class FakeDecoder implements LiveVideoDecoder {
   }
 
   decode(type: 'key' | 'delta', timestamp: number, data: Uint8Array): void {
+    if (this.state !== 'configured') {
+      throw new Error('decoder is not configured')
+    }
     this.decodes.push({ type, timestamp, data })
   }
 
   reset(): void {
     this.resets += 1
     this.decodeQueueSize = 0
+    this.state = 'unconfigured'
   }
 
   close(): void {
@@ -630,6 +634,32 @@ describe('live screen runtime: connection and decoding', () => {
     expect(decoder.decodes.map(call => call.type)).toEqual(['key', 'key'])
   })
 
+  it('reconfigures after a queue reset and only resumes on a key frame', async () => {
+    const harness = setup()
+    const stream = await startStream(harness)
+    stream.queue.pushFrame(screenFrame())
+    stream.queue.pushFrame(decoderFrame())
+    stream.queue.pushFrame(keyFrame())
+    await settle()
+    const decoder = harness.decoders.decoders[0]!
+    decoder.handlers.output(harness.decoders.nextDecoded().frame)
+    await settle()
+    expect(decoder.configures).toHaveLength(1)
+
+    decoder.decodeQueueSize = LIVE_DECODE_MAX_QUEUED_FRAMES
+    stream.queue.pushFrame(deltaFrame())
+    await settle()
+    expect(decoder.resets).toBe(1)
+    expect(decoder.state).toBe('configured')
+    expect(decoder.configures).toHaveLength(2)
+
+    stream.queue.pushFrame(deltaFrame())
+    stream.queue.pushFrame(keyFrame())
+    await settle()
+    expect(decoder.decodes.map(call => call.type)).toEqual(['key', 'key'])
+    expect(harness.rpc.streams).toHaveLength(1)
+  })
+
   it('uses JPEG tickets when WebCodecs is unavailable and keeps at most one JPEG decode waiting', async () => {
     const harness = setup({ decoderAvailable: false })
     const stream = await startStream(harness, 'jpeg')
@@ -701,6 +731,29 @@ describe('live screen runtime: connection and decoding', () => {
     expect(harness.surface.draws).toHaveLength(1)
     const decoder = harness.decoders.decoders[0]
     void decoder
+  })
+  it('ignores and closes a JPEG still that resolves after a decoded H.264 frame', async () => {
+    const harness = setup()
+    const stream = await startStream(harness)
+    stream.queue.pushFrame(screenFrame())
+    stream.queue.pushFrame(jpegFrame([0xff]))
+    stream.queue.pushFrame(decoderFrame())
+    stream.queue.pushFrame(keyFrame())
+    await settle()
+    expect(harness.decoders.jpegRequests).toHaveLength(1)
+    const decoder = harness.decoders.decoders[0]!
+    decoder.handlers.output(harness.decoders.nextDecoded(300, 650).frame)
+    await settle()
+    expect(harness.surface.draws).toHaveLength(1)
+
+    harness.decoders.resolveJpeg()
+    await settle()
+    expect(harness.surface.draws).toHaveLength(1)
+    expect(harness.decoders.decodedFrames.at(-1)?.closeCount).toBe(1)
+
+    stream.queue.pushFrame(jpegFrame([0xfe]))
+    await settle()
+    expect(harness.decoders.jpegRequests).toHaveLength(1)
   })
 })
 
@@ -890,6 +943,28 @@ describe('live screen runtime: input batching, keyboard and paste', () => {
     await settle()
     expect(unavailable.currentState()).toMatchObject({ inputConnected: true, inputPill: null })
   })
+  it('sends a meta-modified key as down and up at once and does not hold it', async () => {
+    const harness = setup()
+    await startStream(harness)
+    await presentH264(harness)
+    const before = harness.rpc.sentBatches.length
+    expect(harness.runtime.keyDown(keyInput({ code: 'KeyR', key: 'r', meta: true }))).toEqual({ preventDefault: true })
+    harness.scheduler.frame()
+    await settle()
+    expect(harness.rpc.sentBatches).toHaveLength(before + 1)
+    expect(harness.rpc.sentBatches.at(-1)?.events).toEqual([
+      { _tag: 'key', action: 'down', code: 'KeyR', key: 'r', modifiers: { alt: false, ctrl: false, meta: true, shift: false } },
+      { _tag: 'key', action: 'up', code: 'KeyR', key: 'r', modifiers: { alt: false, ctrl: false, meta: true, shift: false } },
+    ])
+    expect(harness.runtime.keyUp(keyInput({ code: 'KeyR', key: 'r', meta: true }))).toEqual({ preventDefault: true })
+    harness.scheduler.frame()
+    await settle()
+    expect(harness.rpc.sentBatches).toHaveLength(before + 1)
+    harness.runtime.blur()
+    harness.scheduler.frame()
+    await settle()
+    expect(harness.rpc.sentBatches).toHaveLength(before + 1)
+  })
 })
 
 describe('live screen runtime: ticket renewal, hidden pause and reconnection', () => {
@@ -1007,6 +1082,20 @@ describe('live screen runtime: ticket renewal, hidden pause and reconnection', (
     expect(noPicture.sources).toEqual([])
   })
 
+  it('allows 30 seconds for the first picture of a cold start', async () => {
+    const harness = setup()
+    await startStream(harness)
+    harness.scheduler.advance(20_000)
+    await settle()
+    expect(harness.currentState()).toMatchObject({ phase: 'connecting', error: null })
+    harness.scheduler.advance(5000)
+    await settle()
+    expect(harness.currentState()).toMatchObject({ phase: 'connecting', error: null })
+    harness.scheduler.advance(5000)
+    await settle()
+    expect(harness.currentState()).toMatchObject({ phase: 'error', error: LIVE_ERROR_NO_VIDEO })
+  })
+
   it('keeps a cold still on screen without timing out and shows lease and device-gone errors', async () => {
     const cold = setup()
     const coldStream = await startStream(cold)
@@ -1111,6 +1200,103 @@ describe('live screen runtime: ticket renewal, hidden pause and reconnection', (
     off.scheduler.advance(20_000)
     await settle()
     expect(off.rpc.ticketRequests).toHaveLength(1)
+  })
+
+  it('keeps the old stream open until the held re-begin batch is answered and closes it after two seconds otherwise', async () => {
+    const harness = setup({ maxStreamMs: 1000 })
+    const stream = await startStream(harness)
+    await presentH264(harness)
+    harness.surface.rectValue = { left: 0, top: 0, width: 100, height: 100 }
+    harness.runtime.pointerDown({ pointerId: 1, button: 0, clientX: 10, clientY: 10, pointerType: 'touch' })
+    harness.runtime.pointerMove({ pointerId: 1, clientX: 40, clientY: 40 })
+    harness.scheduler.frame()
+    await settle()
+    expect(harness.rpc.sentBatches.at(-1)?.viewerId).toBe('viewer-1')
+
+    harness.rpc.autoAck = false
+    harness.scheduler.advance(750)
+    await settle()
+    const nextStream = harness.rpc.streams[1]!
+    nextStream.queue.pushFrame(screenFrame())
+    nextStream.queue.pushFrame(decoderFrame())
+    nextStream.queue.pushFrame(keyFrame())
+    await settle()
+    const nextDecoder = harness.decoders.decoders.at(-1)!
+    nextDecoder.handlers.output(harness.decoders.nextDecoded().frame)
+    await settle()
+    expect(stream.signal.aborted).toBe(false)
+    expect(harness.rpc.inputCalls).toHaveLength(2)
+    const rebegin = harness.rpc.inputCalls[1]!
+    expect(rebegin.batch.viewerId).toBe('viewer-2')
+    expect(rebegin.batch.events[0]).toEqual({ _tag: 'pointer', action: 'begin', x: 0.4, y: 0.4 })
+    rebegin.resolve({ batchSeq: rebegin.batch.batchSeq })
+    await settle()
+    expect(stream.signal.aborted).toBe(true)
+
+    const late = setup({ maxStreamMs: 1000 })
+    const oldStream = await startStream(late)
+    await presentH264(late)
+    late.surface.rectValue = { left: 0, top: 0, width: 100, height: 100 }
+    late.runtime.pointerDown({ pointerId: 1, button: 0, clientX: 10, clientY: 10, pointerType: 'touch' })
+    late.scheduler.frame()
+    await settle()
+    late.rpc.autoAck = false
+    late.scheduler.advance(750)
+    await settle()
+    const lateNext = late.rpc.streams[1]!
+    lateNext.queue.pushFrame(screenFrame())
+    lateNext.queue.pushFrame(decoderFrame())
+    lateNext.queue.pushFrame(keyFrame())
+    await settle()
+    late.decoders.decoders.at(-1)?.handlers.output(late.decoders.nextDecoded().frame)
+    await settle()
+    expect(late.rpc.inputCalls).toHaveLength(2)
+    expect(oldStream.signal.aborted).toBe(false)
+    late.scheduler.advance(1999)
+    await settle()
+    expect(oldStream.signal.aborted).toBe(false)
+    late.scheduler.advance(1)
+    await settle()
+    expect(oldStream.signal.aborted).toBe(true)
+  })
+
+  it('retries a replacement ticket after input refusal even while the normal renewal timer is pending', async () => {
+    const harness = setup()
+    await startStream(harness)
+    await presentH264(harness)
+    harness.rpc.autoAck = false
+    harness.surface.rectValue = { left: 0, top: 0, width: 100, height: 100 }
+    harness.runtime.pointerDown({ pointerId: 1, button: 0, clientX: 10, clientY: 10, pointerType: 'touch' })
+    harness.scheduler.frame()
+    expect(harness.rpc.inputCalls).toHaveLength(1)
+
+    let failNext = true
+    harness.rpc.ticketBehavior = request => {
+      if (failNext) {
+        failNext = false
+        return Promise.reject(Object.assign(new Error('busy'), { _tag: 'Disconnected' }))
+      }
+      const index = harness.rpc.ticketRequests.length
+      return Promise.resolve({
+        ticket: `retry-ticket-${index}`,
+        viewerId: `retry-viewer-${index}`,
+        expiresAt: harness.scheduler.now() + 10_000,
+        maxStreamMs: 60_000,
+        media: request.media,
+      })
+    }
+    harness.rpc.inputCalls[0]?.reject(Object.assign(new Error('ended'), { _tag: 'LiveInputRefused', reason: 'viewer-ended' }))
+    await settle()
+    expect(harness.rpc.ticketRequests).toHaveLength(2)
+    expect(harness.rpc.streams).toHaveLength(1)
+    expect(harness.currentState().inputPill).toBe(liveInputDisconnectedText(null))
+
+    harness.scheduler.advance(999)
+    await settle()
+    expect(harness.rpc.ticketRequests).toHaveLength(2)
+    harness.scheduler.advance(1)
+    await settle()
+    expect(harness.rpc.ticketRequests).toHaveLength(3)
   })
 
   it('restarts from the error screen and fetches a fresh ticket', async () => {

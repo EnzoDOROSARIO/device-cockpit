@@ -4,6 +4,7 @@ import {
   LIVE_DECODE_MAX_QUEUED_FRAMES,
   LIVE_FIRST_PICTURE_TIMEOUT_MS,
   LIVE_INPUT_BATCH_EVENTS,
+  LIVE_RETIRE_TIMEOUT_MS,
   LIVE_RETRY_DELAY_MAX_MS,
   LIVE_RETRY_DELAY_MS,
   LIVE_WAITING_PILL_DELAY_MS,
@@ -132,14 +133,24 @@ interface Connection {
   readonly startedAt: number
   screen: LiveScreenInfo | null
   decoder: LiveVideoDecoder | null
+  decoderInfo: LiveDecoderInfo | null
+  decoderDescription: Uint8Array | null
   decoderGeneration: number
   needKey: boolean
   closed: boolean
   ended: boolean
+  retired: boolean
+  h264Drawn: boolean
   nextTimestamp: number
   pendingBytes: Uint8Array
   pendingJpeg: Uint8Array | null
   jpegInFlight: boolean
+}
+
+interface RetiringConnection {
+  readonly connection: Connection
+  batchSeq: number | null
+  timer: number
 }
 
 interface ActivePointer {
@@ -156,6 +167,14 @@ const reasonOf = (error: unknown): string | null =>
   typeof error === 'object' && error !== null && 'reason' in error && typeof error.reason === 'string' ? error.reason : null
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : typeof error === 'string' ? error : '')
+
+const quietly = (action: () => void): void => {
+  try {
+    action()
+  } catch {
+    return
+  }
+}
 
 const sameState = (left: LiveScreenState, right: LiveScreenState): boolean =>
   left.phase === right.phase &&
@@ -220,6 +239,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
 
   let activeConnection: Connection | null = null
   let nextConnection: Connection | null = null
+  let retiringConnections: Array<RetiringConnection> = []
   let activeTicketCall = 0
   let nextTicketCall = 0
   let renewalTimer: number | null = null
@@ -325,18 +345,10 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     const decoder = connection.decoder
     connection.decoder = null
     if (decoder !== null) {
-      try {
-        decoder.close()
-      } catch {
-        void 0
-      }
+      quietly(() => decoder.close())
     }
     connection.pendingJpeg = null
-    try {
-      connection.abort.abort()
-    } catch {
-      void 0
-    }
+    quietly(() => connection.abort.abort())
     if (inFlightBatch !== null && inFlightBatch.connection === connection) {
       inFlightBatch = null
       immediateFlush = false
@@ -344,7 +356,33 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     }
   }
 
+  const closeRetiring = (entry: RetiringConnection): void => {
+    const index = retiringConnections.indexOf(entry)
+    if (index === -1) {
+      return
+    }
+    retiringConnections.splice(index, 1)
+    scheduler.clearTimeout(entry.timer)
+    closeConnection(entry.connection)
+  }
+
+  const clearRetiring = (): void => {
+    for (const entry of retiringConnections) {
+      scheduler.clearTimeout(entry.timer)
+      closeConnection(entry.connection)
+    }
+    retiringConnections = []
+  }
+
+  const acknowledgeBatch = (batchSeq: number): void => {
+    const answered = retiringConnections.filter(entry => entry.batchSeq === batchSeq)
+    for (const entry of answered) {
+      closeRetiring(entry)
+    }
+  }
+
   const closeAllConnections = (): void => {
+    clearRetiring()
     if (activeConnection !== null) {
       closeConnection(activeConnection)
     }
@@ -379,11 +417,8 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
 
   const clearPressedLocal = (): void => {
     if (activePointer !== null) {
-      try {
-        surface.releasePointerCapture(activePointer.pointerId)
-      } catch {
-        void 0
-      }
+      const pointerId = activePointer.pointerId
+      quietly(() => surface.releasePointerCapture(pointerId))
     }
     activePointer = null
     pressedKeys = []
@@ -467,11 +502,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     retryDetail = null
     waitingPill = null
     hasPicture = false
-    try {
-      surface.clear()
-    } catch {
-      void 0
-    }
+    quietly(() => surface.clear())
     publish()
     notifyPictureSource()
   }
@@ -529,12 +560,18 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     const events = pendingEvents.splice(0, LIVE_INPUT_BATCH_EVENTS)
     const batchSeq = nextBatchSeq
     nextBatchSeq += 1
+    for (const entry of retiringConnections) {
+      if (entry.batchSeq === null) {
+        entry.batchSeq = batchSeq
+      }
+    }
     const batch: LiveInputBatch = { viewerId: connection.ticket.viewerId, batchSeq, events }
     inFlightBatch = { batchSeq, connection }
     rpc.sendInput(batch).then(
       () => {
         if (inFlightBatch !== null && inFlightBatch.batchSeq === batchSeq) {
           inFlightBatch = null
+          acknowledgeBatch(batchSeq)
           if (immediateFlush && !disposed) {
             immediateFlush = false
             pumpInput()
@@ -546,11 +583,11 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
         }
       },
       (error: unknown) => {
-        void error
         if (inFlightBatch === null || inFlightBatch.batchSeq !== batchSeq) {
           return
         }
         inFlightBatch = null
+        acknowledgeBatch(batchSeq)
         if (disposed) {
           notifyDrained()
           return
@@ -691,7 +728,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     notifyPictureSource()
   }
 
-  const presentFrame = (connection: Connection, frame: LiveDecoderFrame): void => {
+  const presentFrame = (connection: Connection, frame: LiveDecoderFrame, kind: 'h264' | 'jpeg'): void => {
     if (connection.closed || connection !== activeConnection) {
       return
     }
@@ -700,6 +737,9 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     } catch {
       failFatal(LIVE_ERROR_COULD_NOT_DISPLAY)
       return
+    }
+    if (kind === 'h264') {
+      connection.h264Drawn = true
     }
     if (!hasPicture) {
       hasPicture = true
@@ -715,7 +755,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
   }
 
   const scheduleJpegPump = (connection: Connection): void => {
-    if (connection.closed || connection.jpegInFlight || connection.pendingJpeg === null) {
+    if (connection.closed || connection.retired || connection.h264Drawn || connection.jpegInFlight || connection.pendingJpeg === null) {
       return
     }
     const payload = connection.pendingJpeg
@@ -725,28 +765,24 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       frame => {
         connection.jpegInFlight = false
         try {
-          if (!connection.closed && (connection === activeConnection || connection === nextConnection)) {
+          if (!connection.closed && !connection.retired && !connection.h264Drawn && (connection === activeConnection || connection === nextConnection)) {
             if (connection === nextConnection) {
               promoteConnection(connection)
             }
             if (connection === activeConnection) {
-              presentFrame(connection, frame)
+              presentFrame(connection, frame, 'jpeg')
             }
           }
         } finally {
-          try {
-            frame.close()
-          } catch {
-            void 0
-          }
+          quietly(() => frame.close())
         }
-        if (!connection.closed && connection.pendingJpeg !== null) {
+        if (!connection.closed && !connection.retired && !connection.h264Drawn && connection.pendingJpeg !== null) {
           scheduleJpegPump(connection)
         }
       },
       () => {
         connection.jpegInFlight = false
-        if (connection.closed) {
+        if (connection.closed || connection.retired) {
           return
         }
         if (connection.media === 'h264') {
@@ -771,7 +807,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
   }
 
   const handleJpegFrame = (connection: Connection, payload: Uint8Array): void => {
-    if (connection.closed) {
+    if (connection.closed || connection.retired || connection.h264Drawn) {
       return
     }
     connection.pendingJpeg = payload
@@ -779,7 +815,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
   }
 
   const handleDecoderError = (connection: Connection, error: unknown): void => {
-    if (connection.closed) {
+    if (connection.closed || connection.retired) {
       return
     }
     const message = messageOf(error)
@@ -822,18 +858,14 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
   }
 
   const configureDecoder = (connection: Connection, info: LiveDecoderInfo): void => {
-    if (connection.closed) {
+    if (connection.closed || connection.retired) {
       return
     }
     const previous = connection.decoder
     connection.decoder = null
     connection.decoderGeneration += 1
     if (previous !== null) {
-      try {
-        previous.close()
-      } catch {
-        void 0
-      }
+      quietly(() => previous.close())
     }
     if (!decoderFactory.available) {
       if (connection.media === 'h264') {
@@ -846,12 +878,8 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     try {
       const decoder = decoderFactory.create({
         output: frame => {
-          if (connection.closed || connection.decoderGeneration !== decoderGeneration) {
-            try {
-              frame.close()
-            } catch {
-              void 0
-            }
+          if (connection.closed || connection.retired || connection.decoderGeneration !== decoderGeneration) {
+            quietly(() => frame.close())
             return
           }
           try {
@@ -859,18 +887,14 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
               promoteConnection(connection)
             }
             if (connection === activeConnection) {
-              presentFrame(connection, frame)
+              presentFrame(connection, frame, 'h264')
             }
           } finally {
-            try {
-              frame.close()
-            } catch {
-              void 0
-            }
+            quietly(() => frame.close())
           }
         },
         error: error => {
-          if (connection.closed || connection.decoderGeneration !== decoderGeneration) {
+          if (connection.closed || connection.retired || connection.decoderGeneration !== decoderGeneration) {
             return
           }
           handleDecoderError(connection, error)
@@ -880,21 +904,20 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       const description = info.description === undefined ? null : decodeBase64(info.description)
       decoder.configure(info.codec, description)
       connection.decoder = decoder
+      connection.decoderInfo = info
+      connection.decoderDescription = description
       connection.needKey = true
     } catch (error) {
-      if (created !== null) {
-        try {
-          created.close()
-        } catch {
-          void 0
-        }
+      const failedDecoder = created
+      if (failedDecoder !== null) {
+        quietly(() => failedDecoder.close())
       }
       handleDecoderError(connection, error)
     }
   }
 
   const handleH264Frame = (connection: Connection, frame: Extract<LiveFrame, { readonly _tag: 'key' | 'delta' }>): void => {
-    if (connection.closed) {
+    if (connection.closed || connection.retired) {
       return
     }
     const decoder = connection.decoder
@@ -905,13 +928,16 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       return
     }
     if (decoder.decodeQueueSize >= LIVE_DECODE_MAX_QUEUED_FRAMES) {
+      const info = connection.decoderInfo
       let reset = false
-      if (typeof decoder.reset === 'function') {
+      if (typeof decoder.reset === 'function' && info !== null) {
         try {
           decoder.reset()
+          decoder.configure(info.codec, connection.decoderDescription)
           reset = true
-        } catch {
-          reset = false
+        } catch (error) {
+          handleDecoderError(connection, error)
+          return
         }
       }
       connection.needKey = true
@@ -946,13 +972,20 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     }
     media = connection.media
     applyLayout()
-    const held = currentViewerState()
-    const rebegin = rebeginLiveViewerInput(held)
+    const held = activePointer !== null || pressedKeys.length > 0
+    const rebegin = rebeginLiveViewerInput(currentViewerState())
     if (previous !== null && previous !== connection) {
-      closeConnection(previous)
+      if (held) {
+        previous.retired = true
+        const entry: RetiringConnection = { connection: previous, batchSeq: null, timer: 0 }
+        entry.timer = scheduler.setTimeout(() => closeRetiring(entry), LIVE_RETIRE_TIMEOUT_MS)
+        retiringConnections.push(entry)
+      } else {
+        closeConnection(previous)
+      }
     }
-    if (rebegin.events.length > 0 && connection.screen?.inputAvailable !== false) {
-      enqueueEvents(rebegin.events)
+    if (held && rebegin.events.length > 0) {
+      pendingEvents = [...rebegin.events.filter(event => liveInputEventSupportedOn(platform, event)), ...pendingEvents]
       pumpImmediate()
     }
     scheduleRenewal(connection)
@@ -965,6 +998,9 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
         if (connection.closed || disposed || readEpoch !== epoch) {
           return
         }
+        if (connection.retired) {
+          continue
+        }
         const step = decodeLiveFrameChunk(connection.pendingBytes, chunk)
         connection.pendingBytes = step.rest
         if (step.error !== null) {
@@ -975,20 +1011,26 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
           if (connection.closed || disposed || readEpoch !== epoch) {
             return
           }
+          if (connection.retired) {
+            continue
+          }
           handleFrame(connection, frame)
         }
       }
-      if (!connection.closed && !connection.ended && !disposed && readEpoch === epoch) {
+      if (!connection.closed && !connection.retired && !connection.ended && !disposed && readEpoch === epoch) {
         handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED)
       }
     } catch {
-      if (!connection.closed && !connection.ended && !disposed && readEpoch === epoch) {
+      if (!connection.closed && !connection.retired && !connection.ended && !disposed && readEpoch === epoch) {
         handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED)
       }
     }
   }
 
   const handleFrame = (connection: Connection, frame: LiveFrame): void => {
+    if (connection.closed || connection.retired) {
+      return
+    }
     switch (frame._tag) {
       case 'screen':
         handleScreenFrame(connection, frame.screen)
@@ -1014,7 +1056,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
   }
 
   const handleConnectionFailure = (connection: Connection, detail: string): void => {
-    if (connection.closed || disposed) {
+    if (connection.closed || connection.retired || disposed) {
       return
     }
     if (connection === nextConnection) {
@@ -1042,7 +1084,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
   }
 
   const handleEndFrame = (connection: Connection, reason: string): void => {
-    if (connection.closed) {
+    if (connection.closed || connection.retired) {
       return
     }
     connection.ended = true
@@ -1051,18 +1093,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       return
     }
     if (connection === nextConnection) {
-      if (reason === 'max-lifetime' || reason === 'stream-failed') {
-        handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED)
-      } else {
-        closeConnection(connection)
-        nextConnection = null
-        if (activeConnection !== null && !activeConnection.ended) {
-          scheduleRenewalRetry()
-        } else {
-          setWaitingPhase(LIVE_RETRY_CONNECTION_FAILED)
-          scheduleRetry()
-        }
-      }
+      handleConnectionFailure(connection, LIVE_RETRY_CONNECTION_FAILED)
       return
     }
     if (connection !== activeConnection) {
@@ -1103,10 +1134,14 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       startedAt: scheduler.now(),
       screen: null,
       decoder: null,
+      decoderInfo: null,
+      decoderDescription: null,
       decoderGeneration: 0,
       needKey: true,
       closed: false,
       ended: false,
+      retired: false,
+      h264Drawn: false,
       nextTimestamp: 0,
       pendingBytes: new Uint8Array(0),
       pendingJpeg: null,
@@ -1170,6 +1205,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     if (disposed || !visible || phase === 'error' || nextConnection !== null || nextTicketCall !== 0) {
       return
     }
+    renewalTimer = clearTimer(renewalTimer)
     const readEpoch = epoch
     const call = ++nextConnectionTicketCall
     nextTicketCall = call
@@ -1217,11 +1253,8 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     const connection = activeConnection
     const canSend = connection !== null && !connection.ended && visible && !disposed
     if (activePointer !== null) {
-      try {
-        surface.releasePointerCapture(activePointer.pointerId)
-      } catch {
-        void 0
-      }
+      const pointerId = activePointer.pointerId
+      quietly(() => surface.releasePointerCapture(pointerId))
     }
     activePointer = null
     pressedKeys = []
@@ -1394,6 +1427,11 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       }
       if (decision.events.length > 0) {
         for (const liveEvent of decision.events) {
+          if (liveEvent._tag === 'key' && liveEvent.action === 'down' && event.meta) {
+            enqueueEvent(liveEvent)
+            enqueueEvent({ ...liveEvent, action: 'up' })
+            continue
+          }
           if (liveEvent._tag === 'key' && liveEvent.action === 'down') {
             addPressedKey(event)
           }
@@ -1440,11 +1478,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       }
       const point = livePointerNormalised(input.clientX, input.clientY, surface.rect())
       activePointer = { pointerId: input.pointerId, x: point.x, y: point.y, pointerType: input.pointerType }
-      try {
-        surface.setPointerCapture(input.pointerId)
-      } catch {
-        void 0
-      }
+      quietly(() => surface.setPointerCapture(input.pointerId))
       enqueueEvent({ _tag: 'pointer', action: 'begin', x: point.x, y: point.y })
       return true
     },
@@ -1464,11 +1498,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       const point = livePointerNormalised(input.clientX, input.clientY, surface.rect())
       const pointer = activePointer
       activePointer = null
-      try {
-        surface.releasePointerCapture(pointer.pointerId)
-      } catch {
-        void 0
-      }
+      quietly(() => surface.releasePointerCapture(pointer.pointerId))
       if (!inputIsConnected()) {
         return false
       }
@@ -1481,11 +1511,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
       }
       const pointer = activePointer
       activePointer = null
-      try {
-        surface.releasePointerCapture(pointer.pointerId)
-      } catch {
-        void 0
-      }
+      quietly(() => surface.releasePointerCapture(pointer.pointerId))
       if (inputIsConnected()) {
         enqueueEvent({ _tag: 'pointer', action: 'end', x: pointer.x, y: pointer.y })
       }
@@ -1572,11 +1598,7 @@ export const createLiveScreenRuntime = (initial: LiveScreenRuntimeOptions) => {
     displayScreen = null
     orientation = null
     media = null
-    try {
-      surface.clear()
-    } catch {
-      void 0
-    }
+    quietly(() => surface.clear())
     publish()
     notifyPictureSource()
     if (started && visible) {

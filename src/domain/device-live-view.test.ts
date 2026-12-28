@@ -6,7 +6,6 @@ import {
   LIVE_ERROR_NO_VIDEO,
   LIVE_RETRY_CONNECTION_FAILED,
   LIVE_WAITING_TEXT,
-  liveDecoderUnsupportedText,
   liveInputDisconnectedText,
   liveLeaseEndedText,
   liveScreenAccessibleName,
@@ -201,7 +200,6 @@ describe('live control timing, copy and re-beginning a viewer', () => {
     expect(LIVE_RETRY_CONNECTION_FAILED).toBe('Device stream connection failed. Reconnecting…')
     expect(LIVE_ERROR_NO_VIDEO).toContain('No video received from the device')
     expect(LIVE_ERROR_DEVICE_GONE).toBe('This device is no longer available. Open it again to continue.')
-    expect(liveDecoderUnsupportedText('avc1.42C01F')).toBe("This browser cannot decode this device's avc1.42C01F stream.")
     expect(liveLeaseEndedText('ended')).toBe('Device lease ended: ended')
     expect(liveScreenAccessibleName('ios')).toBe('iOS Simulator screen')
     expect(liveScreenAccessibleName('android')).toBe('Android Emulator screen')

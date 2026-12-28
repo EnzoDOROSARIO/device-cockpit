@@ -27,6 +27,14 @@ const readerIterable = (body: ReadableStream<Uint8Array>): AsyncIterable<Uint8Ar
   }
 }
 
+const quietly = (action: () => void): void => {
+  try {
+    action()
+  } catch {
+    return
+  }
+}
+
 export const createLiveScreenRpc = (client: TransportClient, fetchImpl: typeof fetch = globalThis.fetch): LiveScreenRpc => ({
   requestTicket: input => Effect.runPromise(client.invoke(deviceCockpitLiveTicket, input)),
   sendInput: input => Effect.runPromise(client.invoke(deviceCockpitLiveInput, input)),
@@ -136,20 +144,14 @@ export const makeDomSurface = (canvas: HTMLCanvasElement, frame: HTMLElement): L
     canvas.focus()
   },
   setPointerCapture: pointerId => {
-    try {
-      canvas.setPointerCapture(pointerId)
-    } catch {
-      void 0
-    }
+    quietly(() => canvas.setPointerCapture(pointerId))
   },
   releasePointerCapture: pointerId => {
-    try {
+    quietly(() => {
       if (canvas.hasPointerCapture(pointerId)) {
         canvas.releasePointerCapture(pointerId)
       }
-    } catch {
-      void 0
-    }
+    })
   },
   clear: () => {
     const context = canvas.getContext('2d', { alpha: false })

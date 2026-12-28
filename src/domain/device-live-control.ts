@@ -5,10 +5,10 @@ export const LIVE_INPUT_BATCH_EVENTS = LIVE_INPUT_MAX_EVENTS
 export const LIVE_RENEWAL_LEAD_MAX_MS = 5000
 export const LIVE_RETRY_DELAY_MS = 1000
 export const LIVE_RETRY_DELAY_MAX_MS = 10_000
-export const LIVE_FIRST_PICTURE_TIMEOUT_MS = 15_000
+export const LIVE_FIRST_PICTURE_TIMEOUT_MS = 30_000
+export const LIVE_RETIRE_TIMEOUT_MS = 2000
 export const LIVE_WAITING_PILL_DELAY_MS = 2000
 export const LIVE_DECODE_MAX_QUEUED_FRAMES = 4
-export const LIVE_JPEG_MAX_PENDING = 1
 
 export const liveRenewalDelay = (maxStreamMs: number): number => {
   if (!Number.isFinite(maxStreamMs) || maxStreamMs <= 0) {
