@@ -20,7 +20,7 @@ import type { DeviceHubShape, HubRequest, HubResponse, HubSocket, HubStreamRespo
 import { DeviceTools } from './device-tools.ts'
 import { DevicePlatformIos } from './device-platform.ts'
 import type { DevicePlatformShape, PlatformLiveRequest, PlatformStartInput } from './device-platform.ts'
-import { commandEnvironmentOf, environmentOf, findExecutableOnPath, makeSpawnCommandRunner } from './ios-command-runner.ts'
+import { commandEnvironmentOf, environmentOf, makeSpawnCommandRunner } from './ios-command-runner.ts'
 import type { CommandRunner, XcrunEnvironment } from './ios-command-runner.ts'
 import { initialIosInputState, translateIosInputEvents } from './ios-input.ts'
 import type { IosButtonUnavailable } from './ios-input.ts'
@@ -292,7 +292,7 @@ const buttonUnavailableMessage = (button: IosButtonUnavailable): string => {
 const permissionService = (permission: Extract<DeviceAction, { _tag: 'setPermission' }>['permission']): string | null => {
   switch (permission) {
     case 'camera':
-      return 'camera'
+      return null
     case 'microphone':
       return 'microphone'
     case 'photos':
@@ -310,7 +310,7 @@ const permissionService = (permission: Extract<DeviceAction, { _tag: 'setPermiss
     case 'media-library':
       return 'media-library'
     case 'faceid':
-      return 'faceid'
+      return null
     case 'notifications':
       return null
   }
@@ -1083,7 +1083,7 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
             if (helper === null) {
               return yield* helperMissing(actionValue._tag)
             }
-            yield* runner.run(nodePath, [helper.serveSimCli, 'permissions', actionValue.decision, 'notifications', actionValue.appId, '-d', deviceId], {
+            yield* runner.run(nodePath, [helper.serveSimCli, 'permissions', actionValue.decision, actionValue.permission, actionValue.appId, '-d', deviceId], {
               timeoutMs: COMMAND_TIMEOUT_MS,
             })
             break
@@ -1257,11 +1257,25 @@ const buildIosPlatform = (hub: DeviceHubShape, options: IosPlatformOptions): Eff
           listIncomplete: false,
         }
       }
-      const xcrun = yield* findExecutableOnPath('xcrun', environment.env)
-      if (xcrun === null) {
+      const developerDir = yield* runner.run('xcode-select', ['-p'], { timeoutMs: DETAIL_COMMAND_TIMEOUT_MS }).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      )
+      if (!developerDir) {
         return {
           available: false,
           reason: 'Xcode command line tools were not found.',
+          listIncomplete: false,
+        }
+      }
+      const simctl = yield* runner.run('xcrun', ['--find', 'simctl'], { timeoutMs: DETAIL_COMMAND_TIMEOUT_MS }).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      )
+      if (!simctl) {
+        return {
+          available: false,
+          reason: 'Xcode was not found. Install Xcode to use iOS Simulators.',
           listIncomplete: false,
         }
       }
