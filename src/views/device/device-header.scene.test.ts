@@ -1,6 +1,6 @@
 import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
 import { Locator } from '@effect/ui/testing'
-import { describe, expect, it } from '@effect/vitest'
+import { describe, it } from '@effect/vitest'
 import { IslandEvents } from '@notrecode/web-plugin'
 import { Effect } from 'effect'
 import { buildDevicePanelParams, DEVICE_PANEL_KIND } from '../../contracts/device-cockpit-panels.ts'

@@ -4,7 +4,7 @@
     {
       "id": "device-panel",
       "title": "The Device panel, its device list and its listener",
-      "summary": "One Device panel per thread and device: devices grouped iOS then Android, running first then by name, start, open, stop and stop all with pending states, refresh, setup, loading, empty, incomplete, unavailable and error states, close on device stop, fallback on session end, and a hidden listener that opens panels for agent sessions in the background.",
+      "summary": "The Device panel opens beside one thread from its header button with one list tab per thread and separate tabs per device. It shows the grouped device list, setup child, live screen, starting/loading/empty/error states, stop, stop all, refresh, and a hidden listener for agent-opened sessions.",
       "surfaces": ["web"],
       "operations": ["deviceCockpit.state.watch", "deviceCockpit.state.refresh", "deviceCockpit.open", "deviceCockpit.shutdown", "deviceCockpit.settings.read"],
       "proof": [
@@ -67,6 +67,11 @@
           "kind": "scene",
           "file": "src/views/device/device-panel.scene.test.ts",
           "test": "recovers to setup with no alert when Retry follows a stream failure with devices off"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-header.scene.test.ts",
+          "test": "opens the list panel by its explicit key so one list tab per thread is focused or created beside device tabs"
         }
       ]
     },
@@ -114,6 +119,11 @@
           "kind": "story",
           "file": "src/views/device/device-setup.story.test.ts",
           "test": "waits for a yes before installing, saves devices on after the hub, refreshes, and finishes after agent consent"
+        },
+        {
+          "kind": "scene",
+          "file": "src/views/device/device-setup.scene.test.ts",
+          "test": "ignores a refreshed state older than the one shown and still ends the refresh"
         }
       ]
     },
@@ -174,6 +184,11 @@
           "kind": "unit",
           "file": "src/server/handlers.test.ts",
           "test": "gives every page operation a handler, and refuses every one to an agent with a typed error"
+        },
+        {
+          "kind": "unit",
+          "file": "src/device-cockpit.wiring.test.ts",
+          "test": "walks setup, open, live picture, input, close and shutdown through page operations"
         }
       ]
     },
@@ -249,6 +264,16 @@
           "kind": "unit",
           "file": "src/server/device-service-real.test.ts",
           "test": "stops everything and ends viewers when the Android phone helper checksum is wrong"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-service-real.test.ts",
+          "test": "publishes no state while starting a device where it is neither starting nor open"
+        },
+        {
+          "kind": "e2e",
+          "file": "src/server/device-flow.test.ts",
+          "test": "opens Demo iPhone, streams its first frames, closes it and shuts it down"
         }
       ]
     },
@@ -298,6 +323,11 @@
           "kind": "unit",
           "file": "src/server/ios-protocol.test.ts",
           "test": "checks complete PNGs and rejects truncated or corrupted ones"
+        },
+        {
+          "kind": "unit",
+          "file": "src/server/device-platform-ios.test.ts",
+          "test": "ends a slow viewer stream with stream-failed when its queue overflows, without touching another viewer, and lets it reconnect"
         }
       ]
     },
@@ -342,6 +372,26 @@
           "kind": "story",
           "file": "src/views/device/live-screen.scene.test.ts",
           "test": "keeps the latest state and restarts its mount when Reconnect is pressed"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/device/live-screen-runtime.test.ts",
+          "test": "waits a second for a key after a lost decode, keeps the picture, then reconnects with the growing delay"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/device/live-screen-runtime.test.ts",
+          "test": "cancels the key wait when the key arrives before a second and does not reconnect for paused frames"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/device/live-screen-runtime.test.ts",
+          "test": "does not arm the key wait on the first connection or while hidden"
+        },
+        {
+          "kind": "unit",
+          "file": "src/views/device/live-screen-runtime.test.ts",
+          "test": "recovers on the same connection when a key arrives after a decoder error, else falls back once"
         }
       ]
     }

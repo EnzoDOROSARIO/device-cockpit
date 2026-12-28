@@ -1,30 +1,30 @@
 # Device Cockpit
 
-A [NOTREcode](https://github.com/astahmer/NOTREcode) plugin that will show iOS simulators, Android emulators and
-connected Android phones live beside a NOTREcode thread, and let agents drive them when allowed. Each thread gets its own
-**Device** panel, opened from the thread header or the palette, drawn with [Effect UI](https://github.com/Effect-TS/ui)
-and [YumCSS](https://github.com/astahmer/yumcss).
+A [NOTREcode](https://github.com/astahmer/NOTREcode) plugin that shows iOS Simulators live beside a NOTREcode thread
+and lets a person touch them. Each thread gets its own **Device** panel, opened from the **Device** button in the thread
+header, drawn with [Effect UI](https://github.com/Effect-TS/ui) and [YumCSS](https://github.com/astahmer/yumcss).
 
-## State
+## What it does today
 
-Shared contracts, pure domain functions, thin page operation handlers and a fake device service live under `src/`. The
-shipped entry `src/device-cockpit.plugin.ts` builds the real device service: tool installs from the locked package files
-under `src/server/device-tool-packages/` (after the person's yes), the local hub process, in-memory sessions, live
-tickets and viewers, atomic settings in the plugin data folder, and the configured platform services. The real iOS and
-Android platform layers are plugged in as `DevicePlatformIos` and `DevicePlatformAndroid` services, and the real agent
-command layer as `AgentCommands`. Turning off **Agents can use devices** stops normal agent use through the tools, but it
-is not a security lock: an agent with a free shell on this machine can get around it. The real parts are built by the
-layers `layerRealDeviceTools`, `layerRealDeviceHub` and `layerRealDeviceService`.
+- **First-use setup** with consent before every download: enable the device hub, check simulator support, and choose
+  whether agents may control devices. The hub download shows its package, source, size and destination; installing can
+  be cancelled and retried. The progress bar has three steps and finishes with **Done**.
+- **Device list**: iOS Simulators found by the hub and completed with `xcrun simctl`, grouped as iOS Simulators. Each
+  row can be started/opened or stopped; **Refresh devices** and **Stop all devices** are there too.
+- **Live screen**: the started Simulator streams over H.264 on a canvas fitted to the panel. You can tap, long-press,
+  drag and scroll with touch gestures, swipe up from the bottom edge for Home, and type with the Mac keyboard (physical
+  key positions, so the Simulator's own layout applies). Two panels can watch the same device; closing one leaves the
+  other running. The stream renews before its 60-second lifetime while a held drag keeps its finger.
+- **What is not there yet**: Android emulators and phones are only a stand-in and the list says Android support comes
+  later; agent access has a setup step and saves the choice, but agents cannot drive devices yet; the controls rail and
+  settings page are not built in this slice, so there are no Home/Rotate buttons or device settings UI.
 
-A real trial on 2026-12-28 installed `expo-device-hub@0.26.1` and `agent-device@0.22.0` into a temporary home, started
-the hub and read the iOS simulator list (`/api/devices`) without starting any simulator, then stopped the hub. The
-received integrity values and the checksum source for the Android phone helper are recorded in
-`src/server/device-tool-packages/README.md`.
+## What you need
 
-A second entry, `fake-device-cockpit.plugin.ts`, uses the fake device service (three invented iOS simulators, two
-invented Android devices, one of them physical, a real H.264 test pattern and a JPEG fallback) so every screen can be
-tried in an isolated NOTREcode without a simulator, emulator or phone. Nothing in the shipped entry can switch the fake
-on.
+- macOS with Xcode and at least one installed iOS Simulator runtime (Xcode Settings → Components).
+- Node.js 24 with npm beside it (used to install the hub package into the plugin's data folder) and network access the
+  first time the device hub is downloaded.
+- Android Studio / Android SDK and a connected Android phone are not needed yet.
 
 ## Build and load
 
@@ -33,21 +33,59 @@ pnpm install
 node --run check
 ```
 
-`node --run check` formats, lints, typechecks, builds the island into `src/ui/`, and runs the tests.
+`node --run check` formats, lints, typechecks, builds the islands into `src/ui/`, and runs the tests.
 
-To try it in NOTREcode:
+To try the real plugin in NOTREcode:
 
 ```sh
 node --run build
 notre config set plugins.directories '["/absolute/path/to/device-cockpit/src"]'
-notre plugins list device-cockpit    # shows the shipped plugin with the real device service
+notre plugins list device-cockpit
 ```
 
-Open **Device** beside a thread from the thread header or the palette. `features.json` lists the one feature with the
-operations it uses and the tests that prove it.
+The user's NOTREcode loads plugins from the folders in the `plugins.directories` setting in
+`<NOTRECODE_HOME>/config.json` (the `notre config set` line above writes it): point that line at the plugin's `src`
+folder, exactly `/absolute/path/to/device-cockpit/src`, which holds `device-cockpit.plugin.ts` and the built `ui/`
+folder. For the fake device service used for screen work, point it at the repository root
+`/absolute/path/to/device-cockpit`, which holds `fake-device-cockpit.plugin.ts`; nothing in the real entry can switch
+the fake on.
 
-Installing Device Cockpit as an isolated plugin is not supported: an isolated plugin process receives no caller identity
-or thread scope, so agent-access refusals would fail open and commands could not be bound to a thread.
+## First use
+
+1. Open a thread and click **Device** in the thread header. One Device list tab opens per thread; device tabs stay
+   separate.
+2. On **Device hub**, turn on **Enable the device hub**. Review the download details and press **Download and
+   install**. When it says **Device hub is ready.**, press **Continue**.
+3. On **Simulators**, check the iOS card: it says Xcode and iOS Simulator are available; Android says support comes
+   later. **Check again** re-lists. Press **Continue**.
+4. On **Agent access**, leave the switch off for manual control (agents are not usable yet). Press **Done**.
+5. In the list press **Start** beside a Simulator. The first cold start can take around half a minute while the
+   Simulator boots and capture starts; the panel shows **Starting device…** then **Connecting video…** and then the
+   live picture.
+
+## How to switch it off
+
+The hub can be switched off before **Done** with the **Enable device hub** switch in the setup dialog: turning it off
+also clears agent access, stops sessions, and closes the hub. This slice has no settings page yet, so after setup you
+turn devices off with the page operation:
+
+```sh
+notre ops run deviceCockpit.settings.save '{"useDevices":false}' --remote-url http://127.0.0.1:<port>
+```
+
+That ends open streams, stops the hub (and any simulator capture helper it started) and keeps the saved settings. The
+hub package and the plugin's data stay in `<NOTRECODE_HOME>/plugins/device-cockpit/data` (`tools/`, `hub/`, `settings/`,
+`npm-cache/`); delete that folder after stopping NOTREcode to remove everything the plugin saved.
+
+## Known limits
+
+- Installing Device Cockpit as an isolated plugin is not supported: an isolated plugin process receives no caller
+  identity or thread scope, so agent-access refusals would fail open and commands could not be bound to a thread.
+- **Agents can use devices** is not a security lock: turning it off stops normal agent use of devices, but an agent
+  with a free shell on this computer can get around it.
+- A hub stream sends decoder and key frames only when it starts, not periodically; if a frame is lost the page waits one
+  second for a key and then reconnects (a slow server viewer ends with `stream-failed` and reconnects).
+- The plugin data folder is readable by the same user and is wiped by `notre plugins remove`; do not store secrets there.
 
 The plugin installs and runs two outside tools on this machine after the person agrees: `expo-device-hub` 0.26.1 (MIT,
 <https://github.com/expo/expo-device-hub/tree/main/packages/expo-device-hub>), which discovers, starts, stops and streams

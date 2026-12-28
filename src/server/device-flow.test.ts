@@ -168,7 +168,8 @@ describe('real device flow from page operations to a fake hub process', () => {
                 signal: null,
               }),
           },
-          hubEntryPath: () => Effect.map(tools.entryPath('hub'), entry => (entry === null ? null : join(dataDir, deviceToolSpecs.hub.folder, deviceToolSpecs.hub.entry))),
+          hubEntryPath: () =>
+            Effect.map(tools.entryPath('hub'), entry => (entry === null ? null : join(dataDir, deviceToolSpecs.hub.folder, deviceToolSpecs.hub.entry))),
         })
         const service = yield* makeRealDeviceService({
           dataDir,

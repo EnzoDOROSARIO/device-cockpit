@@ -334,10 +334,15 @@ describe('DevicePanel scene', () => {
       ]
       for (const service of serviceStates) {
         const s = yield* scene()
-        const state = readyState({ revision: 1, service, devices: [], platforms: {
-          ios: { available: service.state === 'ready', reason: null, listIncomplete: false },
-          android: { available: false, reason: 'Android support comes later.', listIncomplete: false },
-        } })
+        const state = readyState({
+          revision: 1,
+          service,
+          devices: [],
+          platforms: {
+            ios: { available: service.state === 'ready', reason: null, listIncomplete: false },
+            android: { available: false, reason: 'Android support comes later.', listIncomplete: false },
+          },
+        })
         const subscribed = s.subscription('device-panel-state', pushed(state))
         if (service.state === 'idle') {
           subscribed.expectExact(RefreshDeviceState.make())
@@ -346,10 +351,7 @@ describe('DevicePanel scene', () => {
         expect(children).toHaveLength(1)
         expect(children[0]?.props).toMatchObject({ threadId: 'thread-1', state })
         if (service.state === 'idle') {
-          subscribed.resolve(
-            RefreshDeviceState,
-            DevicePanelMessage.Refreshed({ state: readyState({ revision: 1, devices: [], platforms: state.platforms }) }),
-          )
+          subscribed.resolve(RefreshDeviceState, DevicePanelMessage.Refreshed({ state: readyState({ revision: 1, devices: [], platforms: state.platforms }) }))
         }
       }
     }),

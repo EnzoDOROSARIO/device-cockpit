@@ -914,9 +914,7 @@ export const makeRealDeviceService = (options: RealDeviceServiceOptions): Effect
           if (!state.sessions.some(session => session.threadId === record.threadId && session.deviceId === record.deviceId)) {
             return yield* Effect.fail(new LiveTicketRefused({ reason: 'not-open', message: 'The device is no longer open in this thread.' }))
           }
-          type ClaimOutcome =
-            | { readonly _tag: 'refused'; readonly reason: 'ended' | 'used' }
-            | { readonly _tag: 'ok'; readonly record: ViewerRecord }
+          type ClaimOutcome = { readonly _tag: 'refused'; readonly reason: 'ended' | 'used' } | { readonly _tag: 'ok'; readonly record: ViewerRecord }
           const claim = yield* Ref.modify<ReadonlyMap<string, ViewerRecord>, ClaimOutcome>(viewersRef, current => {
             const latest = current.get(record.viewerId)
             if (latest === undefined) {
